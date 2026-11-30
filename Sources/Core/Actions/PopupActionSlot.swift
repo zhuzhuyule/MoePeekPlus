@@ -1,7 +1,7 @@
 import Foundation
 
 /// The 4 fixed action slots in MoePeekPlus (capsule & main popup top bar).
-enum PopupActionSlot: String, CaseIterable, Identifiable, Sendable, Hashable {
+enum PopupActionSlot: String, CaseIterable, Identifiable, Codable, Sendable, Hashable {
     case translate
     case explain
     case ask

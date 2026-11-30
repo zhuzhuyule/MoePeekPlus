@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// Fixed 30pt single-row 4-slot action bar for the top of the main popup:
-/// `[🌐 翻译] [💡 解释] [💬 询问] [⬚ 纯OCR] | [📋 复制] [📌] [⚙]`
-/// Adapts smoothly across 440pt, 360pt, and 280pt widths with zero wrapping or clipping.
+/// `[🌐 翻译] [💡 解释] [💬 询问] [⬚ 纯OCR] | [📋 复制] [🕒] [📌] [⚙]`
+/// Adapts cleanly across 280 / 320 / 360 / 380 / 384 / 388 / 420 / 440pt widths
+/// with zero line-wrapping or clipping (P2-02).
 struct ActionSlotBarView: View {
     let activeSlot: PopupActionSlot
     let isPinned: Bool
@@ -11,26 +12,65 @@ struct ActionSlotBarView: View {
     let containerWidth: CGFloat
     let onSelectSlot: (PopupActionSlot) -> Void
     let onQuickCopy: () -> Void
+    let onOpenHistory: () -> Void
     let onTogglePin: () -> Void
     let onOpenSettings: () -> Void
+
+    init(
+        activeSlot: PopupActionSlot,
+        isPinned: Bool,
+        canCopy: Bool,
+        copyButtonTitle: String,
+        containerWidth: CGFloat,
+        onSelectSlot: @escaping (PopupActionSlot) -> Void,
+        onQuickCopy: @escaping () -> Void,
+        onOpenHistory: @escaping () -> Void = {},
+        onTogglePin: @escaping () -> Void,
+        onOpenSettings: @escaping () -> Void
+    ) {
+        self.activeSlot = activeSlot
+        self.isPinned = isPinned
+        self.canCopy = canCopy
+        self.copyButtonTitle = copyButtonTitle
+        self.containerWidth = containerWidth
+        self.onSelectSlot = onSelectSlot
+        self.onQuickCopy = onQuickCopy
+        self.onOpenHistory = onOpenHistory
+        self.onTogglePin = onTogglePin
+        self.onOpenSettings = onOpenSettings
+    }
 
     @State private var hoveredSlot: PopupActionSlot?
     @State private var isCopyHovered = false
 
-    private enum Density {
-        case full      // >= 380pt: icon + full title + copy text
-        case compact   // 320..<380pt: icon + compact title + icon copy
-        case iconOnly  // < 320pt: icon-only pills (zero wrap at 280pt)
+    enum Density: Equatable {
+        case full              // >= 430pt: full slot titles + copy text
+        case fullSlotsIconCopy // 390..<430pt: full slot titles + icon-only copy
+        case compact           // 332..<390pt: compact titles + icon-only copy (fixes 380-388pt overflow)
+        case iconOnly          // < 332pt: icon-only pills (zero wrap at 280pt & 320pt)
     }
 
-    private var density: Density {
-        if containerWidth >= 380 { return .full }
-        if containerWidth >= 320 { return .compact }
+    static func density(for containerWidth: CGFloat) -> Density {
+        if containerWidth >= 430 { return .full }
+        if containerWidth >= 390 { return .fullSlotsIconCopy }
+        if containerWidth >= 332 { return .compact }
         return .iconOnly
     }
 
+    private var density: Density {
+        Self.density(for: containerWidth)
+    }
+
+    private var slotHorizontalPadding: CGFloat {
+        switch density {
+        case .full, .fullSlotsIconCopy: 7
+        case .compact: 6
+        case .iconOnly: 6
+        }
+    }
+
     var body: some View {
-        HStack(spacing: density == .iconOnly ? 3 : 4) {
+        HStack(spacing: density == .iconOnly ? 2 : 3) {
             HStack(spacing: density == .iconOnly ? 2 : 3) {
                 ForEach(PopupActionSlot.allCases) { slot in
                     slotButton(for: slot)
@@ -44,6 +84,17 @@ struct ActionSlotBarView: View {
                 .frame(width: 1, height: 14)
 
             quickCopyButton
+
+            Button(action: onOpenHistory) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "历史记录"))
+            .background { InteractiveMarker() }
 
             Button(action: onTogglePin) {
                 Image(systemName: isPinned ? "pin.fill" : "pin")
@@ -82,7 +133,7 @@ struct ActionSlotBarView: View {
                 Image(systemName: slot.iconSystemName)
                     .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
                 switch density {
-                case .full:
+                case .full, .fullSlotsIconCopy:
                     Text(slot.title)
                         .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
                         .lineLimit(1)
@@ -97,7 +148,7 @@ struct ActionSlotBarView: View {
                 }
             }
             .foregroundStyle(isActive ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
-            .padding(.horizontal, density == .iconOnly ? 7 : 7)
+            .padding(.horizontal, slotHorizontalPadding)
             .frame(height: 22)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)

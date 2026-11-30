@@ -20,6 +20,8 @@ struct GeneralSettingsView: View {
     @Default(.smartModeEnabled) private var smartModeEnabled
     @Default(.smartModeForeignThreshold) private var smartModeForeignThreshold
     @Default(.smartModeUseAppContext) private var smartModeUseAppContext
+    @Default(.historyMaxCount) private var historyMaxCount
+    @Default(.historyPaused) private var historyPaused
     @Default(.popupRememberPosition) private var popupRememberPosition
     @Default(.sourceLanguage) private var sourceLanguage
     @Default(.detectionConfidenceThreshold) private var confidenceThreshold
@@ -175,6 +177,30 @@ struct GeneralSettingsView: View {
                         Slider(value: $smartModeForeignThreshold, in: 0.60...0.95, step: 0.05)
                     }
                     Toggle("结合前台 App 上下文微调（IDE/终端偏向解释，阅读类偏向翻译）", isOn: $smartModeUseAppContext)
+                }
+            }
+
+            Section("历史记录") {
+                Picker("本地最多保留条数：", selection: $historyMaxCount) {
+                    ForEach(ActionHistoryStore.allowedLimits, id: \.self) { limit in
+                        Text("\(limit) 条").tag(limit)
+                    }
+                }
+                .onChange(of: historyMaxCount) { _, newValue in
+                    ActionHistoryStore.shared.applyMaxCount(newValue)
+                }
+
+                Toggle("暂停记录历史（隐身模式）", isOn: $historyPaused)
+
+                HStack {
+                    Text("仅存纯文本于本机 Application Support，不存截图原图，自动跳过疑似 API Key / Token。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Button("清空历史", role: .destructive) {
+                        ActionHistoryStore.shared.clearAll()
+                    }
+                    .controlSize(.small)
                 }
             }
 

@@ -17,6 +17,7 @@ final class PopupPanelController {
     private let coordinator: TranslationCoordinator
     private let ttsCoordinator: TTSCoordinator?
     private let settingsController: SettingsWindowController?
+    private let historyController: HistoryWindowController?
     private let copyToastController: CopyToastController
     private let suppressWindowOrdering: Bool
     private var isHeadlessVisible = false
@@ -28,12 +29,14 @@ final class PopupPanelController {
         coordinator: TranslationCoordinator,
         ttsCoordinator: TTSCoordinator? = nil,
         settingsController: SettingsWindowController? = nil,
+        historyController: HistoryWindowController? = nil,
         copyToastController: CopyToastController = CopyToastController(),
         suppressWindowOrdering: Bool = false
     ) {
         self.coordinator = coordinator
         self.ttsCoordinator = ttsCoordinator
         self.settingsController = settingsController
+        self.historyController = historyController
         self.copyToastController = copyToastController
         self.suppressWindowOrdering = suppressWindowOrdering
     }
@@ -199,6 +202,10 @@ final class PopupPanelController {
                 onOpenSettings: { [weak self] in
                     self?.dismiss()
                     self?.settingsController?.showWindow()
+                },
+                onOpenHistory: { [weak self] in
+                    self?.dismiss()
+                    self?.historyController?.showWindow()
                 },
                 onShowCopyToast: { [weak self] message in
                     self?.copyToastController.show(message: message)

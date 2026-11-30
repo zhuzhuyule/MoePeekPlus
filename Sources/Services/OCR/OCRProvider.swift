@@ -11,6 +11,13 @@ import UniformTypeIdentifiers
 enum OCREngineKind: String, Sendable, Equatable, Codable {
     case appleVision
     case remoteGateway
+
+    var displayName: String {
+        switch self {
+        case .appleVision: String(localized: "Apple Vision")
+        case .remoteGateway: String(localized: "自有网关 OCR")
+        }
+    }
 }
 
 /// In-memory compressed screenshot retained solely for the active popup session.

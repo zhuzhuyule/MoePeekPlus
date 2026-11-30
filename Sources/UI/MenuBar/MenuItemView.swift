@@ -80,6 +80,12 @@ struct MenuItemView: View {
         Divider()
 
         Button {
+            appDelegate.historyController.showWindow()
+        } label: {
+            Label("历史记录...", systemImage: "clock.arrow.circlepath")
+        }
+
+        Button {
             appDelegate.onboardingController.showWindow()
         } label: {
             Label("Onboarding Guide...", systemImage: "questionmark.circle")

@@ -7,6 +7,7 @@ struct PopupView: View {
     let coordinator: TranslationCoordinator
     var onDismiss: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onOpenHistory: (() -> Void)?
     var onShowCopyToast: ((String) -> Void)?
     @State private var editableText: String = ""
     @State private var expandedProviders: Set<String> = []
@@ -172,6 +173,9 @@ struct PopupView: View {
                     if coordinator.copyActiveResult(preferSelection: true, cleanLineBreaks: false) != nil {
                         onShowCopyToast?(String(localized: "已复制"))
                     }
+                },
+                onOpenHistory: {
+                    onOpenHistory?()
                 },
                 onTogglePin: {
                     coordinator.isPinned.toggle()

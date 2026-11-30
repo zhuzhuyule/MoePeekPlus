@@ -1,6 +1,7 @@
 import AppKit
 import Defaults
 import Foundation
+import SwiftUI
 
 /// Central state manager for the translation & multi-action popup lifecycle.
 @MainActor @Observable
@@ -159,6 +160,9 @@ final class TranslationCoordinator {
     private let ocrPasteboard: NSPasteboard
     private let metadataService: ModelMetadataService
     private let frontmostBundleIDProvider: @MainActor () -> String?
+    private let historyStore: ActionHistoryStore?
+    private var currentSourceKind: HistorySourceKind = .selection
+    private var recordedHistoryGeneration: Int = -1
 
     /// Invalidates capture actions that are still awaiting a result when a newer session starts.
     private var actionToken = 0
@@ -180,7 +184,8 @@ final class TranslationCoordinator {
         metadataService: ModelMetadataService = .shared,
         frontmostBundleIDProvider: @escaping @MainActor () -> String? = {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        }
+        },
+        historyStore: ActionHistoryStore? = nil
     ) {
         self.permissionManager = permissionManager
         self.registry = registry
@@ -192,6 +197,7 @@ final class TranslationCoordinator {
         self.ocrPasteboard = ocrPasteboard
         self.metadataService = metadataService
         self.frontmostBundleIDProvider = frontmostBundleIDProvider
+        self.historyStore = historyStore
     }
 
     // MARK: - Public Actions (Legacy + Phase 1)
@@ -436,6 +442,15 @@ final class TranslationCoordinator {
                     pasteboard.clearContents()
                     return pasteboard.setString(trimmed, forType: .string)
                 } ?? false
+                if copied {
+                    currentSourceKind = .screenshot
+                    recordHistory(
+                        action: .pureOCR,
+                        sourceText: trimmed,
+                        resultText: trimmed,
+                        ocrEngine: result.engine.displayName
+                    )
+                }
                 releaseScreenshotContext()
                 return copied ? .silentCopied(characterCount: trimmed.count) : .cancelled
             }
@@ -455,6 +470,7 @@ final class TranslationCoordinator {
             pureOCRSelectedText = ""
             isSourceCollapsed = false
 
+            currentSourceKind = .screenshot
             capturedScreenshot = screenshot
             ocrResult = result
             sourceText = result.text
@@ -488,6 +504,14 @@ final class TranslationCoordinator {
             case .pureOCR:
                 askInputMode = result.isEmpty ? .vlmDirect : .ocrToLLM
                 activeAction = .pureOCR
+                if !result.isEmpty {
+                    recordHistory(
+                        action: .pureOCR,
+                        sourceText: result.text,
+                        resultText: result.text,
+                        ocrEngine: result.engine.displayName
+                    )
+                }
             }
             return .presentPopup
         } catch OCRError.captureCancelled {
@@ -555,6 +579,7 @@ final class TranslationCoordinator {
             pureOCRSelectedText = ""
             isSourceCollapsed = false
 
+            currentSourceKind = .screenshot
             capturedScreenshot = screenshot
             ocrResult = result
             sourceText = result.text
@@ -564,6 +589,14 @@ final class TranslationCoordinator {
             askInputMode = result.isEmpty ? .vlmDirect : .ocrToLLM
             activeAction = .pureOCR
             phase = .active
+            if !result.isEmpty {
+                recordHistory(
+                    action: .pureOCR,
+                    sourceText: result.text,
+                    resultText: result.text,
+                    ocrEngine: result.engine.displayName
+                )
+            }
 
             return result.isEmpty ? .presentEmptyImageGuide : .presentPopup
         } catch OCRError.captureCancelled {
@@ -1321,6 +1354,12 @@ final class TranslationCoordinator {
             } else {
                 sessionCache.store(result, for: cacheKey)
                 explainState = .completed(text: result)
+                recordHistory(
+                    action: .explain,
+                    sourceText: sourceText,
+                    resultText: result,
+                    modelLabel: provider.displayName
+                )
             }
         } catch {
             guard !Task.isCancelled, actionGeneration == generation else { return }
@@ -1355,6 +1394,12 @@ final class TranslationCoordinator {
             } else {
                 sessionCache.store(result, for: cacheKey)
                 askSummaryState = .completed(text: result)
+                recordHistory(
+                    action: .ask,
+                    sourceText: sourceText.isEmpty ? String(localized: "[截图原图]") : sourceText,
+                    resultText: result,
+                    modelLabel: provider.displayName
+                )
             }
         } catch {
             guard !Task.isCancelled, actionGeneration == generation else { return }
@@ -1391,6 +1436,12 @@ final class TranslationCoordinator {
                     askTurns[idx].answer = .error(message: String(localized: "模型返回内容为空"))
                 } else {
                     askTurns[idx].answer = .completed(text: result)
+                    recordHistory(
+                        action: .ask,
+                        sourceText: askTurns[idx].question,
+                        resultText: result,
+                        modelLabel: provider.displayName
+                    )
                 }
             }
         } catch {
@@ -1429,6 +1480,7 @@ final class TranslationCoordinator {
     private func releaseScreenshotContext() {
         capturedScreenshot = nil
         ocrResult = nil
+        currentSourceKind = .selection
         pureOCRSelectedText = ""
         askInputMode = .ocrToLLM
         visionGuardState = nil
@@ -1522,6 +1574,17 @@ final class TranslationCoordinator {
                 providerStates[provider.id] = .error(message: String(localized: "Translation returned empty result"))
             } else {
                 providerStates[provider.id] = .completed(text: accumulated)
+                if recordedHistoryGeneration != generation {
+                    recordedHistoryGeneration = generation
+                    recordHistory(
+                        action: .translate,
+                        sourceText: sourceText,
+                        resultText: accumulated,
+                        sourceLang: sourceLang,
+                        targetLang: targetLang,
+                        modelLabel: provider.displayName
+                    )
+                }
             }
         } catch {
             guard !Task.isCancelled, generation == translationGeneration else { return }
@@ -1614,6 +1677,88 @@ final class TranslationCoordinator {
             favoriteCodes: Defaults[.favoriteTargetLanguages]
         )
     }
+
+    // MARK: - Local History (Phase 1.5 Module C)
+
+    /// Reopens a persisted history record inside the main popup without re-calling remote providers.
+    func restoreFromHistory(_ record: ActionHistoryRecord) {
+        _ = beginAction()
+        cancelAll()
+        cancelActionTasks()
+        clearCopyFeedback()
+        releaseScreenshotContext()
+        sessionCache.removeAll()
+
+        globalError = nil
+        smartDecision = nil
+        activePromptStyle = .standard
+        sourceAttachments = [:]
+        providerStates = [:]
+        activeSlots = []
+        explainState = .idle
+        askSummaryState = .idle
+        askTurns = []
+        visionGuardState = nil
+        pureOCRSelectedText = ""
+        isSourceCollapsed = false
+
+        currentSourceKind = record.sourceKind
+        sourceText = record.sourceText
+        microDataItems = LocalMicroDataDetector.detect(in: record.sourceText)
+        if let src = record.sourceLang {
+            detectedLanguage = src
+        }
+        if let tgt = record.targetLang {
+            targetLanguage = tgt
+        }
+        activeAction = record.action
+        phase = .active
+        translationGeneration += 1
+
+        switch record.action {
+        case .translate:
+            let slotID = "history_restore"
+            let label = record.modelLabel ?? String(localized: "历史记录")
+            activeSlots = [HistoryRestoredProvider(id: slotID, displayName: label)]
+            providerStates[slotID] = .completed(text: record.resultText)
+        case .explain:
+            explainState = .completed(text: record.resultText)
+        case .ask:
+            askInputMode = .ocrToLLM
+            askSummaryState = .completed(text: record.resultText)
+        case .pureOCR:
+            ocrResult = OCRResult(
+                text: record.resultText,
+                engine: .appleVision,
+                durationMs: 0
+            )
+            sourceText = record.resultText
+        }
+    }
+
+    private func recordHistory(
+        action: PopupActionSlot,
+        sourceText: String,
+        resultText: String,
+        sourceLang: String? = nil,
+        targetLang: String? = nil,
+        modelLabel: String? = nil,
+        ocrEngine: String? = nil
+    ) {
+        guard let historyStore else { return }
+        let record = ActionHistoryRecord(
+            sourceKind: currentSourceKind,
+            action: action,
+            sourceText: sourceText,
+            resultText: resultText,
+            sourceLang: sourceLang,
+            targetLang: targetLang,
+            modelLabel: modelLabel,
+            ocrEngine: ocrEngine
+        )
+        historyStore.append(record)
+    }
+
 }
 
 private extension TranslationCoordinator.ProviderState {
@@ -1631,5 +1776,27 @@ private extension TranslationCoordinator.ProviderState {
     var isError: Bool {
         if case .error = self { return true }
         return false
+    }
+
+}
+
+private struct HistoryRestoredProvider: TranslationProvider {
+    let id: String
+    let displayName: String
+    var iconSystemName: String { "clock.arrow.circlepath" }
+    var supportsStreaming: Bool { false }
+    var isAvailable: Bool { true }
+    @MainActor var isConfigured: Bool { true }
+
+    func translateStream(
+        _ text: String,
+        from sourceLang: String?,
+        to targetLang: String
+    ) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    @MainActor func makeSettingsView() -> AnyView {
+        AnyView(EmptyView())
     }
 }

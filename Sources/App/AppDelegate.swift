@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var copyToastController = CopyToastController()
     lazy var updaterController = UpdaterController()
     var settingsController: SettingsWindowController!
+    var historyController: HistoryWindowController!
     private var smartTranslationTask: Task<Void, Never>?
     private var smartTranslationTaskID: UUID?
 
@@ -33,17 +34,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         migrateDefaults()
 
         permissionManager = PermissionManager()
-        coordinator = TranslationCoordinator(permissionManager: permissionManager, registry: registry)
+        coordinator = TranslationCoordinator(
+            permissionManager: permissionManager,
+            registry: registry,
+            historyStore: ActionHistoryStore.shared
+        )
         settingsController = SettingsWindowController(
             registry: registry,
             ttsRegistry: ttsRegistry,
             ttsCoordinator: ttsCoordinator,
             updaterController: updaterController
         )
+        historyController = HistoryWindowController(
+            store: ActionHistoryStore.shared,
+            onReopenRecord: { [weak self] record in
+                guard let self else { return }
+                self.cancelSmartTranslation()
+                self.coordinator.restoreFromHistory(record)
+                self.panelController.showAtScreenCenter()
+            },
+            onShowToast: { [weak self] message in
+                self?.copyToastController.show(message: message)
+            },
+            suppressWindowOrdering: Self.isRunningUnitTests
+        )
         panelController = PopupPanelController(
             coordinator: coordinator,
             ttsCoordinator: ttsCoordinator,
             settingsController: settingsController,
+            historyController: historyController,
             copyToastController: copyToastController
         )
         onboardingController = OnboardingWindowController(permissionManager: permissionManager, registry: registry)
