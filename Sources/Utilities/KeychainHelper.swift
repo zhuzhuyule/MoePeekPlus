@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 enum KeychainHelper {
-    private static let service = "com.nahida.MoePeek"
+    static let service = AppIdentity.keychainService
 
     static func save(key: String, value: String) {
         guard let data = value.data(using: .utf8) else { return }

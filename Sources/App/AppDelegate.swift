@@ -6,7 +6,11 @@ import KeyboardShortcuts
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     // registry must be available before applicationDidFinishLaunching because
-    // SwiftUI evaluates MoePeekApp.body (which reads registry) during app init.
+    // SwiftUI evaluates MoePeekPlusApp.body (which reads registry) during app init.
+    static let urlScheme = AppIdentity.urlScheme
+    private static var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
     lazy var registry = TranslationProviderRegistry.builtIn()
     lazy var ttsRegistry = TTSProviderRegistry.builtIn()
     lazy var ttsCoordinator = TTSCoordinator(registry: ttsRegistry)
@@ -44,6 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboardingController = OnboardingWindowController(permissionManager: permissionManager, registry: registry)
         selectionMonitor = SelectionMonitor()
         triggerIconController = TriggerIconController()
+        // Keep unit-test runs headless without touching activation policy,
+        // global shortcuts, or presenting onboarding windows on the host.
+        guard !Self.isRunningUnitTests else { return }
+
         // Apply dock visibility — always set explicitly because macOS may cache
         // .regular from a previous session, ignoring LSUIElement on relaunch.
         NSApp.setActivationPolicy(Defaults[.showInDock] ? .regular : .accessory)
@@ -72,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            guard url.scheme == "mopeek", url.host == "translate" else { continue }
+            guard url.scheme == Self.urlScheme, url.host == "translate" else { continue }
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   let text = components.queryItems?.first(where: { $0.name == "text" })?.value,
                   !text.isEmpty

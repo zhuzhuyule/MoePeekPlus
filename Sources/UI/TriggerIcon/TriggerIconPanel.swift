@@ -20,6 +20,7 @@ final class TriggerIconPanel: NSPanel {
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        LightThemeTokens.applyLightAppearance(to: self)
     }
 
     override var canBecomeKey: Bool { false }

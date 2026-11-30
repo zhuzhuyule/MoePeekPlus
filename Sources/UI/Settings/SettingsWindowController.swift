@@ -38,6 +38,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             ttsCoordinator: ttsCoordinator,
             updaterController: updaterController
         )
+        .preferredColorScheme(.light)
         let hostingView = NSHostingView(rootView: settingsView)
 
         let window = NSWindow(
@@ -46,7 +47,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "MoePeek \(String(localized: "Settings"))"
+        window.title = "MoePeekPlus \(String(localized: "Settings"))"
+        LightThemeTokens.applyLightAppearance(to: window)
         window.contentView = hostingView
         window.contentMinSize = NSSize(width: 720, height: 420)
         window.center()

@@ -1,6 +1,6 @@
 import AppKit
 import Testing
-@testable import MoePeek
+@testable import MoePeekPlus
 
 @Suite struct AttributedStringMarkdownConverterTests {
     private let body = NSFont.systemFont(ofSize: 12)

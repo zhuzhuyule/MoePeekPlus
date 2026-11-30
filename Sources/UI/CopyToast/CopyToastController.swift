@@ -22,6 +22,7 @@ final class CopyToastPanel: NSPanel {
         animationBehavior = .none
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isReleasedWhenClosed = false
+        LightThemeTokens.applyLightAppearance(to: self)
     }
 
     override var canBecomeKey: Bool { false }
@@ -64,34 +65,42 @@ private extension NSWindow {
     }
 }
 
-/// The message pill. The glyph trails the message and is the tone: the message says what
-/// happened, the icon only says how it went. Dark dimming over the material is what makes
-/// the capsule read against any backdrop — the bare material alone renders near-invisible.
+/// Light-theme message pill: `#FFFFFF` (94%) over `.regularMaterial`, `1pt #CBD5E1` border,
+/// `#059669` green checkmark, and `#0F172A` label text.
 private struct MessagePillView: View {
     let message: String
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(message)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(Color.primary)
-                .lineLimit(1)
             Image(systemName: "checkmark.circle.fill")
                 .font(.body)
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(.green)
+                .symbolRenderingMode(.monochrome)
+                .foregroundStyle(LightThemeTokens.toastCheckmark)
+            Text(message)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(LightThemeTokens.toastText)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .fixedSize()
-        .background(Color.black.opacity(0.12))
-        .background(VisualEffectView(material: .popover))
+        .background {
+            ZStack {
+                VisualEffectView(material: .popover)
+                LightThemeTokens.toastBackground
+            }
+        }
         .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(LightThemeTokens.toastBorder, lineWidth: LightThemeTokens.toastBorderWidth)
+        )
+        .preferredColorScheme(.light)
     }
 }
 
 private struct VisualEffectView: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .hudWindow
+    var material: NSVisualEffectView.Material = .popover
     var blending: NSVisualEffectView.BlendingMode = .behindWindow
 
     func makeNSView(context: Context) -> NSVisualEffectView {
@@ -100,6 +109,7 @@ private struct VisualEffectView: NSViewRepresentable {
         view.blendingMode = blending
         view.state = .active
         view.isEmphasized = false
+        view.appearance = LightThemeTokens.aquaAppearance
         return view
     }
 
@@ -145,6 +155,8 @@ final class CopyToastController {
 
     private func scheduleDismissal() {
         dismissal?.cancel()
+        let dwell = self.dwell
+        let exitDuration = self.exitDuration
         dismissal = Task { [weak self] in
             try? await Task.sleep(for: .seconds(dwell))
             guard !Task.isCancelled else { return }

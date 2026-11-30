@@ -3,6 +3,8 @@ import Vision
 import os
 
 enum ScreenCaptureOCR {
+    static let tempFilePrefix = AppIdentity.ocrTempFilePrefix
+
     /// Atomically claim a one-shot flag. Returns `true` on first call, `false` thereafter.
     private static func claimOnce(_ lock: OSAllocatedUnfairLock<Bool>) -> Bool {
         lock.withLock { val in
@@ -15,7 +17,7 @@ enum ScreenCaptureOCR {
     static func captureAndRecognize() async throws -> String {
         // Generate a unique temp file path to avoid concurrency conflicts
         let tmpURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("moepeek_ocr_\(UUID().uuidString).png")
+            .appendingPathComponent("\(tempFilePrefix)\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: tmpURL) }
 
         // Run screencapture -i <tmpPath> (interactive selection → temp file, clipboard untouched)

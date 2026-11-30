@@ -12,7 +12,7 @@ struct MenuItemView: View {
     }
 
     var body: some View {
-        Text("MoePeek \(appVersion)")
+        Text("MoePeekPlus \(appVersion)")
             .font(.headline)
 
         Divider()
@@ -94,13 +94,6 @@ struct MenuItemView: View {
         }
 
         Button {
-            appDelegate.updaterController.checkForUpdates()
-        } label: {
-            Label("Check for Updates...", systemImage: "arrow.triangle.2.circlepath")
-        }
-        .disabled(!appDelegate.updaterController.canCheckForUpdates)
-
-        Button {
             appDelegate.settingsController.showWindow()
         } label: {
             Label("Settings...", systemImage: "gearshape")
@@ -109,7 +102,7 @@ struct MenuItemView: View {
 
         Divider()
 
-        Button("Quit MoePeek") {
+        Button("Quit MoePeekPlus") {
             NSApplication.shared.terminate(nil)
         }
         .keyboardShortcut("q")

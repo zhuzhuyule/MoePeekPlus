@@ -4,7 +4,7 @@ import Foundation
 
 /// Manages on-disk storage for the user-supplied menu bar icon.
 ///
-/// Files are stored under `Application Support/MoePeek/` with a fixed basename
+/// Files are stored under `Application Support/MoePeekPlus/` with a fixed basename
 /// (`menuBarIcon.<ext>`) so we can locate the icon without persisting a path.
 @MainActor
 enum MenuBarIconStore {
@@ -99,13 +99,15 @@ enum MenuBarIconStore {
 
     // MARK: - Private
 
+    static let storageFolderName = AppIdentity.applicationSupportFolderName
+
     private static var cachedIcon: (revision: Int, isTemplate: Bool, image: NSImage)?
 
     private static var customIconDirectory: URL {
         guard let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             preconditionFailure("Application Support directory unavailable")
         }
-        return supportDir.appendingPathComponent("MoePeek", isDirectory: true)
+        return supportDir.appendingPathComponent(storageFolderName, isDirectory: true)
     }
 
     private static func ensureCustomIconDirectory() throws -> URL {

@@ -33,15 +33,16 @@ struct ProviderResultCard: View {
                 HStack(spacing: 6) {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: CGFloat(fontSize - 4)))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(LightThemeTokens.textTertiary)
                         .frame(width: 10)
 
                     ProviderIconView(provider: provider, font: .system(size: CGFloat(fontSize - 2)), size: CGFloat(fontSize + 2))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(LightThemeTokens.textSecondary)
 
                     Text(provider.displayName)
                         .font(.popup(name: fontName, size: CGFloat(fontSize - 2)))
                         .fontWeight(.medium)
+                        .foregroundStyle(LightThemeTokens.textPrimary)
 
                     Spacer()
 
@@ -64,12 +65,7 @@ struct ProviderResultCard: View {
                     .padding(.vertical, 6)
             }
         }
-        .background(Color.primary.opacity(0.03))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
-        )
+        .lightCardSurface(cornerRadius: 8)
         .onChange(of: copyFeedbackGeneration) { _, _ in
             guard isCopyFeedbackActive else { return }
             pulseTask?.cancel()
@@ -116,11 +112,11 @@ struct ProviderResultCard: View {
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: CGFloat(fontSize - 2)))
-                .foregroundStyle(.green)
+                .foregroundStyle(LightThemeTokens.toastCheckmark)
         case .error:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: CGFloat(fontSize - 2)))
-                .foregroundStyle(.red)
+                .foregroundStyle(LightThemeTokens.errorText)
         }
     }
 
@@ -196,7 +192,7 @@ struct ProviderResultCard: View {
             } else {
                 Text(text)
                     .font(font)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(LightThemeTokens.textPrimary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

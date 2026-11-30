@@ -52,6 +52,7 @@ final class PopupPanel: NSPanel {
         isReleasedWhenClosed = false
         minSize = CGSize(width: 280, height: 200)
         maxSize = CGSize(width: 800, height: 800)
+        LightThemeTokens.applyLightAppearance(to: self)
 
         // Rounded corners
         contentView?.wantsLayer = true

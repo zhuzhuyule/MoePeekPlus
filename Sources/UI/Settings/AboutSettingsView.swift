@@ -4,66 +4,40 @@ struct AboutSettingsView: View {
     let updaterController: UpdaterController?
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     }
 
     private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 16) {
             Spacer()
 
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
-                .frame(width: 96, height: 96)
+                .frame(width: 80, height: 80)
 
-            Text("MoePeek")
+            Text("MoePeekPlus")
                 .font(.title.bold())
+                .foregroundStyle(LightThemeTokens.textPrimary)
 
             Text("Version \(appVersion) (\(buildNumber))")
-                .foregroundStyle(.secondary)
+                .font(.subheadline)
+                .foregroundStyle(LightThemeTokens.textSecondary)
 
-            Text("Copyright © 2025-2026 MoePeek. All rights reserved.")
+            Text("Copyright © 2025-2026 MoePeekPlus. All rights reserved.")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(LightThemeTokens.textTertiary)
 
             Text("Licensed under AGPL-3.0")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
-
-            if let updaterController {
-                @Bindable var updater = updaterController
-
-                Divider()
-                    .padding(.horizontal, 40)
-
-                HStack(spacing: 16) {
-                    Button("Check for Updates...") {
-                        updater.checkForUpdates()
-                    }
-                    .disabled(!updater.canCheckForUpdates)
-
-                    Toggle("Automatically check for updates", isOn: $updater.automaticallyChecksForUpdates)
-                }
-            }
+                .foregroundStyle(LightThemeTokens.textTertiary)
 
             Spacer()
-
-            HStack(spacing: 16) {
-                Link(destination: URL(string: "https://github.com/cosZone/MoePeek/issues")!) {
-                    Label("Issue Feedback", systemImage: "ladybug")
-                }
-                .buttonStyle(.link)
-
-                Link(destination: URL(string: "https://github.com/cosZone/MoePeek/discussions")!) {
-                    Label("Community Discussions", systemImage: "bubble.left.and.bubble.right")
-                }
-                .buttonStyle(.link)
-            }
-            .padding(.bottom, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .preferredColorScheme(.light)
     }
 }

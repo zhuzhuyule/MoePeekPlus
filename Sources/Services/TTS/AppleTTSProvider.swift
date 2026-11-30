@@ -94,7 +94,7 @@ final class AppleTTSProvider: TTSProvider, @unchecked Sendable {
 // MARK: - Speech Delegate
 
 private enum AssociatedKeys {
-    static var delegate: UInt8 = 0
+    nonisolated(unsafe) static var delegate: UInt8 = 0
 }
 
 private final class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate, Sendable {

@@ -3,6 +3,17 @@ import Defaults
 import Foundation
 import KeyboardShortcuts
 
+// MARK: - App Identity (Isolated from upstream MoePeek)
+
+enum AppIdentity: Sendable {
+    static let bundleIdentifier = "com.zac.MoePeekPlus"
+    static let displayName = "MoePeekPlus"
+    static let urlScheme = "mopeekplus"
+    static let keychainService = "com.zac.MoePeekPlus"
+    static let applicationSupportFolderName = "MoePeekPlus"
+    static let ocrTempFilePrefix = "moepeekplus_ocr_"
+}
+
 // MARK: - Supported Languages
 
 /// Languages available throughout the app. Individual providers can support a subset.
@@ -180,7 +191,7 @@ extension KeyboardShortcuts.Name {
 
 /// Keeps the swap shortcut popup-local even though the package recorder uses global names.
 enum SwapLanguagesShortcut {
-    static let didChangeNotification = Notification.Name("SwapLanguagesShortcutDidChange")
+    static let didChangeNotification = Notification.Name("com.zac.MoePeekPlus.SwapLanguagesShortcutDidChange")
 
     private static let popupReservedNumberKeys: Set<KeyboardShortcuts.Key> = [
         .one, .two, .three, .four, .five, .six, .seven, .eight, .nine,

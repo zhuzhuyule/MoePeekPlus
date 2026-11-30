@@ -1,5 +1,5 @@
 import Testing
-@testable import MoePeek
+@testable import MoePeekPlus
 
 @Suite struct LanguagePreferencesTests {
     @Test func preservesLegacyTargetDefaultsAndAddsPolishToCatalog() {

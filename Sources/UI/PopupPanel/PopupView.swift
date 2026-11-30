@@ -63,14 +63,21 @@ struct PopupView: View {
             clampInputHeightToAllowedRange()
             onResultLayoutChange?(layout)
         }
+        .overlay(alignment: .top) {
+            if coordinator.isPinned {
+                Rectangle()
+                    .fill(LightThemeTokens.pinnedAccent)
+                    .frame(height: LightThemeTokens.pinnedAccentHeight)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             ResizeGripView(
                 translationGeneration: coordinator.translationGeneration,
                 onResizeEnd: reportResultLayout
             )
         }
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .lightGlassSurface(cornerRadius: 12)
         .onChange(of: coordinator.sourceText) { _, newValue in
             editableText = newValue
             if Defaults[.ttsAutoPlaySource],
@@ -117,7 +124,7 @@ struct PopupView: View {
         } label: {
             Image(systemName: coordinator.isPinned ? "pin.fill" : "pin")
                 .font(.system(size: CGFloat(fontSize - 2)))
-                .foregroundStyle(coordinator.isPinned ? Color.accentColor : Color.secondary)
+                .foregroundStyle(coordinator.isPinned ? LightThemeTokens.pinnedAccent : LightThemeTokens.textSecondary)
         }
         .buttonStyle(.plain)
         .help(coordinator.isPinned ? "Unpin Popup" : "Pin Popup")
@@ -133,7 +140,7 @@ struct PopupView: View {
             if let message = coordinator.globalError {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(message, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(LightThemeTokens.errorText)
                 }
                 .padding(.horizontal, contentHorizontalPadding)
                 .padding(.vertical, contentHorizontalPadding)
@@ -186,7 +193,7 @@ struct PopupView: View {
                     } label: {
                         Image(systemName: "gearshape")
                             .font(.system(size: CGFloat(fontSize - 2)))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(LightThemeTokens.textSecondary)
                     }
                     .buttonStyle(.plain)
                     .help("Open Settings")

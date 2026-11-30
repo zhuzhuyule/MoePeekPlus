@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import MoePeek
+@testable import MoePeekPlus
 
 @Suite struct MarkdownSupportTests {
     @Test func detectsCommonLLMMarkdown() {

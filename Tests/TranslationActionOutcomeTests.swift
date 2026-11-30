@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
-@testable import MoePeek
+@testable import MoePeekPlus
 
 @MainActor
 @Suite struct TranslationActionOutcomeTests {
@@ -107,7 +107,7 @@ import Testing
         var finishGrab: CheckedContinuation<RichSourceDocument?, Never>?
         let coordinator = makeCoordinator(
             grabSelection: {
-                await withCheckedContinuation { continuation in
+                _ = await withCheckedContinuation { continuation in
                     finishGrab = continuation
                 }
                 return nil
@@ -150,7 +150,7 @@ import Testing
         var finishOCR: CheckedContinuation<String, Error>?
         let coordinator = makeCoordinator(
             captureOCR: {
-                try await withCheckedThrowingContinuation { continuation in
+                _ = try await withCheckedThrowingContinuation { continuation in
                     finishOCR = continuation
                 }
                 return "unreachable"

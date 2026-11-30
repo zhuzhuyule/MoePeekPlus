@@ -1,39 +1,21 @@
-import Combine
-import Sparkle
+import Foundation
 
-@MainActor
+/// Auto-update controller intentionally disabled for MoePeekPlus so it never
+/// connects to upstream Appcast feeds or presents Sparkle update dialogs.
 @Observable
+@MainActor
 final class UpdaterController {
-    private let sparkleController: SPUStandardUpdaterController
-    private var cancellable: AnyCancellable?
+    let isUpdatesEnabled: Bool = false
+    let canCheckForUpdates: Bool = false
 
-    private(set) var canCheckForUpdates = false
-
-    var automaticallyChecksForUpdates: Bool = false {
-        didSet {
-            sparkleController.updater.automaticallyChecksForUpdates = automaticallyChecksForUpdates
-        }
+    var automaticallyChecksForUpdates: Bool {
+        get { false }
+        set { /* Intentionally disabled */ }
     }
 
-    init() {
-        sparkleController = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: nil,
-            userDriverDelegate: nil
-        )
-        automaticallyChecksForUpdates = sparkleController.updater.automaticallyChecksForUpdates
-        canCheckForUpdates = sparkleController.updater.canCheckForUpdates
-
-        cancellable = sparkleController.updater
-            .publisher(for: \.canCheckForUpdates)
-            .sink { [weak self] value in
-                Task { @MainActor in
-                    self?.canCheckForUpdates = value
-                }
-            }
-    }
+    init() {}
 
     func checkForUpdates() {
-        sparkleController.checkForUpdates(nil)
+        // Upstream Sparkle auto-update is permanently disabled in MoePeekPlus.
     }
 }

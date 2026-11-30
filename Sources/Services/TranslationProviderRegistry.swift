@@ -172,8 +172,7 @@ final class TranslationProviderRegistry {
                 defaultModel: "openrouter/auto",
                 guideURL: "https://openrouter.ai/keys",
                 extraHeaders: [
-                    "HTTP-Referer": "https://github.com/cosZone/MoePeek",
-                    "X-OpenRouter-Title": "MoePeek",
+                    "X-OpenRouter-Title": AppIdentity.displayName,
                 ]
             ),
             OpenAICompatibleProvider(
@@ -185,8 +184,7 @@ final class TranslationProviderRegistry {
                 defaultModel: "deepseek/deepseek-chat",
                 guideURL: "https://app.requesty.ai/api-keys",
                 extraHeaders: [
-                    "HTTP-Referer": "https://github.com/cosZone/MoePeek",
-                    "X-Title": "MoePeek",
+                    "X-Title": AppIdentity.displayName,
                 ]
             ),
             AnthropicProvider(),

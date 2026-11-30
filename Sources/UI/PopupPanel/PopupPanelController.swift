@@ -10,7 +10,7 @@ final class PopupPanelController {
     private var panel: PopupPanel?
     private var dismissMonitor: PopupDismissMonitor?
     private var copyShortcutDismissTask: Task<Void, Never>?
-    private var panelMoveObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var panelMoveObserver: NSObjectProtocol?
     private var resultLayout = PopupResultLayout()
     private var resizeTask: Task<Void, Never>?
 
@@ -130,7 +130,7 @@ final class PopupPanelController {
         coordinator.dismiss()
         onDismiss?()
 
-        // Restore focus only when MoePeek is still frontmost (user hasn't switched away manually).
+        // Restore focus only when MoePeekPlus is still frontmost (user hasn't switched away manually).
         if let previousApp = previouslyActiveApp, NSRunningApplication.current.isActive {
             previousApp.activate()
         }
@@ -169,6 +169,7 @@ final class PopupPanelController {
                     self?.scheduleResultResize()
                 }
             )
+            .preferredColorScheme(.light)
             .environment(\.popupPanel, newPanel)
             .environment(\.ttsCoordinator, ttsCoordinator)
             let hostingView = NSHostingView(rootView: contentView)

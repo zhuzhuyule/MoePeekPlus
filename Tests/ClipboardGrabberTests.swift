@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import MoePeek
+@testable import MoePeekPlus
 
 @MainActor
 @Suite struct ClipboardGrabberTests {

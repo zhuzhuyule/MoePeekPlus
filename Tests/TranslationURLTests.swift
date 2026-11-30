@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
-@testable import MoePeek
+@testable import MoePeekPlus
 
 @MainActor
 @Suite(.serialized)
@@ -14,7 +14,7 @@ struct TranslationURLTests {
     func externalURLPreservesSelectedText(_ text: String) throws {
         let delegate = makeDelegate()
         defer { delegate.panelController.dismiss() }
-        var components = URLComponents(string: "mopeek://translate")!
+        var components = URLComponents(string: "mopeekplus://translate")!
         components.queryItems = [URLQueryItem(name: "text", value: text)]
 
         delegate.application(NSApplication.shared, open: [try #require(components.url)])
@@ -26,9 +26,10 @@ struct TranslationURLTests {
 
     @Test(arguments: [
         "https://translate?text=hello",
-        "mopeek://settings?text=hello",
-        "mopeek://translate",
-        "mopeek://translate?text=",
+        "mopeek://translate?text=hello",
+        "mopeekplus://settings?text=hello",
+        "mopeekplus://translate",
+        "mopeekplus://translate?text=",
     ])
     func unrelatedOrEmptyURLsLeaveTheCurrentTranslationAlone(_ rawURL: String) throws {
         let delegate = makeDelegate()

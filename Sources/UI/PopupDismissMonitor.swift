@@ -1,10 +1,13 @@
 import AppKit
 
-/// Monitors for clicks outside the panel and Escape key to dismiss the popup.
+/// Monitors for clicks outside the panel (excluding allowlisted child/popover windows)
+/// and Escape key (supporting layered popover dismissal before dismissing the main panel).
 @MainActor
 final class PopupDismissMonitor {
     private let panel: NSPanel
     private let isPinned: @MainActor () -> Bool
+    private let isAllowedWindow: @MainActor (NSWindow) -> Bool
+    private let onEscape: @MainActor () -> Bool
     private let onDismiss: @MainActor () -> Void
 
     nonisolated(unsafe) private var globalClickMonitor: Any?
@@ -15,11 +18,58 @@ final class PopupDismissMonitor {
     init(
         panel: NSPanel,
         isPinned: @escaping @MainActor () -> Bool = { false },
+        isAllowedWindow: (@MainActor (NSWindow) -> Bool)? = nil,
+        onEscape: @escaping @MainActor () -> Bool = { false },
         onDismiss: @escaping @MainActor () -> Void
     ) {
         self.panel = panel
         self.isPinned = isPinned
+        self.isAllowedWindow = isAllowedWindow ?? { [weak panel] window in
+            guard let panel else { return false }
+            return Self.isWindowOwnedByPanel(window, panel: panel)
+        }
+        self.onEscape = onEscape
         self.onDismiss = onDismiss
+    }
+
+    /// Returns true if `window` is the panel itself or an attached child/popover window.
+    static func isWindowOwnedByPanel(_ window: NSWindow, panel: NSPanel) -> Bool {
+        if window === panel { return true }
+        if window.parent === panel { return true }
+        if panel.childWindows?.contains(where: { $0 === window }) == true { return true }
+        // NSPopover windows on macOS attach as transient child windows or share the panel's
+        // sheet/parent chain. Walk up parent chain to handle nested popovers cleanly.
+        var ancestor = window.parent
+        while let current = ancestor {
+            if current === panel { return true }
+            ancestor = current.parent
+        }
+        return false
+    }
+
+    /// Pure decision helper used by both local monitor and unit tests.
+    func shouldDismissForClick(in window: NSWindow?, locationInWindow: NSPoint) -> Bool {
+        guard !isPinned() else { return false }
+        guard let window else { return true }
+        if window === panel {
+            guard let contentView = panel.contentView else { return false }
+            return !contentView.frame.contains(locationInWindow)
+        }
+        if isAllowedWindow(window) {
+            return false
+        }
+        return true
+    }
+
+    /// Handles Escape in layers: returns true if a child popover consumed Esc,
+    /// otherwise dismisses the main popup panel.
+    @discardableResult
+    func handleEscapeKey() -> Bool {
+        if onEscape() {
+            return true
+        }
+        onDismiss()
+        return true
     }
 
     func start() {
@@ -35,7 +85,7 @@ final class PopupDismissMonitor {
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Escape
                 Task { @MainActor in
-                    self?.onDismiss()
+                    self?.handleEscapeKey()
                 }
             }
         }
@@ -45,14 +95,9 @@ final class PopupDismissMonitor {
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] event in
             guard let self else { return event }
-            // Only dismiss if click is outside the panel
+            let window = event.window
             let clickLocation = event.locationInWindow
-            if event.window !== self.panel {
-                Task { @MainActor in
-                    self.dismissForOutsideClick()
-                }
-            } else if let contentView = self.panel.contentView,
-                      !contentView.frame.contains(clickLocation) {
+            if self.shouldDismissForClick(in: window, locationInWindow: clickLocation) {
                 Task { @MainActor in
                     self.dismissForOutsideClick()
                 }
@@ -63,7 +108,7 @@ final class PopupDismissMonitor {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Escape
                 Task { @MainActor in
-                    self?.onDismiss()
+                    self?.handleEscapeKey()
                 }
                 return nil // Consume the event
             }

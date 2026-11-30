@@ -74,14 +74,15 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
             needsRestorePolicy = true
         }
 
-        let hostingView = NSHostingView(rootView: contentView)
+        let hostingView = NSHostingView(rootView: contentView.preferredColorScheme(.light))
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        window.title = "MoePeek"
+        window.title = "MoePeekPlus"
+        LightThemeTokens.applyLightAppearance(to: window)
         window.contentView = hostingView
         window.center()
         window.isReleasedWhenClosed = false

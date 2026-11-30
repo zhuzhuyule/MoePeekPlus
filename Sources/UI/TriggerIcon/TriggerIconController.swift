@@ -41,18 +41,18 @@ final class TriggerTrackingView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let rect = bounds.insetBy(dx: 1, dy: 1)
 
-        // Circle background
-        ctx.setFillColor(NSColor.controlBackgroundColor.cgColor)
+        // Circle background (locked light theme)
+        ctx.setFillColor(LightThemeTokens.cardBackgroundToken.nsColor().cgColor)
         ctx.fillEllipse(in: rect)
 
         // Border
-        ctx.setStrokeColor(NSColor.separatorColor.cgColor)
-        ctx.setLineWidth(0.5)
+        ctx.setStrokeColor(LightThemeTokens.cardBorderToken.nsColor().cgColor)
+        ctx.setLineWidth(LightThemeTokens.cardBorderWidth)
         ctx.strokeEllipse(in: rect)
 
         // SF Symbol icon
         let sizeConfig = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-        let colorConfig = NSImage.SymbolConfiguration(hierarchicalColor: .labelColor)
+        let colorConfig = NSImage.SymbolConfiguration(hierarchicalColor: LightThemeTokens.textPrimaryToken.nsColor())
         if let image = NSImage(systemSymbolName: "character.bubble", accessibilityDescription: "Translate")?
             .withSymbolConfiguration(sizeConfig.applying(colorConfig))
         {
