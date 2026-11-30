@@ -17,6 +17,9 @@ struct GeneralSettingsView: View {
     @Default(.renderMarkdownResults) private var renderMarkdownResults
     @Default(.captureRichText) private var captureRichText
     @Default(.pureOCRSilentCopy) private var pureOCRSilentCopy
+    @Default(.smartModeEnabled) private var smartModeEnabled
+    @Default(.smartModeForeignThreshold) private var smartModeForeignThreshold
+    @Default(.smartModeUseAppContext) private var smartModeUseAppContext
     @Default(.popupRememberPosition) private var popupRememberPosition
     @Default(.sourceLanguage) private var sourceLanguage
     @Default(.detectionConfidenceThreshold) private var confidenceThreshold
@@ -159,6 +162,20 @@ struct GeneralSettingsView: View {
                 Text("开启后，使用 ⌥S 或胶囊「纯OCR」识别到文字时将直接复制到剪贴板并弹出轻提示；若截图无文字，仍会弹出轻引导卡片供一键 VLM 直识原图。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            Section("智能模式 (Smart Mode)") {
+                Toggle("启用本地智能意图分流（< 5ms，零额外 AI 消耗）", isOn: $smartModeEnabled)
+                Text("复用 ⌥S / ⌥D 与悬浮球单击：自动识别外语占比、代码/报错堆栈与纯图表截图，直接落入最合适的槽位（顶部 4 槽位随时可一键切换）。关闭后平滑回退原有行为。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if smartModeEnabled {
+                    LabeledContent("外语占比触发翻译阈值：\(Int((smartModeForeignThreshold * 100).rounded()))%") {
+                        Slider(value: $smartModeForeignThreshold, in: 0.60...0.95, step: 0.05)
+                    }
+                    Toggle("结合前台 App 上下文微调（IDE/终端偏向解释，阅读类偏向翻译）", isOn: $smartModeUseAppContext)
+                }
             }
 
             Section("Language Detection") {

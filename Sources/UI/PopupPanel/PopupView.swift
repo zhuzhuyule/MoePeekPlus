@@ -184,6 +184,13 @@ struct PopupView: View {
 
             Divider()
 
+            if !coordinator.microDataItems.isEmpty {
+                MicroDataCardView(items: coordinator.microDataItems) { _ in
+                    onShowCopyToast?(String(localized: "已复制"))
+                }
+                Divider()
+            }
+
             if let message = coordinator.globalError {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(message, systemImage: "exclamationmark.triangle")

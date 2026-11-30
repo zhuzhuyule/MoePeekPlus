@@ -372,6 +372,11 @@ extension Defaults.Keys {
     // Pure OCR preference: copy directly without popup when OCR finds non-empty text (default false)
     static let pureOCRSilentCopy = Key<Bool>("pureOCRSilentCopy", default: false)
 
+    // Smart Mode (Phase 1.5 local intent routing)
+    static let smartModeEnabled = Key<Bool>("smartModeEnabled", default: true)
+    static let smartModeForeignThreshold = Key<Double>("smartModeForeignThreshold", default: 0.80)
+    static let smartModeUseAppContext = Key<Bool>("smartModeUseAppContext", default: true)
+
     // Popup panel last dragged position (used when popupRememberPosition is enabled).
     // We persist the top-left corner so the visual position stays anchored even when the
     // panel size differs between sessions (default size can change via Settings sliders or

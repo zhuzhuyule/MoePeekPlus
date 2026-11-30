@@ -134,6 +134,12 @@ final class TranslationCoordinator {
 
     private(set) var sessionCache = SessionResultCache()
 
+    // MARK: - Phase 1.5 Smart Intent & Local Micro-Data State
+
+    private(set) var smartDecision: SmartIntentDecision?
+    private(set) var activePromptStyle: SmartPromptStyle = .standard
+    private(set) var microDataItems: [LocalMicroDataItem] = []
+
     /// Tracks whether any Explain or Ask LLM stream is currently in-flight.
     var isActionStreaming: Bool {
         explainState.isStreaming
@@ -152,6 +158,7 @@ final class TranslationCoordinator {
     private let resolveSmart: @MainActor () async -> SmartTranslationResult
     private let ocrPasteboard: NSPasteboard
     private let metadataService: ModelMetadataService
+    private let frontmostBundleIDProvider: @MainActor () -> String?
 
     /// Invalidates capture actions that are still awaiting a result when a newer session starts.
     private var actionToken = 0
@@ -170,7 +177,10 @@ final class TranslationCoordinator {
         ocrProvider: any OCRProvider = AppleVisionOCRProvider(),
         resolveSmart: @escaping @MainActor () async -> SmartTranslationResult = { await SmartTranslationResolver.resolve() },
         ocrPasteboard: NSPasteboard = .general,
-        metadataService: ModelMetadataService = .shared
+        metadataService: ModelMetadataService = .shared,
+        frontmostBundleIDProvider: @escaping @MainActor () -> String? = {
+            NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        }
     ) {
         self.permissionManager = permissionManager
         self.registry = registry
@@ -181,13 +191,14 @@ final class TranslationCoordinator {
         self.resolveSmart = resolveSmart
         self.ocrPasteboard = ocrPasteboard
         self.metadataService = metadataService
+        self.frontmostBundleIDProvider = frontmostBundleIDProvider
     }
 
     // MARK: - Public Actions (Legacy + Phase 1)
 
     /// Triggered by the smart shortcut: selected content → invocation-time clipboard → manual input.
     @discardableResult
-    func translateSmart() async -> SmartTranslationResult {
+    func translateSmart(applySmartRouting: Bool = Defaults[.smartModeEnabled]) async -> SmartTranslationResult {
         let requestToken = beginAction()
         let result = await resolveSmart()
         guard !Task.isCancelled, requestToken == actionToken else { return .cancelled }
@@ -195,13 +206,89 @@ final class TranslationCoordinator {
         releaseScreenshotContext()
         switch result {
         case let .selection(document), let .clipboard(document):
-            translate(document: document)
+            if applySmartRouting {
+                applySmartSelection(document: document)
+            } else {
+                translate(document: document)
+            }
         case .manualInput:
             prepareInputMode()
         case .cancelled:
             break
         }
         return result
+    }
+
+    /// Floating-ball primary click entry: routes via `SmartIntentRouter` when Smart Mode is enabled,
+    /// otherwise preserves legacy translate behavior.
+    func triggerSmartSelection(_ text: String, applySmartRouting: Bool = Defaults[.smartModeEnabled]) async {
+        releaseScreenshotContext()
+        let document: RichSourceDocument
+        if TextSelectionManager.isRichCaptureEnabled,
+           let rich = await ClipboardGrabber.grabRichViaClipboard()
+        {
+            document = rich
+        } else {
+            document = RichSourceDocument(markdown: text, attachments: [:])
+        }
+
+        if applySmartRouting {
+            applySmartSelection(document: document)
+        } else {
+            translate(document: document)
+        }
+    }
+
+    /// Applies pure-local `SmartIntentRouter` routing to a selected text document.
+    func applySmartSelection(
+        document: RichSourceDocument,
+        config: SmartIntentConfig? = nil
+    ) {
+        let effectiveConfig = config ?? currentSmartConfig()
+        let decision = SmartIntentRouter.route(
+            text: document.markdown,
+            source: .selection,
+            config: effectiveConfig,
+            frontmostBundleID: frontmostBundleIDProvider()
+        )
+        smartDecision = decision
+        activePromptStyle = decision.promptStyle
+
+        switch decision.recommendedSlot {
+        case .translate:
+            startTranslation(
+                document.markdown,
+                attachments: document.attachments,
+                preserveScreenshot: false,
+                promptStyle: decision.promptStyle
+            )
+        case .explain:
+            prepareActionSession(with: document.markdown, slot: .explain)
+            activePromptStyle = decision.promptStyle
+            smartDecision = decision
+            startExplain()
+        case .ask:
+            prepareActionSession(with: document.markdown, slot: .ask)
+            activePromptStyle = decision.promptStyle
+            smartDecision = decision
+            startAskSummary()
+        case .pureOCR:
+            prepareActionSession(with: document.markdown, slot: .pureOCR)
+            smartDecision = decision
+        }
+    }
+
+    func currentSmartConfig() -> SmartIntentConfig {
+        let resolvedTarget = SupportedLanguages.resolvedTarget(
+            Defaults[.targetLanguage],
+            favoriteCodes: Defaults[.favoriteTargetLanguages]
+        )
+        return SmartIntentConfig(
+            isEnabled: Defaults[.smartModeEnabled],
+            foreignLanguageThreshold: Defaults[.smartModeForeignThreshold],
+            useFrontmostAppContext: Defaults[.smartModeUseAppContext],
+            targetLanguage: resolvedTarget
+        )
     }
 
     /// Triggered by keyboard shortcut: grab selected text → translate.
@@ -303,6 +390,122 @@ final class TranslationCoordinator {
     ///   releases screenshot immediately, and returns `.silentCopied` (caller shows light toast).
     /// - When OCR text is empty (pure chart/image): NEVER shows a red error or silent-drops —
     ///   opens Pure OCR popup in `OCR_IMAGE_ONLY` cobalt guide state with `👁 VLM 直识原图` CTA.
+    /// Smart Screenshot OCR (`⌥S`): runs `SmartIntentRouter` when Smart Mode is enabled,
+    /// smoothly falling back to legacy `performPureOCR` when Smart Mode is disabled.
+    @discardableResult
+    func performSmartOCR(
+        silentCopyPreferred: Bool = Defaults[.pureOCRSilentCopy],
+        applySmartRouting: Bool = Defaults[.smartModeEnabled],
+        config: SmartIntentConfig? = nil
+    ) async -> PureOCROutcome {
+        guard applySmartRouting else {
+            return await performPureOCR(silentCopyPreferred: silentCopyPreferred)
+        }
+
+        let requestToken = beginAction()
+        permissionManager.refresh()
+        guard permissionManager.isScreenRecordingGranted else {
+            releaseScreenshotContext()
+            activeAction = .pureOCR
+            phase = .active
+            sourceText = ""
+            microDataItems = []
+            globalError = String(localized: "Screen recording permission not granted. Open Settings to enable it.")
+            return .failed
+        }
+
+        do {
+            let screenshot = try await captureScreenshot()
+            guard !Task.isCancelled, requestToken == actionToken else { return .cancelled }
+            let result = try await ocrProvider.recognize(screenshot: screenshot)
+            guard !Task.isCancelled, requestToken == actionToken else { return .cancelled }
+
+            let effectiveConfig = config ?? currentSmartConfig()
+            let decision = SmartIntentRouter.route(
+                text: result.text,
+                source: .screenshot,
+                config: effectiveConfig,
+                frontmostBundleID: frontmostBundleIDProvider()
+            )
+
+            // If routed to Pure OCR and user opted into silent copy with non-empty text
+            if decision.recommendedSlot == .pureOCR, silentCopyPreferred, !result.isEmpty {
+                let trimmed = result.trimmedText
+                let copied = await ClipboardGrabber.withStableAccess(to: ocrPasteboard) { pasteboard -> Bool? in
+                    guard !Task.isCancelled, requestToken == self.actionToken else { return false }
+                    pasteboard.clearContents()
+                    return pasteboard.setString(trimmed, forType: .string)
+                } ?? false
+                releaseScreenshotContext()
+                return copied ? .silentCopied(characterCount: trimmed.count) : .cancelled
+            }
+
+            cancelAll()
+            cancelActionTasks()
+            clearCopyFeedback()
+            sessionCache.removeAll()
+            globalError = nil
+            sourceAttachments = [:]
+            providerStates = [:]
+            activeSlots = []
+            explainState = .idle
+            askSummaryState = .idle
+            askTurns = []
+            visionGuardState = nil
+            pureOCRSelectedText = ""
+            isSourceCollapsed = false
+
+            capturedScreenshot = screenshot
+            ocrResult = result
+            sourceText = result.text
+            microDataItems = LocalMicroDataDetector.detect(in: result.text)
+            smartDecision = decision
+            activePromptStyle = decision.promptStyle
+            phase = .active
+
+            if decision.suggestVLMDirect {
+                // Chart / image-only screenshot: route to Ask slot and display VLM direct confirmation banner
+                askInputMode = .ocrToLLM
+                activeAction = .ask
+                return .presentEmptyImageGuide
+            }
+
+            switch decision.recommendedSlot {
+            case .translate:
+                startTranslation(
+                    result.text,
+                    attachments: [:],
+                    preserveScreenshot: true,
+                    promptStyle: decision.promptStyle
+                )
+            case .explain:
+                activeAction = .explain
+                startExplain()
+            case .ask:
+                askInputMode = .ocrToLLM
+                activeAction = .ask
+                startAskSummary()
+            case .pureOCR:
+                askInputMode = result.isEmpty ? .vlmDirect : .ocrToLLM
+                activeAction = .pureOCR
+            }
+            return .presentPopup
+        } catch OCRError.captureCancelled {
+            return .cancelled
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            guard requestToken == actionToken else { return .cancelled }
+            releaseScreenshotContext()
+            activeAction = .pureOCR
+            phase = .active
+            sourceText = ""
+            microDataItems = []
+            globalError = String(localized: "OCR failed: \(error.localizedDescription)")
+            return .failed
+        }
+    }
+
     @discardableResult
     func performPureOCR(silentCopyPreferred: Bool = Defaults[.pureOCRSilentCopy]) async -> PureOCROutcome {
         let requestToken = beginAction()
@@ -355,6 +558,9 @@ final class TranslationCoordinator {
             capturedScreenshot = screenshot
             ocrResult = result
             sourceText = result.text
+            microDataItems = LocalMicroDataDetector.detect(in: result.text)
+            smartDecision = nil
+            activePromptStyle = .standard
             askInputMode = result.isEmpty ? .vlmDirect : .ocrToLLM
             activeAction = .pureOCR
             phase = .active
@@ -450,6 +656,9 @@ final class TranslationCoordinator {
         sessionCache.removeAll()
         globalError = nil
         sourceText = ""
+        microDataItems = []
+        smartDecision = nil
+        activePromptStyle = .standard
         sourceAttachments = [:]
         detectedLanguage = nil
         targetLanguage = SupportedLanguages.resolvedTarget(
@@ -527,7 +736,11 @@ final class TranslationCoordinator {
             if capturedScreenshot == nil {
                 askInputMode = .ocrToLLM
             }
-            startAskSummary()
+            if smartDecision?.suggestVLMDirect == true, capturedScreenshot != nil, askInputMode != .vlmDirect {
+                askSummaryState = .idle
+            } else {
+                startAskSummary()
+            }
 
         case .pureOCR:
             break
@@ -601,10 +814,11 @@ final class TranslationCoordinator {
 
         let modelID = VisionCapabilityChecker.modelID(for: provider)
         explainModelName = "\(provider.displayName) · \(modelID)"
+        let style = activePromptStyle
         let cacheKey = SessionResultCache.Key(
             contentHash: SessionResultCache.contentHash(for: trimmed),
             action: .explain,
-            modeOrLangPair: "explain",
+            modeOrLangPair: "explain:\(style.rawValue)",
             modelID: modelID
         )
 
@@ -618,8 +832,19 @@ final class TranslationCoordinator {
         let gen = actionGeneration
         explainState = .loading
 
-        let systemPrompt = ActionPromptTemplates.explainSystemPrompt
-        let userPrompt = ActionPromptTemplates.explainUserPrompt(for: trimmed)
+        let systemPrompt: String
+        let userPrompt: String
+        switch style {
+        case .explainError:
+            systemPrompt = ActionPromptTemplates.explainErrorSystemPrompt
+            userPrompt = ActionPromptTemplates.explainErrorUserPrompt(for: trimmed)
+        case .keyPointsSummary:
+            systemPrompt = ActionPromptTemplates.keyPointsSummarySystemPrompt
+            userPrompt = ActionPromptTemplates.keyPointsSummaryUserPrompt(for: trimmed)
+        case .standard, .conciseDictionary:
+            systemPrompt = ActionPromptTemplates.explainSystemPrompt
+            userPrompt = ActionPromptTemplates.explainUserPrompt(for: trimmed)
+        }
 
         explainTask = Task { [weak self] in
             guard let self else { return }
@@ -838,6 +1063,7 @@ final class TranslationCoordinator {
             askTurns = []
         }
         sourceText = trimmed
+        microDataItems = LocalMicroDataDetector.detect(in: trimmed)
         sourceAttachments = [:]
         activeAction = slot
         isSourceCollapsed = false
@@ -847,7 +1073,8 @@ final class TranslationCoordinator {
     private func startTranslation(
         _ text: String,
         attachments: [String: SourceImageAttachment],
-        preserveScreenshot: Bool
+        preserveScreenshot: Bool,
+        promptStyle: SmartPromptStyle = .standard
     ) {
         invalidatePendingAction()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -876,6 +1103,8 @@ final class TranslationCoordinator {
         }
 
         sourceText = trimmed
+        microDataItems = LocalMicroDataDetector.detect(in: trimmed)
+        activePromptStyle = promptStyle
         sourceAttachments = attachments
         activeAction = .translate
 
@@ -1024,6 +1253,9 @@ final class TranslationCoordinator {
         askProviderOverrideID = nil
         visionGuardState = nil
         pureOCRSelectedText = ""
+        smartDecision = nil
+        activePromptStyle = .standard
+        microDataItems = []
         isPinned = false
     }
 
@@ -1242,15 +1474,20 @@ final class TranslationCoordinator {
             return
         }
         let generation = translationGeneration
+        let dictPromptOverride: String? = (activePromptStyle == .conciseDictionary && provider.acceptsMarkdownInput)
+            ? ActionPromptTemplates.conciseDictionarySystemPrompt(targetLang: targetLang)
+            : nil
         let task = Task {
             await TranslationRequestContext.$sourceIsMarkdown.withValue(sendsMarkdown) {
-                await runProvider(
-                    provider,
-                    text: providerText,
-                    from: sourceLang,
-                    to: targetLang,
-                    generation: generation
-                )
+                await TranslationRequestContext.$systemPromptOverride.withValue(dictPromptOverride) {
+                    await runProvider(
+                        provider,
+                        text: providerText,
+                        from: sourceLang,
+                        to: targetLang,
+                        generation: generation
+                    )
+                }
             }
         }
         activeTasks[provider.id] = task

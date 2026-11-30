@@ -280,12 +280,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         smartTranslationTask?.cancel()
     }
 
-    /// Pure OCR (`⌥S` or capsule `纯OCR`): never auto-translates; respects `pureOCRSilentCopy`.
-    func performPureOCR() {
+    /// Screenshot shortcut (`⌥S`): runs Smart Mode OCR routing when enabled, or Pure OCR when disabled.
+    func performPureOCR(applySmartRouting: Bool = Defaults[.smartModeEnabled]) {
         cancelSmartTranslation()
         Task { @MainActor [weak self] in
             guard let self else { return }
-            switch await self.coordinator.performPureOCR() {
+            switch await self.coordinator.performSmartOCR(applySmartRouting: applySmartRouting) {
             case .presentPopup, .presentEmptyImageGuide, .failed:
                 self.panelController.showAtCursor()
             case let .silentCopied(count):
@@ -403,7 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
-                await self.coordinator.translateTriggeredSelection(text)
+                await self.coordinator.triggerSmartSelection(text)
                 if case .idle = self.coordinator.phase { return }
                 self.panelController.showAtCursor()
             }

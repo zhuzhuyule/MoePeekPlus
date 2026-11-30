@@ -29,6 +29,12 @@ struct AskResultView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         if let guardState = coordinator.visionGuardState {
                             visionGuardCard(guardState)
+                        } else if coordinator.smartDecision?.suggestVLMDirect == true,
+                                  coordinator.capturedScreenshot != nil,
+                                  coordinator.askInputMode != .vlmDirect,
+                                  coordinator.askSummaryState == .idle
+                        {
+                            smartVLMConfirmCard
                         } else {
                             summaryCard
                         }
@@ -295,6 +301,69 @@ struct AskResultView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
         }
+        .lightCardSurface(cornerRadius: 8)
+    }
+
+    // MARK: - Smart Mode Chart/Image-Only VLM Confirmation Card
+
+    private var smartVLMConfirmCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "photo.badge.magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                Text("检测到纯图表或无文字截图")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+            }
+
+            Text("智能模式已为你定位至「询问」槽位。为保护隐私，不会自动上传原图；点击下方按钮后将由视觉模型直识截图内容。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(LightThemeTokens.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button {
+                    coordinator.setAskInputMode(.vlmDirect)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "eye")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("VLM 直识原图")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(LightThemeTokens.activePillBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .background { InteractiveMarker() }
+
+                Button {
+                    coordinator.selectAction(.pureOCR)
+                } label: {
+                    Text("查看纯 OCR")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(LightThemeTokens.cardBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .background { InteractiveMarker() }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .lightCardSurface(cornerRadius: 8)
     }
 
