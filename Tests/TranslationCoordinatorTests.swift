@@ -5,6 +5,29 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct TranslationCoordinatorTests {
+    @Test func translateSelectionRefreshesPermissionStatusBeforeCheckingGuard() async {
+        let permissions = RefreshablePermissions()
+        let recorder = ProviderCallRecorder()
+        let provider = RecordingProvider(id: "automatic", recorder: recorder)
+        let preferences = ProviderTestPreferences(
+            enabled: ["automatic"],
+            onDemand: [],
+            order: ["automatic"]
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: permissions,
+            registry: preferences.registry(providers: [provider]),
+            grabSelection: { .plain("hello") }
+        )
+
+        let outcome = await coordinator.translateSelection()
+
+        #expect(permissions.refreshCallCount == 1)
+        #expect(outcome == .present)
+        #expect(coordinator.globalError == nil)
+        #expect(coordinator.sourceText == "hello")
+    }
+
     @Test func keepsOnDemandProviderIdleUntilRequestedAndResetsForNewText() async {
         let preferences = ProviderTestPreferences(
             enabled: ["automatic", "manual"],
@@ -233,4 +256,16 @@ private struct RecordingProvider: TranslationProvider {
 
 private enum RecordingProviderError: Error {
     case failed
+}
+
+@MainActor
+private final class RefreshablePermissions: PermissionChecking {
+    private(set) var isAccessibilityGranted = false
+    let isScreenRecordingGranted = true
+    private(set) var refreshCallCount = 0
+
+    func refresh() {
+        refreshCallCount += 1
+        isAccessibilityGranted = true
+    }
 }

@@ -208,6 +208,7 @@ final class TranslationCoordinator {
     @discardableResult
     func translateSelection() async -> ActionOutcome {
         let requestToken = beginAction()
+        permissionManager.refresh()
         guard permissionManager.isAccessibilityGranted else {
             releaseScreenshotContext()
             activeAction = .translate
@@ -266,6 +267,7 @@ final class TranslationCoordinator {
     @discardableResult
     func ocrAndTranslate() async -> ActionOutcome {
         let requestToken = beginAction()
+        permissionManager.refresh()
         guard permissionManager.isScreenRecordingGranted else {
             activeAction = .translate
             phase = .active
@@ -304,6 +306,7 @@ final class TranslationCoordinator {
     @discardableResult
     func performPureOCR(silentCopyPreferred: Bool = Defaults[.pureOCRSilentCopy]) async -> PureOCROutcome {
         let requestToken = beginAction()
+        permissionManager.refresh()
         guard permissionManager.isScreenRecordingGranted else {
             releaseScreenshotContext()
             activeAction = .pureOCR
@@ -383,6 +386,7 @@ final class TranslationCoordinator {
     @discardableResult
     func ocrToClipboard() async -> SilentOCROutcome {
         let requestToken = beginAction()
+        permissionManager.refresh()
         guard permissionManager.isScreenRecordingGranted else {
             phase = .active
             sourceText = ""

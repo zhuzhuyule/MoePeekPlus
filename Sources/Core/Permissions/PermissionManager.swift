@@ -4,7 +4,7 @@ import AppKit
 // but using a string literal avoids the concurrency warning on the Unmanaged global var.
 nonisolated(unsafe) private let axTrustedPromptKey = "AXTrustedCheckOptionPrompt" as CFString
 
-/// Manages Accessibility and Screen Recording permission states with polling.
+/// Manages Accessibility and Screen Recording permission states with live refresh and polling.
 @MainActor
 @Observable
 final class PermissionManager: PermissionChecking {
@@ -17,20 +17,36 @@ final class PermissionManager: PermissionChecking {
     }
 
     init() {
-        isAccessibilityGranted = AXIsProcessTrusted()
-        isScreenRecordingGranted = CGPreflightScreenCaptureAccess()
+        refresh()
+    }
+
+    /// Synchronously query current macOS TCC trust status so callers never rely on stale cached state.
+    func refresh() {
+        let accessibility = AXIsProcessTrusted()
+        let screenRecording = CGPreflightScreenCaptureAccess()
+        if accessibility != isAccessibilityGranted {
+            isAccessibilityGranted = accessibility
+        }
+        if screenRecording != isScreenRecordingGranted {
+            isScreenRecordingGranted = screenRecording
+        }
+        if allPermissionsGranted {
+            stopPolling()
+        }
     }
 
     /// Prompt the system accessibility permission dialog.
     func requestAccessibility() {
         let options = [axTrustedPromptKey: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
+        refresh()
         startPolling()
     }
 
     /// Prompt the system screen recording permission dialog.
     func requestScreenRecording() {
         CGRequestScreenCaptureAccess()
+        refresh()
         startPolling()
     }
 
@@ -50,23 +66,13 @@ final class PermissionManager: PermissionChecking {
         startPolling()
     }
 
-    /// Start polling permissions every 1.5 seconds.
+    /// Start polling permissions every 1.5 seconds until both are granted.
     func startPolling() {
-        guard pollTimer == nil else { return }
+        refresh()
+        guard !allPermissionsGranted, pollTimer == nil else { return }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
-                let accessibility = AXIsProcessTrusted()
-                let screenRecording = CGPreflightScreenCaptureAccess()
-                if accessibility != self.isAccessibilityGranted {
-                    self.isAccessibilityGranted = accessibility
-                }
-                if screenRecording != self.isScreenRecordingGranted {
-                    self.isScreenRecordingGranted = screenRecording
-                }
-                if self.allPermissionsGranted {
-                    self.stopPolling()
-                }
+                self?.refresh()
             }
         }
     }
@@ -81,4 +87,9 @@ final class PermissionManager: PermissionChecking {
 protocol PermissionChecking: AnyObject {
     var isAccessibilityGranted: Bool { get }
     var isScreenRecordingGranted: Bool { get }
+    func refresh()
+}
+
+extension PermissionChecking {
+    func refresh() {}
 }
