@@ -16,20 +16,99 @@ extension EnvironmentValues {
 
 enum PopupPanelViewIdentifier {
     static let sourceInputTextView = "SourceInputTextView"
+    static let pureOCRTextView = "PureOCRTextView"
 }
 
-/// A floating, non-activating panel for showing translation results near the cursor.
+/// Conflict-free popup-local keyboard shortcuts (Phase 1 spec).
+enum PopupPanelShortcut: Equatable, Sendable {
+    case selectSlot(PopupActionSlot)       // ⌘1 ~ ⌘4
+    case copyProviderCard(Int)             // ⌘⇧1 ~ ⌘⇧9 (0-based index)
+    case quickCopy                         // ⌘C (only when no active text selection)
+    case copyFullResult                    // ⌘⇧C
+    case copyCleanedResult                 // ⌘⇧N
+    case copyAndClose                      // ⌘↵
+    case togglePin                         // ⌘P
+    case toggleSourceCollapsed             // ⌘E
+
+    /// Pure keyCode + modifier matcher (uses hardware keyCodes so Shift+digit works across layouts).
+    static func match(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifiers: NSEvent.ModifierFlags,
+        hasActiveTextSelection: Bool,
+        hasMarkedText: Bool = false
+    ) -> PopupPanelShortcut? {
+        guard !hasMarkedText else { return nil }
+
+        let relevant = modifiers.intersection([.command, .shift, .option, .control])
+        guard relevant.contains(.command),
+              !relevant.contains(.option),
+              !relevant.contains(.control)
+        else { return nil }
+
+        let isShift = relevant.contains(.shift)
+
+        // Digit keyCodes (main row + numeric keypad)
+        if let digit = digitForKeyCode(keyCode) {
+            if !isShift, let slot = PopupActionSlot.fromShortcutDigit(digit) {
+                return .selectSlot(slot)
+            }
+            if isShift, (1...9).contains(digit) {
+                return .copyProviderCard(digit - 1)
+            }
+            return nil
+        }
+
+        // Return / Enter: ⌘↵ copy & close
+        if (keyCode == 36 || keyCode == 76), !isShift {
+            return .copyAndClose
+        }
+
+        let lowerChar = charactersIgnoringModifiers?.lowercased()
+        switch (lowerChar, isShift) {
+        case ("c", false):
+            return hasActiveTextSelection ? nil : .quickCopy
+        case ("c", true):
+            return .copyFullResult
+        case ("n", true):
+            return .copyCleanedResult
+        case ("p", false):
+            return .togglePin
+        case ("e", false):
+            return .toggleSourceCollapsed
+        default:
+            return nil
+        }
+    }
+
+    static func digitForKeyCode(_ keyCode: UInt16) -> Int? {
+        switch keyCode {
+        case 18, 83: 1
+        case 19, 84: 2
+        case 20, 85: 3
+        case 21, 86: 4
+        case 23, 87: 5
+        case 22, 88: 6
+        case 26, 89: 7
+        case 28, 91: 8
+        case 25, 92: 9
+        default: nil
+        }
+    }
+}
+
+/// A floating, non-activating panel for showing translation & multi-action results near the cursor.
 final class PopupPanel: NSPanel {
+    var onPopupShortcut: ((PopupPanelShortcut) -> Bool)?
     var onCopyResultShortcut: ((Int) -> Bool)?
     var onSwapLanguagesShortcut: ((NSEvent) -> Bool)?
 
+    /// Tracks an active child `NSPopover` (e.g. Pure OCR 原图预览) for layered `Esc` and click allowlisting.
+    weak var activePopover: NSPopover?
+
     /// Set when `focusSourceInput()` is called before the source text view has been mounted.
-    /// `SubmitAwareTextView.viewDidMoveToWindow` consumes this flag once the view attaches.
     private(set) var pendingSourceInputFocus = false
 
-    /// Number of upcoming `NSWindow.didMoveNotification` events that should be ignored by the
-    /// position-saving observer. The controller bumps this before each programmatic `setFrame`
-    /// so we don't overwrite the saved drag position with a freshly-computed show location.
     var suppressNextMoveSave: Int = 0
     var isUserResizing = false
     var manualResizeGeneration: Int?
@@ -54,18 +133,22 @@ final class PopupPanel: NSPanel {
         maxSize = CGSize(width: 800, height: 800)
         LightThemeTokens.applyLightAppearance(to: self)
 
-        // Rounded corners
         contentView?.wantsLayer = true
         contentView?.layer?.cornerRadius = 12
         contentView?.layer?.masksToBounds = true
     }
 
-    // Allow becoming key window so users can select/copy text within the panel.
     override var canBecomeKey: Bool { true }
 
-    /// Move first responder to the source input text view. If the text view has not
-    /// been mounted yet (SwiftUI renders asynchronously), arms a one-shot flag that
-    /// `SubmitAwareTextView.viewDidMoveToWindow` will consume when the view attaches.
+    /// Closes an open child `NSPopover` if present and returns `true` (consuming the first `Esc`).
+    @discardableResult
+    func dismissActivePopoverIfOpen() -> Bool {
+        guard let popover = activePopover, popover.isShown else { return false }
+        popover.performClose(nil)
+        activePopover = nil
+        return true
+    }
+
     func focusSourceInput() {
         if let contentView, let textView = findSourceInputTextView(in: contentView) {
             makeKey()
@@ -75,10 +158,6 @@ final class PopupPanel: NSPanel {
         pendingSourceInputFocus = true
     }
 
-    /// Called by `SubmitAwareTextView` once it enters the window hierarchy.
-    /// Consumes the one-shot `pendingSourceInputFocus` flag.
-    /// Responder-chain mutation is deferred to the next runloop tick to avoid
-    /// reentering AppKit during the `viewDidMoveToWindow` callback.
     func consumePendingSourceInputFocus(into textView: NSTextView) {
         guard pendingSourceInputFocus else { return }
         pendingSourceInputFocus = false
@@ -89,47 +168,43 @@ final class PopupPanel: NSPanel {
         }
     }
 
-    // MARK: - Selective Window Dragging
+    // MARK: - Selective Window Dragging & Shortcut Dispatch
 
-    /// Intercepts left-mouse-down on non-interactive areas to start a window drag,
-    /// while letting interactive controls (text views, buttons, gesture views) handle events normally.
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown,
-           onSwapLanguagesShortcut?(event) == true {
-            return
-        }
+        if event.type == .keyDown {
+            if onSwapLanguagesShortcut?(event) == true {
+                return
+            }
 
-        if event.type == .keyDown,
-           let resultIndex = copyResultShortcutIndex(for: event),
-           onCopyResultShortcut?(resultIndex) == true {
-            return
+            let textView = firstResponder as? NSTextView
+            let hasSelection = (textView?.selectedRange().length ?? 0) > 0
+            let hasMarked = textView?.hasMarkedText() ?? false
+
+            if let shortcut = PopupPanelShortcut.match(
+                keyCode: event.keyCode,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                modifiers: event.modifierFlags,
+                hasActiveTextSelection: hasSelection,
+                hasMarkedText: hasMarked
+            ) {
+                if onPopupShortcut?(shortcut) == true {
+                    return
+                }
+                if case let .copyProviderCard(index) = shortcut,
+                   onCopyResultShortcut?(index) == true {
+                    return
+                }
+            }
         }
 
         if event.type == .leftMouseDown {
             if shouldStartWindowDrag(for: event) {
                 performDrag(with: event)
-                // Position saving is handled by the controller's NSWindow.didMoveNotification
-                // observer, which fires during and at the end of the drag.
                 return
             }
-            // Make panel key so text selection and other interactions work.
             if !isKeyWindow { makeKey() }
         }
         super.sendEvent(event)
-    }
-
-    private func copyResultShortcutIndex(for event: NSEvent) -> Int? {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let disallowedFlags: NSEvent.ModifierFlags = [.shift, .option, .control]
-        guard flags.contains(.command),
-              flags.intersection(disallowedFlags).isEmpty,
-              let characters = event.charactersIgnoringModifiers,
-              characters.count == 1,
-              let number = Int(characters),
-              (1...9).contains(number)
-        else { return nil }
-
-        return number - 1
     }
 
     private func shouldStartWindowDrag(for event: NSEvent) -> Bool {
@@ -137,15 +212,12 @@ final class PopupPanel: NSPanel {
         let point = contentView.convert(event.locationInWindow, from: nil)
         guard let hitView = contentView.hitTest(point) else { return true }
 
-        // Walk up the view hierarchy: any standard AppKit control that refuses
-        // mouseDownCanMoveWindow means the user is interacting with it.
         var view: NSView? = hitView
         while let v = view, v !== contentView {
             if !v.mouseDownCanMoveWindow { return false }
             view = v.superview
         }
 
-        // Check if the click lands on an InteractiveMarkerView (SwiftUI gesture views).
         let windowPoint = event.locationInWindow
         return !hasInteractiveMarker(in: contentView, containing: windowPoint)
     }
@@ -166,13 +238,11 @@ final class PopupPanel: NSPanel {
            let textView = view as? NSTextView {
             return textView
         }
-
         for subview in view.subviews {
             if let textView = findSourceInputTextView(in: subview) {
                 return textView
             }
         }
-
         return nil
     }
 }

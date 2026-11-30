@@ -43,7 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController = PopupPanelController(
             coordinator: coordinator,
             ttsCoordinator: ttsCoordinator,
-            settingsController: settingsController
+            settingsController: settingsController,
+            copyToastController: copyToastController
         )
         onboardingController = OnboardingWindowController(permissionManager: permissionManager, registry: registry)
         selectionMonitor = SelectionMonitor()
@@ -279,6 +280,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         smartTranslationTask?.cancel()
     }
 
+    /// Pure OCR (`⌥S` or capsule `纯OCR`): never auto-translates; respects `pureOCRSilentCopy`.
+    func performPureOCR() {
+        cancelSmartTranslation()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            switch await self.coordinator.performPureOCR() {
+            case .presentPopup, .presentEmptyImageGuide, .failed:
+                self.panelController.showAtCursor()
+            case let .silentCopied(count):
+                self.copyToastController.show(message: String(localized: "已复制 \(count) 字"))
+            case .cancelled:
+                break
+            }
+        }
+    }
+
     /// Silent OCR: copy recognized text to the clipboard; confirm with a small toast.
     func performSilentOCR() {
         Task { @MainActor [weak self] in
@@ -319,13 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         KeyboardShortcuts.onKeyUp(for: .ocrScreenshot) { [weak self] in
             guard let self else { return }
-            self.cancelSmartTranslation()
-            Task { @MainActor in
-                let outcome = await self.coordinator.ocrAndTranslate()
-                if outcome.shouldPresent {
-                    self.panelController.showAtCursor()
-                }
-            }
+            self.performPureOCR()
         }
 
         KeyboardShortcuts.onKeyUp(for: .silentOCR) { [weak self] in
@@ -366,6 +377,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         selectionMonitor.onMouseDown = { [weak self] _ in
             guard let self, self.triggerIconController.isVisible else { return }
             self.triggerIconController.dismissSilently()
+        }
+
+        triggerIconController.onActionRequested = { [weak self] slot, text in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.cancelSmartTranslationAndWait()
+                if let pureOutcome = await self.coordinator.triggerCapsuleAction(slot, text: text) {
+                    switch pureOutcome {
+                    case .presentPopup, .presentEmptyImageGuide, .failed:
+                        self.panelController.showAtCursor()
+                    case let .silentCopied(count):
+                        self.copyToastController.show(message: String(localized: "已复制 \(count) 字"))
+                    case .cancelled:
+                        break
+                    }
+                    return
+                }
+                if case .idle = self.coordinator.phase { return }
+                self.panelController.showAtCursor()
+            }
         }
 
         triggerIconController.onTranslateRequested = { [weak self] text in

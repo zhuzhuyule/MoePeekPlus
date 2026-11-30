@@ -2,11 +2,12 @@ import AppKit
 import Defaults
 import SwiftUI
 
-/// The SwiftUI content displayed inside the popup translation panel.
+/// Root SwiftUI view inside the floating popup panel.
 struct PopupView: View {
     let coordinator: TranslationCoordinator
     var onDismiss: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onShowCopyToast: ((String) -> Void)?
     @State private var editableText: String = ""
     @State private var expandedProviders: Set<String> = []
     @State private var autoPlayedGeneration: Int = -1
@@ -18,6 +19,7 @@ struct PopupView: View {
     )
     @State private var inputHeight: CGFloat = CGFloat(Defaults[.popupInputHeight])
     @State private var resultLayout = PopupResultLayout()
+    @State private var containerWidth: CGFloat = CGFloat(Defaults[.popupDefaultWidth])
     var onResultLayoutChange: ((PopupResultLayout) -> Void)?
     @Default(.popupFontSize) private var fontSize
     @Default(.popupFontName) private var fontName
@@ -32,10 +34,36 @@ struct PopupView: View {
     }
 
     private var maxInputHeight: CGFloat {
-        // Reserve 120pt for language bar + results, while capping the editor at six visible lines.
+        // Reserve 150pt for top action bar + language bar + results, capping editor at six lines.
         let containerHeight = resultLayout.containerHeight ?? CGFloat(Defaults[.popupDefaultHeight])
-        let availableHeight = max(containerHeight - 120, inputMinHeight)
+        let availableHeight = max(containerHeight - 150, inputMinHeight)
         return max(inputMinHeight, min(inputSixLineHeight, availableHeight))
+    }
+
+    private var quickCopyTitle: String {
+        if coordinator.activeAction == .pureOCR,
+           !coordinator.pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return String(localized: "复制选区")
+        }
+        return String(localized: "复制")
+    }
+
+    private var canQuickCopy: Bool {
+        switch coordinator.activeAction {
+        case .translate:
+            return coordinator.activeSlots.contains { slot in
+                if case .completed = coordinator.providerStates[slot.id] { return true }
+                if case .streaming = coordinator.providerStates[slot.id] { return true }
+                return false
+            }
+        case .explain:
+            return coordinator.explainState.copyableText != nil
+        case .ask:
+            return coordinator.askTurns.contains(where: { $0.answer.copyableText != nil })
+                || coordinator.askSummaryState.copyableText != nil
+        case .pureOCR:
+            return !coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     var body: some View {
@@ -56,6 +84,11 @@ struct PopupView: View {
                         key: PopupResultLayoutPreferenceKey.self,
                         value: PopupResultLayout(containerHeight: geo.size.height)
                     )
+                    .onChange(of: geo.size.width, initial: true) { _, newWidth in
+                        if abs(newWidth - containerWidth) > 0.5 {
+                            containerWidth = newWidth
+                        }
+                    }
             }
         )
         .onPreferenceChange(PopupResultLayoutPreferenceKey.self) { layout in
@@ -80,7 +113,8 @@ struct PopupView: View {
         .lightGlassSurface(cornerRadius: 12)
         .onChange(of: coordinator.sourceText) { _, newValue in
             editableText = newValue
-            if Defaults[.ttsAutoPlaySource],
+            if coordinator.activeAction == .translate,
+               Defaults[.ttsAutoPlaySource],
                !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let tts = ttsCoordinator
             {
@@ -98,7 +132,8 @@ struct PopupView: View {
             expandedProviders = Set(coordinator.activeSlots.map(\.id))
             clampInputHeightToAllowedRange()
 
-            if Defaults[.ttsAutoPlaySource],
+            if coordinator.activeAction == .translate,
+               Defaults[.ttsAutoPlaySource],
                !coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let tts = ttsCoordinator
             {
@@ -118,25 +153,37 @@ struct PopupView: View {
         }
     }
 
-    private var pinButton: some View {
-        Button {
-            coordinator.isPinned.toggle()
-        } label: {
-            Image(systemName: coordinator.isPinned ? "pin.fill" : "pin")
-                .font(.system(size: CGFloat(fontSize - 2)))
-                .foregroundStyle(coordinator.isPinned ? LightThemeTokens.pinnedAccent : LightThemeTokens.textSecondary)
-        }
-        .buttonStyle(.plain)
-        .help(coordinator.isPinned ? "Unpin Popup" : "Pin Popup")
-        .background { InteractiveMarker() }
-    }
-
     // MARK: - Active Content
 
     @ViewBuilder
     private var activeContent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Global error (no providers, permissions, etc.)
+            // Single-row 30pt 4-slot action bar
+            ActionSlotBarView(
+                activeSlot: coordinator.activeAction,
+                isPinned: coordinator.isPinned,
+                canCopy: canQuickCopy,
+                copyButtonTitle: quickCopyTitle,
+                containerWidth: containerWidth,
+                onSelectSlot: { slot in
+                    coordinator.selectAction(slot)
+                },
+                onQuickCopy: {
+                    if coordinator.copyActiveResult(preferSelection: true, cleanLineBreaks: false) != nil {
+                        onShowCopyToast?(String(localized: "已复制"))
+                    }
+                },
+                onTogglePin: {
+                    coordinator.isPinned.toggle()
+                },
+                onOpenSettings: {
+                    onOpenSettings?()
+                }
+            )
+            .padding(.top, coordinator.isPinned ? LightThemeTokens.pinnedAccentHeight : 0)
+
+            Divider()
+
             if let message = coordinator.globalError {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(message, systemImage: "exclamationmark.triangle")
@@ -144,133 +191,228 @@ struct PopupView: View {
                 }
                 .padding(.horizontal, contentHorizontalPadding)
                 .padding(.vertical, contentHorizontalPadding)
+                Spacer(minLength: 0)
             } else {
-                // Source input
-                SourceInputView(
-                    text: $editableText,
-                    sourceLanguage: coordinator.detectedLanguage ?? sourceLang,
-                    onSubmit: {
-                        coordinator.translate(editableText)
-                    },
-                    onCopyAndClose: {
-                        copySourceAndClose()
-                    },
-                    onSwapLanguages: {
-                        swapLanguages()
-                    },
-                    onContentHeightChange: { preferredHeight in
-                        expandInputHeightIfNeeded(for: preferredHeight)
-                    },
-                    attachments: coordinator.sourceAttachments
-                )
-                .frame(height: inputHeight)
-                .padding(.horizontal, contentHorizontalPadding)
-                .padding(.top, contentHorizontalPadding)
-                .padding(.bottom, 4)
+                switch coordinator.activeAction {
+                case .translate:
+                    translateSlotContent
 
-                DraggableDividerView(
-                    inputHeight: $inputHeight,
-                    minHeight: inputMinHeight,
-                    maxHeight: maxInputHeight,
-                    horizontalPadding: contentHorizontalPadding,
-                    onDragEnd: { Defaults[.popupInputHeight] = Int(inputHeight) }
-                )
+                case .explain:
+                    explainSlotContent
 
-                // Language bar + settings + pin
-                HStack(spacing: 4) {
-                    LanguageBarView(
-                        sourceLanguage: $sourceLang,
-                        detectedLanguage: coordinator.detectedLanguage,
-                        detectionConfidence: coordinator.detectionResult?.confidence,
-                        targetLanguage: $targetLang,
-                        onSwap: {
-                            swapLanguages()
-                        }
-                    )
+                case .ask:
+                    askSlotContent
 
-                    Button {
-                        onOpenSettings?()
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: CGFloat(fontSize - 2)))
-                            .foregroundStyle(LightThemeTokens.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open Settings")
-                    .background { InteractiveMarker() }
-
-                    pinButton
-                }
-                .padding(.horizontal, contentHorizontalPadding)
-                .padding(.vertical, 4)
-                .onChange(of: targetLang) { _, newValue in
-                    Defaults[.targetLanguage] = newValue
-                    // Skip retranslation when this change came from coordinator sync
-                    guard newValue != coordinator.targetLanguage else { return }
-                    if !editableText.isEmpty {
-                        coordinator.translate(editableText)
-                    }
-                }
-                .onChange(of: sourceLang) { _, newValue in
-                    Defaults[.sourceLanguage] = newValue
-                    if !editableText.isEmpty {
-                        coordinator.translate(editableText)
-                    }
-                }
-
-                Divider()
-                    .padding(.horizontal, contentHorizontalPadding)
-
-                // Provider results
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(coordinator.activeSlots, id: \.id) { provider in
-                            if let state = coordinator.providerStates[provider.id] {
-                                ProviderResultCard(
-                                    provider: provider,
-                                    state: state,
-                                    targetLanguage: targetLang,
-                                    isExpanded: expandedBinding(for: provider.id),
-                                    isCopyFeedbackActive: coordinator.copiedProviderID == provider.id,
-                                    copyFeedbackGeneration: coordinator.copyFeedbackGeneration,
-                                    onCopy: {
-                                        coordinator.copyResult(forProviderID: provider.id)
-                                    },
-                                    onTranslate: {
-                                        coordinator.translateProvider(provider)
-                                    },
-                                    onRetry: {
-                                        coordinator.retryProvider(provider)
-                                    },
-                                    attachments: coordinator.sourceAttachments
-                                )
-                            }
-                        }
-                    }
-                    .padding(.horizontal, contentHorizontalPadding)
-                    .padding(.vertical, 6)
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear
-                                .preference(
-                                    key: PopupResultLayoutPreferenceKey.self,
-                                    value: PopupResultLayout(contentHeight: geometry.size.height)
-                                )
-                        }
-                    }
-                }
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear
-                            .preference(
-                                key: PopupResultLayoutPreferenceKey.self,
-                                value: PopupResultLayout(viewportHeight: geometry.size.height)
-                            )
-                    }
+                case .pureOCR:
+                    pureOCRSlotContent
                 }
             }
         }
-        .padding(.bottom, contentHorizontalPadding)
+        .padding(.bottom, coordinator.activeAction == .ask ? 0 : 8)
+    }
+
+    // MARK: - Translate Slot
+
+    @ViewBuilder
+    private var translateSlotContent: some View {
+        if !coordinator.isSourceCollapsed {
+            SourceInputView(
+                text: $editableText,
+                sourceLanguage: coordinator.detectedLanguage ?? sourceLang,
+                onSubmit: {
+                    coordinator.translate(editableText)
+                },
+                onCopyAndClose: {
+                    copySourceAndClose()
+                },
+                onSwapLanguages: {
+                    swapLanguages()
+                },
+                onContentHeightChange: { preferredHeight in
+                    expandInputHeightIfNeeded(for: preferredHeight)
+                },
+                attachments: coordinator.sourceAttachments
+            )
+            .frame(height: inputHeight)
+            .padding(.horizontal, contentHorizontalPadding)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
+            DraggableDividerView(
+                inputHeight: $inputHeight,
+                minHeight: inputMinHeight,
+                maxHeight: maxInputHeight,
+                horizontalPadding: contentHorizontalPadding,
+                onDragEnd: { Defaults[.popupInputHeight] = Int(inputHeight) }
+            )
+        }
+
+        // Language bar (28pt, shown ONLY in Translate slot)
+        HStack(spacing: 4) {
+            LanguageBarView(
+                sourceLanguage: $sourceLang,
+                detectedLanguage: coordinator.detectedLanguage,
+                detectionConfidence: coordinator.detectionResult?.confidence,
+                targetLanguage: $targetLang,
+                onSwap: {
+                    swapLanguages()
+                }
+            )
+        }
+        .frame(height: 28)
+        .padding(.horizontal, contentHorizontalPadding)
+        .onChange(of: targetLang) { _, newValue in
+            Defaults[.targetLanguage] = newValue
+            guard newValue != coordinator.targetLanguage else { return }
+            if !editableText.isEmpty {
+                coordinator.translate(editableText)
+            }
+        }
+        .onChange(of: sourceLang) { _, newValue in
+            Defaults[.sourceLanguage] = newValue
+            if !editableText.isEmpty {
+                coordinator.translate(editableText)
+            }
+        }
+
+        Divider()
+            .padding(.horizontal, contentHorizontalPadding)
+
+        // Provider results
+        ScrollView {
+            VStack(spacing: 6) {
+                ForEach(coordinator.activeSlots, id: \.id) { provider in
+                    if let state = coordinator.providerStates[provider.id] {
+                        ProviderResultCard(
+                            provider: provider,
+                            state: state,
+                            targetLanguage: targetLang,
+                            isExpanded: expandedBinding(for: provider.id),
+                            isCopyFeedbackActive: coordinator.copiedProviderID == provider.id,
+                            copyFeedbackGeneration: coordinator.copyFeedbackGeneration,
+                            onCopy: {
+                                coordinator.copyResult(forProviderID: provider.id)
+                            },
+                            onTranslate: {
+                                coordinator.translateProvider(provider)
+                            },
+                            onRetry: {
+                                coordinator.retryProvider(provider)
+                            },
+                            attachments: coordinator.sourceAttachments
+                        )
+                    }
+                }
+            }
+            .padding(.horizontal, contentHorizontalPadding)
+            .padding(.vertical, 6)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear
+                        .preference(
+                            key: PopupResultLayoutPreferenceKey.self,
+                            value: PopupResultLayout(contentHeight: geometry.size.height)
+                        )
+                }
+            }
+        }
+        .background {
+            GeometryReader { geometry in
+                Color.clear
+                    .preference(
+                        key: PopupResultLayoutPreferenceKey.self,
+                        value: PopupResultLayout(viewportHeight: geometry.size.height)
+                    )
+            }
+        }
+    }
+
+    // MARK: - Explain Slot
+
+    @ViewBuilder
+    private var explainSlotContent: some View {
+        if !coordinator.isSourceCollapsed, !coordinator.sourceText.isEmpty {
+            compactSourceStrip
+            Divider()
+                .padding(.horizontal, 12)
+        }
+
+        ExplainResultView(
+            coordinator: coordinator,
+            onCopy: {
+                if coordinator.copyActiveResult() != nil {
+                    onShowCopyToast?(String(localized: "已复制解释"))
+                }
+            },
+            onOpenSettings: {
+                onOpenSettings?()
+            }
+        )
+    }
+
+    // MARK: - Ask Slot
+
+    @ViewBuilder
+    private var askSlotContent: some View {
+        if !coordinator.isSourceCollapsed,
+           coordinator.askInputMode == .ocrToLLM,
+           !coordinator.sourceText.isEmpty {
+            compactSourceStrip
+            Divider()
+                .padding(.horizontal, 12)
+        }
+
+        AskResultView(
+            coordinator: coordinator,
+            onCopy: {
+                if coordinator.copyActiveResult() != nil {
+                    onShowCopyToast?(String(localized: "已复制回答"))
+                }
+            },
+            onOpenSettings: {
+                onOpenSettings?()
+            }
+        )
+    }
+
+    // MARK: - Pure OCR Slot (Full view upgraded in P1-4)
+
+    @ViewBuilder
+    private var pureOCRSlotContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(coordinator.sourceText.isEmpty ? String(localized: "使用 ⌥S 截取屏幕区域进行本地 Vision 文字识别。") : coordinator.sourceText)
+                .font(.popup(name: fontName, size: CGFloat(fontSize)))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .lightCardSurface(cornerRadius: 8)
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+    }
+
+    private var compactSourceStrip: some View {
+        HStack(spacing: 6) {
+            Text(coordinator.sourceText)
+                .font(.system(size: 11.5))
+                .foregroundStyle(LightThemeTokens.textSecondary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                coordinator.toggleSourceCollapsed()
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.textTertiary)
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "折叠原文 (⌘E)"))
+            .background { InteractiveMarker() }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 
     // MARK: - Helpers
@@ -298,9 +440,6 @@ struct PopupView: View {
         inputHeight = clamped
     }
 
-    /// Reflow the input height to follow content. Grows up to `maxInputHeight` and
-    /// shrinks back down to the user-set baseline (persisted in `popupInputHeight`),
-    /// so deleting pasted long text reclaims the space.
     private func expandInputHeightIfNeeded(for preferredHeight: CGFloat) {
         let baseline = min(max(CGFloat(Defaults[.popupInputHeight]), inputMinHeight), maxInputHeight)
         let targetHeight = min(max(preferredHeight, baseline), maxInputHeight)
@@ -312,8 +451,6 @@ struct PopupView: View {
         let effectiveSource = sourceLang == "auto"
         ? (coordinator.detectedLanguage ?? targetLang)
         : sourceLang
-        // When auto-detect has no result yet, effectiveSource falls back
-        // to targetLang and swap becomes a no-op
         guard effectiveSource != targetLang else { return }
         sourceLang = targetLang
         targetLang = effectiveSource
@@ -328,7 +465,8 @@ struct PopupView: View {
     }
 
     private func handleAutoPlay(states: [String: TranslationCoordinator.ProviderState]) {
-        guard Defaults[.ttsAutoPlayTarget],
+        guard coordinator.activeAction == .translate,
+              Defaults[.ttsAutoPlayTarget],
               let tts = ttsCoordinator,
               coordinator.translationGeneration != autoPlayedGeneration else { return }
 
@@ -336,7 +474,6 @@ struct PopupView: View {
 
         let completedText: String?
         if preferredProvider == "first" {
-            // Auto-play the first provider (in display order) that has completed
             completedText = coordinator.activeSlots
                 .lazy
                 .compactMap { provider -> String? in
@@ -345,7 +482,6 @@ struct PopupView: View {
                 }
                 .first
         } else {
-            // Wait for the specific provider to complete
             if case .completed(let text) = states[preferredProvider] {
                 completedText = text
             } else {
@@ -360,8 +496,6 @@ struct PopupView: View {
     }
 }
 
-// Collect one layout pass before reporting sizes; separate state callbacks can mix
-// a new viewport height with the previous container height and keep resizing the panel.
 private struct PopupResultLayoutPreferenceKey: PreferenceKey {
     static var defaultValue: PopupResultLayout { PopupResultLayout() }
 
@@ -375,9 +509,6 @@ private struct PopupResultLayoutPreferenceKey: PreferenceKey {
 
 // MARK: - Resize Grip
 
-/// A draggable grip in the bottom-right corner for resizing the popup panel.
-/// Uses SwiftUI DragGesture with NSEvent.mouseLocation (screen coordinates) to avoid
-/// EXC_BAD_ACCESS caused by overriding mouse events on NSPanel with NSHostingView.
 private struct ResizeGripView: View {
     let translationGeneration: Int
     let onResizeEnd: () -> Void
@@ -424,7 +555,6 @@ private struct ResizeGripView: View {
                     let newW = min(max(initial.width + deltaX, panel.minSize.width), panel.maxSize.width)
                     let newH = min(max(initial.height - deltaY, panel.minSize.height), panel.maxSize.height)
 
-                    // Keep top-left corner fixed
                     let newY = initial.maxY - newH
                     panel.setFrame(
                         NSRect(x: initial.origin.x, y: newY, width: newW, height: newH),
@@ -464,8 +594,6 @@ private struct ResizeGripView: View {
 
 // MARK: - Draggable Divider
 
-/// A horizontal divider between the source input and translation results that can be
-/// dragged vertically to resize the input area.
 private struct DraggableDividerView: View {
     @Binding var inputHeight: CGFloat
     let minHeight: CGFloat
@@ -491,7 +619,6 @@ private struct DraggableDividerView: View {
                             dragStartHeight = inputHeight
                         }
                         guard let startY = dragStartMouse, let startH = dragStartHeight else { return }
-                        // Screen Y points up; dragging down decreases mouseY but should increase inputHeight
                         let delta = startY - mouseY
                         let newHeight = startH + delta
                         inputHeight = min(max(newHeight, minHeight), maxHeight)
@@ -521,9 +648,6 @@ private struct DraggableDividerView: View {
 
 // MARK: - Interactive Marker
 
-/// NSView marker placed as `.background()` on SwiftUI gesture views.
-/// `PopupPanel.sendEvent` checks for this marker to prevent window dragging
-/// over areas that handle their own drag gestures (divider, resize grip).
 final class InteractiveMarkerView: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
 }

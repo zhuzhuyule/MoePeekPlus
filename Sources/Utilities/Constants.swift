@@ -282,9 +282,15 @@ enum SwapLanguagesShortcut {
             return true
         }
 
-        if shortcut.modifiers == .command,
+        if (shortcut.modifiers == .command || shortcut.modifiers == [.command, .shift]),
            let key = shortcut.key,
            popupReservedNumberKeys.contains(key) {
+            return true
+        }
+
+        if shortcut == .init(.p, modifiers: .command)
+            || shortcut == .init(.c, modifiers: [.command, .shift])
+            || shortcut == .init(.n, modifiers: [.command, .shift]) {
             return true
         }
 
@@ -363,6 +369,8 @@ extension Defaults.Keys {
 
     // Rich text capture (⌘C simulation keeps formatting and images)
     static let captureRichText = Key<Bool>("captureRichText", default: false)
+    // Pure OCR preference: copy directly without popup when OCR finds non-empty text (default false)
+    static let pureOCRSilentCopy = Key<Bool>("pureOCRSilentCopy", default: false)
 
     // Popup panel last dragged position (used when popupRememberPosition is enabled).
     // We persist the top-left corner so the visual position stays anchored even when the

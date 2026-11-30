@@ -17,6 +17,7 @@ final class PopupPanelController {
     private let coordinator: TranslationCoordinator
     private let ttsCoordinator: TTSCoordinator?
     private let settingsController: SettingsWindowController?
+    private let copyToastController: CopyToastController
 
     /// The app that was frontmost before we activated ourselves for input mode.
     private var previouslyActiveApp: NSRunningApplication?
@@ -24,11 +25,13 @@ final class PopupPanelController {
     init(
         coordinator: TranslationCoordinator,
         ttsCoordinator: TTSCoordinator? = nil,
-        settingsController: SettingsWindowController? = nil
+        settingsController: SettingsWindowController? = nil,
+        copyToastController: CopyToastController = CopyToastController()
     ) {
         self.coordinator = coordinator
         self.ttsCoordinator = ttsCoordinator
         self.settingsController = settingsController
+        self.copyToastController = copyToastController
     }
 
     deinit {
@@ -121,6 +124,7 @@ final class PopupPanelController {
             panelMoveObserver = nil
         }
         ttsCoordinator?.stop()
+        panel?.dismissActivePopoverIfOpen()
         panel?.contentView = nil
         panel?.close()
         // Recreate panel on next show to ensure a fresh SwiftUI view tree,
@@ -155,6 +159,9 @@ final class PopupPanelController {
             newPanel.onCopyResultShortcut = { [weak self] index in
                 self?.copyResultFromShortcut(atDisplayIndex: index) ?? false
             }
+            newPanel.onPopupShortcut = { [weak self] shortcut in
+                self?.handlePopupShortcut(shortcut) ?? false
+            }
             let contentView = PopupView(
                 coordinator: coordinator,
                 onDismiss: { [weak self] in
@@ -163,6 +170,9 @@ final class PopupPanelController {
                 onOpenSettings: { [weak self] in
                     self?.dismiss()
                     self?.settingsController?.showWindow()
+                },
+                onShowCopyToast: { [weak self] message in
+                    self?.copyToastController.show(message: message)
                 },
                 onResultLayoutChange: { [weak self] layout in
                     self?.resultLayout = layout
@@ -293,12 +303,75 @@ final class PopupPanelController {
         return NSPoint(x: clampedX, y: clampedY)
     }
 
+    private func handlePopupShortcut(_ shortcut: PopupPanelShortcut) -> Bool {
+        switch shortcut {
+        case let .selectSlot(slot):
+            coordinator.selectAction(slot)
+            return true
+
+        case let .copyProviderCard(index):
+            guard coordinator.activeAction == .translate else { return false }
+            return copyResultFromShortcut(atDisplayIndex: index)
+
+        case .quickCopy:
+            if coordinator.copyActiveResult(preferSelection: true, cleanLineBreaks: false) != nil {
+                copyToastController.show(message: String(localized: "已复制"))
+                return true
+            }
+            return false
+
+        case .copyFullResult:
+            if coordinator.copyActiveResult(preferSelection: false, cleanLineBreaks: false) != nil {
+                copyToastController.show(message: String(localized: "已复制全部"))
+                return true
+            }
+            return false
+
+        case .copyCleanedResult:
+            if coordinator.copyActiveResult(preferSelection: true, cleanLineBreaks: true) != nil {
+                copyToastController.show(message: String(localized: "已去换行复制"))
+                return true
+            }
+            return false
+
+        case .copyAndClose:
+            if coordinator.copyActiveResult(preferSelection: true, cleanLineBreaks: false) != nil {
+                copyToastController.show(message: String(localized: "已复制"))
+                dismiss()
+                return true
+            }
+            return false
+
+        case .togglePin:
+            coordinator.isPinned.toggle()
+            return true
+
+        case .toggleSourceCollapsed:
+            coordinator.toggleSourceCollapsed()
+            return true
+        }
+    }
+
     private func startDismissMonitor() {
         guard let panel else { return }
         dismissMonitor?.stop()
         dismissMonitor = PopupDismissMonitor(
             panel: panel,
-            isPinned: { [weak self] in self?.coordinator.isPinned ?? false }
+            isPinned: { [weak self] in self?.coordinator.isPinned ?? false },
+            isAllowedWindow: { [weak panel] window in
+                guard let panel else { return false }
+                if PopupDismissMonitor.isWindowOwnedByPanel(window, panel: panel) {
+                    return true
+                }
+                if let popoverWindow = panel.activePopover?.contentViewController?.view.window,
+                   window === popoverWindow {
+                    return true
+                }
+                return false
+            },
+            onEscape: { [weak panel] in
+                panel?.dismissActivePopoverIfOpen() ?? false
+            }
         ) { [weak self] in
             self?.dismiss()
         }

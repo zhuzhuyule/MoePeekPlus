@@ -1,28 +1,27 @@
 import AppKit
 import Defaults
+import Foundation
 
-/// Central coordinator that orchestrates: text grabbing → language detection → multi-provider translation.
-@MainActor
-@Observable
+/// Central state manager for the translation & multi-action popup lifecycle.
+@MainActor @Observable
 final class TranslationCoordinator {
-    /// Tells an action entry point whether it should present a new popup.
-    enum ActionOutcome: Sendable, Equatable {
+    /// Result of an interactive trigger: either show the popup or leave the current state untouched.
+    enum ActionOutcome: Sendable {
         case present
         case preserve
 
         var shouldPresent: Bool {
-            self == .present
+            if case .present = self { return true }
+            return false
         }
     }
 
-    /// Overall translation phase.
-    enum Phase: Sendable {
+    enum Phase: Equatable {
         case idle
         case active
     }
 
-    /// Per-provider translation state.
-    enum ProviderState: Sendable, Equatable {
+    enum ProviderState: Equatable {
         case awaitingUser
         case waiting
         case translating
@@ -31,69 +30,169 @@ final class TranslationCoordinator {
         case error(message: String)
     }
 
+    enum ActionStreamState: Equatable, Sendable {
+        case idle
+        case loading
+        case streaming(partial: String)
+        case completed(text: String)
+        case error(message: String)
+
+        var copyableText: String? {
+            switch self {
+            case let .streaming(partial):
+                partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : partial
+            case let .completed(text):
+                text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+            case .idle, .loading, .error:
+                nil
+            }
+        }
+
+        var isStreaming: Bool {
+            switch self {
+            case .loading, .streaming: true
+            case .idle, .completed, .error: false
+            }
+        }
+    }
+
+    struct AskTurn: Identifiable, Equatable, Sendable {
+        let id: UUID
+        let question: String
+        var answer: ActionStreamState
+
+        init(id: UUID = UUID(), question: String, answer: ActionStreamState = .loading) {
+            self.id = id
+            self.question = question
+            self.answer = answer
+        }
+    }
+
+    enum AskInputMode: String, Equatable, Sendable {
+        case ocrToLLM
+        case vlmDirect
+    }
+
+    struct VisionGuardState: Equatable, Sendable {
+        let currentProviderName: String
+        let currentModelID: String
+        let availableVisionProviders: [VisionCapabilityChecker.VisionProviderCandidate]
+        let hasOCRText: Bool
+    }
+
+    /// Outcome of a Pure OCR flow (`⌥S` or capsule `纯OCR`).
+    enum PureOCROutcome: Sendable, Equatable {
+        case presentPopup
+        case presentEmptyImageGuide
+        case silentCopied(characterCount: Int)
+        case cancelled
+        case failed
+    }
+
+    // MARK: - Core Translate State
+
     private(set) var phase: Phase = .idle
     private(set) var sourceText: String = ""
-    /// Images captured with rich source text, keyed by placeholder id. Released with the request.
     private(set) var sourceAttachments: [String: SourceImageAttachment] = [:]
     private(set) var detectedLanguage: String?
     private(set) var targetLanguage: String = ""
     private(set) var providerStates: [String: ProviderState] = [:]
-    /// Setting a non-nil error also auto-unpins, so an error never appears in a frozen pinned panel.
-    private(set) var globalError: String? {
-        didSet {
-            if globalError != nil { isPinned = false }
-        }
-    }
+    private(set) var globalError: String?
     private(set) var detectionResult: DetectionResult?
-    /// Snapshot of expanded provider slots for the current translation session.
-    /// PopupView reads this instead of `registry.enabledSlots` to avoid recomputation during streaming.
+    /// Expanded provider slots for the current translation session (preserves display order).
     private(set) var activeSlots: [any TranslationProvider] = []
-    /// Monotonically increasing counter; increments each time `translate()` is called.
-    /// Used by PopupView to reset `expandedProviders` for subsequent translations.
+    /// Incremented on each new translation so views can reset transient UI state (e.g. expanded cards).
     private(set) var translationGeneration: Int = 0
+    /// Provider currently showing transient copy confirmation feedback.
     private(set) var copiedProviderID: String?
+    /// Incremented on every copy confirmation so repeated copies retrigger visual feedback.
     private(set) var copyFeedbackGeneration: Int = 0
-    /// Single source of truth for popup pin state. PopupView toggles, PopupPanelController reads.
+    /// When true, clicking outside the popup will not dismiss it (reset on every dismiss).
     var isPinned: Bool = false
+
+    // MARK: - Phase 1 Multi-Action / OCR / VLM State
+
+    private(set) var activeAction: PopupActionSlot = .translate
+    var isSourceCollapsed: Bool = false
+
+    /// In-memory compressed screenshot (long edge <= 2048px JPEG). Released unconditionally on dismiss,
+    /// silent copy completion, or any non-screenshot trigger.
+    private(set) var capturedScreenshot: CapturedScreenshot?
+    private(set) var ocrResult: OCRResult?
+    /// Current selection inside the Pure OCR editable text view (used for `⌘C` and handoff).
+    var pureOCRSelectedText: String = ""
+
+    private(set) var explainState: ActionStreamState = .idle
+    private(set) var explainModelName: String = ""
+
+    private(set) var askInputMode: AskInputMode = .ocrToLLM
+    private(set) var askSummaryState: ActionStreamState = .idle
+    private(set) var askTurns: [AskTurn] = []
+    private(set) var askModelName: String = ""
+    private(set) var askProviderOverrideID: String?
+    private(set) var visionGuardState: VisionGuardState?
+
+    private(set) var sessionCache = SessionResultCache()
+
+    /// Tracks whether any Explain or Ask LLM stream is currently in-flight.
+    var isActionStreaming: Bool {
+        explainState.isStreaming
+            || askSummaryState.isStreaming
+            || askTurns.contains(where: { $0.answer.isStreaming })
+    }
+
+    // MARK: - Dependencies
 
     let registry: TranslationProviderRegistry
     private let permissionManager: any PermissionChecking
     private let grabSelection: @MainActor () async -> RichSourceDocument?
     private let captureOCR: @MainActor () async throws -> String
+    private let captureScreenshot: @MainActor () async throws -> CapturedScreenshot
+    private let ocrProvider: any OCRProvider
     private let resolveSmart: @MainActor () async -> SmartTranslationResult
     private let ocrPasteboard: NSPasteboard
+    private let metadataService: ModelMetadataService
+
     /// Invalidates capture actions that are still awaiting a result when a newer session starts.
     private var actionToken = 0
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var explainTask: Task<Void, Never>?
+    private var askTask: Task<Void, Never>?
     private var copyFeedbackTask: Task<Void, Never>?
+    private var actionGeneration = 0
 
     init(
         permissionManager: any PermissionChecking,
         registry: TranslationProviderRegistry,
         grabSelection: @escaping @MainActor () async -> RichSourceDocument? = TextSelectionManager.grabSelectedDocument,
         captureOCR: @escaping @MainActor () async throws -> String = ScreenCaptureOCR.captureAndRecognize,
+        captureScreenshot: @escaping @MainActor () async throws -> CapturedScreenshot = ScreenCaptureOCR.captureScreenshot,
+        ocrProvider: any OCRProvider = AppleVisionOCRProvider(),
         resolveSmart: @escaping @MainActor () async -> SmartTranslationResult = { await SmartTranslationResolver.resolve() },
-        ocrPasteboard: NSPasteboard = .general
+        ocrPasteboard: NSPasteboard = .general,
+        metadataService: ModelMetadataService = .shared
     ) {
         self.permissionManager = permissionManager
         self.registry = registry
         self.grabSelection = grabSelection
         self.captureOCR = captureOCR
+        self.captureScreenshot = captureScreenshot
+        self.ocrProvider = ocrProvider
         self.resolveSmart = resolveSmart
         self.ocrPasteboard = ocrPasteboard
+        self.metadataService = metadataService
     }
 
-    // MARK: - Public Actions
+    // MARK: - Public Actions (Legacy + Phase 1)
 
     /// Triggered by the smart shortcut: selected content → invocation-time clipboard → manual input.
-    /// Selection capture intentionally runs without an Accessibility permission gate so the
-    /// clipboard and manual-input fallbacks remain available when that permission is missing.
     @discardableResult
     func translateSmart() async -> SmartTranslationResult {
         let requestToken = beginAction()
         let result = await resolveSmart()
         guard !Task.isCancelled, requestToken == actionToken else { return .cancelled }
 
+        releaseScreenshotContext()
         switch result {
         case let .selection(document), let .clipboard(document):
             translate(document: document)
@@ -110,6 +209,8 @@ final class TranslationCoordinator {
     func translateSelection() async -> ActionOutcome {
         let requestToken = beginAction()
         guard permissionManager.isAccessibilityGranted else {
+            releaseScreenshotContext()
+            activeAction = .translate
             phase = .active
             sourceText = ""
             globalError = String(localized: "Accessibility permission not granted. Open Settings to enable it.")
@@ -124,13 +225,14 @@ final class TranslationCoordinator {
             return .preserve
         }
 
+        releaseScreenshotContext()
         translate(document: document)
         return .present
     }
 
-    /// Triggered by the floating icon, which already holds the plain selection. With rich
-    /// capture on, re-copy the still-active selection to pick up formatting and images.
+    /// Triggered by the floating trigger ball / capsule.
     func translateTriggeredSelection(_ text: String) async {
+        releaseScreenshotContext()
         if TextSelectionManager.isRichCaptureEnabled,
            let document = await ClipboardGrabber.grabRichViaClipboard() {
             translate(document: document)
@@ -139,11 +241,33 @@ final class TranslationCoordinator {
         }
     }
 
-    /// Triggered by OCR shortcut: screen capture → OCR → translate.
+    /// Triggered by the 4-action floating capsule (`翻译` / `解释` / `询问` / `纯OCR`).
+    func triggerCapsuleAction(_ slot: PopupActionSlot, text: String) async -> PureOCROutcome? {
+        switch slot {
+        case .translate:
+            await translateTriggeredSelection(text)
+            return nil
+        case .explain:
+            releaseScreenshotContext()
+            prepareActionSession(with: text, slot: .explain)
+            startExplain()
+            return nil
+        case .ask:
+            releaseScreenshotContext()
+            prepareActionSession(with: text, slot: .ask)
+            startAskSummary()
+            return nil
+        case .pureOCR:
+            return await performPureOCR()
+        }
+    }
+
+    /// Legacy OCR shortcut helper (kept for existing tests and explicit translate-after-OCR callers).
     @discardableResult
     func ocrAndTranslate() async -> ActionOutcome {
         let requestToken = beginAction()
         guard permissionManager.isScreenRecordingGranted else {
+            activeAction = .translate
             phase = .active
             sourceText = ""
             globalError = String(localized: "Screen recording permission not granted. Open Settings to enable it.")
@@ -163,10 +287,88 @@ final class TranslationCoordinator {
             return .preserve
         } catch {
             guard requestToken == actionToken else { return .preserve }
+            activeAction = .translate
             phase = .active
             sourceText = ""
             globalError = String(localized: "OCR failed: \(error.localizedDescription)")
             return .present
+        }
+    }
+
+    /// Phase 1 Pure OCR entry (`⌥S` or capsule `纯OCR`).
+    /// Never auto-translates. Retains compressed `CapturedScreenshot` in memory for原图 preview / VLM handoff.
+    /// - When `silentCopyPreferred == true` and OCR text is non-empty: copies text to pasteboard,
+    ///   releases screenshot immediately, and returns `.silentCopied` (caller shows light toast).
+    /// - When OCR text is empty (pure chart/image): NEVER shows a red error or silent-drops —
+    ///   opens Pure OCR popup in `OCR_IMAGE_ONLY` cobalt guide state with `👁 VLM 直识原图` CTA.
+    @discardableResult
+    func performPureOCR(silentCopyPreferred: Bool = Defaults[.pureOCRSilentCopy]) async -> PureOCROutcome {
+        let requestToken = beginAction()
+        guard permissionManager.isScreenRecordingGranted else {
+            releaseScreenshotContext()
+            activeAction = .pureOCR
+            phase = .active
+            sourceText = ""
+            globalError = String(localized: "Screen recording permission not granted. Open Settings to enable it.")
+            return .failed
+        }
+
+        do {
+            let screenshot = try await captureScreenshot()
+            guard !Task.isCancelled, requestToken == actionToken else {
+                return .cancelled
+            }
+            let result = try await ocrProvider.recognize(screenshot: screenshot)
+            guard !Task.isCancelled, requestToken == actionToken else {
+                return .cancelled
+            }
+
+            let trimmed = result.trimmedText
+            if silentCopyPreferred && !trimmed.isEmpty {
+                let copied = await ClipboardGrabber.withStableAccess(to: ocrPasteboard) { pasteboard -> Bool? in
+                    guard !Task.isCancelled, requestToken == self.actionToken else { return false }
+                    pasteboard.clearContents()
+                    return pasteboard.setString(trimmed, forType: .string)
+                } ?? false
+                releaseScreenshotContext()
+                return copied ? .silentCopied(characterCount: trimmed.count) : .cancelled
+            }
+
+            cancelAll()
+            cancelActionTasks()
+            clearCopyFeedback()
+            sessionCache.removeAll()
+            globalError = nil
+            sourceAttachments = [:]
+            providerStates = [:]
+            activeSlots = []
+            explainState = .idle
+            askSummaryState = .idle
+            askTurns = []
+            visionGuardState = nil
+            pureOCRSelectedText = ""
+            isSourceCollapsed = false
+
+            capturedScreenshot = screenshot
+            ocrResult = result
+            sourceText = result.text
+            askInputMode = result.isEmpty ? .vlmDirect : .ocrToLLM
+            activeAction = .pureOCR
+            phase = .active
+
+            return result.isEmpty ? .presentEmptyImageGuide : .presentPopup
+        } catch OCRError.captureCancelled {
+            return .cancelled
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            guard requestToken == actionToken else { return .cancelled }
+            releaseScreenshotContext()
+            activeAction = .pureOCR
+            phase = .active
+            sourceText = ""
+            globalError = String(localized: "OCR failed: \(error.localizedDescription)")
+            return .failed
         }
     }
 
@@ -178,8 +380,6 @@ final class TranslationCoordinator {
     }
 
     /// Triggered by the silent-OCR shortcut: screen capture → OCR → clipboard. No popup.
-    /// Success stays silent apart from the caller's toast; failures surface the panel with
-    /// the error so a dead-looking shortcut is never left unexplained.
     @discardableResult
     func ocrToClipboard() async -> SilentOCROutcome {
         let requestToken = beginAction()
@@ -198,7 +398,6 @@ final class TranslationCoordinator {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return .cancelled }
             return await ClipboardGrabber.withStableAccess(to: ocrPasteboard) { pasteboard -> SilentOCROutcome? in
-                // A pending restoration may finish after this action is cancelled or superseded.
                 guard !Task.isCancelled, requestToken == self.actionToken else { return .cancelled }
                 pasteboard.clearContents()
                 guard pasteboard.setString(trimmed, forType: .string) else { return .cancelled }
@@ -219,6 +418,7 @@ final class TranslationCoordinator {
 
     /// Read clipboard text and translate directly.
     func translateClipboard() async {
+        releaseScreenshotContext()
         if Defaults[.captureRichText],
            let payload = RichTextImporter.payload(from: NSPasteboard.general),
            let document = await RichTextImporter.document(from: payload) {
@@ -227,6 +427,7 @@ final class TranslationCoordinator {
         }
         guard let text = NSPasteboard.general.string(forType: .string),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            activeAction = .translate
             phase = .active
             sourceText = ""
             globalError = String(localized: "Clipboard is empty. Copy some text first.")
@@ -239,7 +440,10 @@ final class TranslationCoordinator {
     func prepareInputMode() {
         invalidatePendingAction()
         cancelAll()
+        cancelActionTasks()
         clearCopyFeedback()
+        releaseScreenshotContext()
+        sessionCache.removeAll()
         globalError = nil
         sourceText = ""
         sourceAttachments = [:]
@@ -251,27 +455,400 @@ final class TranslationCoordinator {
         providerStates = [:]
         detectionResult = nil
         activeSlots = []
+        explainState = .idle
+        askSummaryState = .idle
+        askTurns = []
+        visionGuardState = nil
+        activeAction = .translate
+        isSourceCollapsed = false
         phase = .active
     }
 
+    /// Updates editable OCR text when the user edits inside `PureOCRView`.
+    func updatePureOCRText(_ newText: String) {
+        guard newText != sourceText else { return }
+        sourceText = newText
+        sessionCache.removeAll()
+        providerStates = [:]
+        explainState = .idle
+        askSummaryState = .idle
+        askTurns = []
+    }
+
+    /// Handoff from Pure OCR to `翻译` / `解释` / `询问` inside the same popup panel,
+    /// prioritizing non-empty `pureOCRSelectedText` and preserving `capturedScreenshot` in memory.
+    func handoffFromPureOCR(to slot: PopupActionSlot, forceVLMDirect: Bool = false) {
+        let selectedTrimmed = pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveText = selectedTrimmed.isEmpty ? sourceText : selectedTrimmed
+
+        if effectiveText != sourceText, !effectiveText.isEmpty {
+            sourceText = effectiveText
+            sessionCache.removeAll()
+            providerStates = [:]
+            explainState = .idle
+            askSummaryState = .idle
+            askTurns = []
+        }
+
+        if slot == .ask {
+            askInputMode = forceVLMDirect || (ocrResult?.isEmpty == true && capturedScreenshot != nil)
+                ? .vlmDirect
+                : .ocrToLLM
+        }
+
+        selectAction(slot)
+    }
+
+    /// Switches the active slot in the 4-slot popup top bar (`⌘1` ~ `⌘4`).
+    /// Hits `SessionResultCache` in 0ms when already computed for the current content & model.
+    func selectAction(_ slot: PopupActionSlot) {
+        guard phase == .active else { return }
+        if activeAction != slot {
+            cancelActionTasks()
+        }
+        activeAction = slot
+        globalError = nil
+
+        switch slot {
+        case .translate:
+            let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if providerStates.isEmpty, !trimmed.isEmpty {
+                startTranslation(trimmed, attachments: sourceAttachments, preserveScreenshot: true)
+            }
+
+        case .explain:
+            startExplain()
+
+        case .ask:
+            if capturedScreenshot == nil {
+                askInputMode = .ocrToLLM
+            }
+            startAskSummary()
+
+        case .pureOCR:
+            break
+        }
+    }
+
+    /// Switches Ask between `OCR→LLM` text mode and `VLM 直识原图` multimodal mode.
+    func setAskInputMode(_ mode: AskInputMode) {
+        if mode == .vlmDirect, capturedScreenshot == nil {
+            return
+        }
+        guard askInputMode != mode || visionGuardState != nil else { return }
+        cancelAskTask()
+        askInputMode = mode
+        visionGuardState = nil
+        askTurns = []
+        askSummaryState = .idle
+        startAskSummary()
+    }
+
+    /// Switches Ask's LLM provider to a configured vision model from the 3-way guard card and immediately retries VLM.
+    func selectVisionProvider(id providerID: String) {
+        askProviderOverrideID = providerID
+        visionGuardState = nil
+        askInputMode = .vlmDirect
+        askTurns = []
+        askSummaryState = .idle
+        startAskSummary(forceRefresh: true)
+    }
+
+    /// Stops any active Explain or Ask streaming task without writing partial output into `sessionCache`.
+    func stopActionStreaming() {
+        cancelActionTasks()
+        if case let .streaming(partial) = explainState {
+            explainState = partial.isEmpty ? .idle : .completed(text: partial)
+        } else if case .loading = explainState {
+            explainState = .idle
+        }
+        if case let .streaming(partial) = askSummaryState {
+            askSummaryState = partial.isEmpty ? .idle : .completed(text: partial)
+        } else if case .loading = askSummaryState {
+            askSummaryState = .idle
+        }
+        for idx in askTurns.indices {
+            if case let .streaming(partial) = askTurns[idx].answer {
+                askTurns[idx].answer = partial.isEmpty ? .idle : .completed(text: partial)
+            } else if case .loading = askTurns[idx].answer {
+                askTurns[idx].answer = .idle
+            }
+        }
+    }
+
+    func toggleSourceCollapsed() {
+        isSourceCollapsed.toggle()
+    }
+
+    // MARK: - Explain & Ask Streaming
+
+    func startExplain(forceRefresh: Bool = false) {
+        let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            explainState = .error(message: String(localized: "暂无可解释的文本内容"))
+            return
+        }
+
+        guard let provider = resolveActionLLMProvider(allowAskOverride: false) else {
+            explainModelName = ""
+            explainState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
+            return
+        }
+
+        let modelID = VisionCapabilityChecker.modelID(for: provider)
+        explainModelName = "\(provider.displayName) · \(modelID)"
+        let cacheKey = SessionResultCache.Key(
+            contentHash: SessionResultCache.contentHash(for: trimmed),
+            action: .explain,
+            modeOrLangPair: "explain",
+            modelID: modelID
+        )
+
+        if !forceRefresh, let cached = sessionCache.value(for: cacheKey) {
+            explainState = .completed(text: cached)
+            return
+        }
+
+        cancelExplainTask()
+        actionGeneration &+= 1
+        let gen = actionGeneration
+        explainState = .loading
+
+        let systemPrompt = ActionPromptTemplates.explainSystemPrompt
+        let userPrompt = ActionPromptTemplates.explainUserPrompt(for: trimmed)
+
+        explainTask = Task { [weak self] in
+            guard let self else { return }
+            await self.streamIntoExplain(
+                provider: provider,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                cacheKey: cacheKey,
+                generation: gen
+            )
+        }
+    }
+
+    func startAskSummary(forceRefresh: Bool = false) {
+        guard let provider = resolveActionLLMProvider(allowAskOverride: true) else {
+            askModelName = ""
+            visionGuardState = nil
+            askSummaryState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
+            return
+        }
+
+        let modelID = VisionCapabilityChecker.modelID(for: provider)
+        askModelName = "\(provider.displayName) · \(modelID)"
+
+        if askInputMode == .vlmDirect {
+            guard let screenshot = capturedScreenshot else {
+                askInputMode = .ocrToLLM
+                startAskSummary(forceRefresh: forceRefresh)
+                return
+            }
+
+            // Pre-flight non-vision guard: 0 network requests when model lacks vision support!
+            if !VisionCapabilityChecker.supportsVision(modelID: modelID, metadataService: metadataService) {
+                cancelAskTask()
+                let visionProviders = VisionCapabilityChecker.configuredVisionProviders(
+                    in: registry,
+                    metadataService: metadataService
+                ).map { candidate in
+                    VisionCapabilityChecker.VisionProviderCandidate(
+                        id: candidate.id,
+                        providerID: candidate.id,
+                        displayName: candidate.displayName,
+                        modelID: VisionCapabilityChecker.modelID(for: candidate)
+                    )
+                }
+                visionGuardState = VisionGuardState(
+                    currentProviderName: provider.displayName,
+                    currentModelID: modelID,
+                    availableVisionProviders: visionProviders,
+                    hasOCRText: !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+                askSummaryState = .idle
+                return
+            }
+
+            visionGuardState = nil
+            let cacheKey = SessionResultCache.Key(
+                contentHash: screenshot.imageHash,
+                action: .ask,
+                modeOrLangPair: "ask:vlm-direct",
+                modelID: modelID
+            )
+            if !forceRefresh, let cached = sessionCache.value(for: cacheKey) {
+                askSummaryState = .completed(text: cached)
+                return
+            }
+
+            cancelAskTask()
+            actionGeneration &+= 1
+            let gen = actionGeneration
+            askSummaryState = .loading
+
+            askTask = Task { [weak self] in
+                guard let self else { return }
+                await self.streamIntoAskSummary(
+                    provider: provider,
+                    systemPrompt: ActionPromptTemplates.vlmSystemPrompt,
+                    userPrompt: ActionPromptTemplates.vlmInitialUserPrompt,
+                    imagePayload: screenshot.jpegData,
+                    cacheKey: cacheKey,
+                    generation: gen
+                )
+            }
+            return
+        }
+
+        // OCR -> LLM text mode
+        visionGuardState = nil
+        let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            if capturedScreenshot != nil {
+                askSummaryState = .error(message: String(localized: "未识别到文字，可切换至「👁 VLM 直识原图」分析截图内容。"))
+            } else {
+                askSummaryState = .error(message: String(localized: "暂无可分析的文本内容"))
+            }
+            return
+        }
+
+        let cacheKey = SessionResultCache.Key(
+            contentHash: SessionResultCache.contentHash(for: trimmed),
+            action: .ask,
+            modeOrLangPair: "ask:ocr-llm",
+            modelID: modelID
+        )
+        if !forceRefresh, let cached = sessionCache.value(for: cacheKey) {
+            askSummaryState = .completed(text: cached)
+            return
+        }
+
+        cancelAskTask()
+        actionGeneration &+= 1
+        let gen = actionGeneration
+        askSummaryState = .loading
+
+        askTask = Task { [weak self] in
+            guard let self else { return }
+            await self.streamIntoAskSummary(
+                provider: provider,
+                systemPrompt: ActionPromptTemplates.askSummarySystemPrompt,
+                userPrompt: ActionPromptTemplates.askSummaryUserPrompt(for: trimmed),
+                imagePayload: nil,
+                cacheKey: cacheKey,
+                generation: gen
+            )
+        }
+    }
+
+    func submitAskFollowUp(_ rawQuestion: String) {
+        let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return }
+
+        guard let provider = resolveActionLLMProvider(allowAskOverride: true) else {
+            askTurns.append(AskTurn(
+                question: question,
+                answer: .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务。"))
+            ))
+            return
+        }
+
+        let modelID = VisionCapabilityChecker.modelID(for: provider)
+        askModelName = "\(provider.displayName) · \(modelID)"
+
+        let imagePayload: Data?
+        let systemPrompt: String
+        let userPrompt: String
+        let history: [(question: String, answer: String)] = askTurns.compactMap { turn in
+            guard let text = turn.answer.copyableText else { return nil }
+            return (turn.question, text)
+        }
+
+        if askInputMode == .vlmDirect, let screenshot = capturedScreenshot {
+            if !VisionCapabilityChecker.supportsVision(modelID: modelID, metadataService: metadataService) {
+                startAskSummary()
+                return
+            }
+            imagePayload = screenshot.jpegData
+            systemPrompt = ActionPromptTemplates.vlmSystemPrompt
+            userPrompt = ActionPromptTemplates.vlmFollowUpUserPrompt(history: history, question: question)
+        } else {
+            imagePayload = nil
+            systemPrompt = ActionPromptTemplates.askFollowUpSystemPrompt
+            userPrompt = ActionPromptTemplates.askFollowUpUserPrompt(
+                sourceText: sourceText,
+                history: history,
+                question: question
+            )
+        }
+
+        cancelAskTask()
+        let turn = AskTurn(question: question, answer: .loading)
+        askTurns.append(turn)
+        let turnID = turn.id
+
+        actionGeneration &+= 1
+        let gen = actionGeneration
+
+        askTask = Task { [weak self] in
+            guard let self else { return }
+            await self.streamIntoAskTurn(
+                turnID: turnID,
+                provider: provider,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                imagePayload: imagePayload,
+                generation: gen
+            )
+        }
+    }
+
     /// Translate text with all enabled providers in parallel.
-    /// Launches provider tasks in the background and returns immediately.
-    /// Attachments from the current session survive as long as the text still references them.
     func translate(_ text: String) {
         startTranslation(
             text,
-            attachments: SourceAttachmentReference.retainedAttachments(sourceAttachments, referencedIn: text)
+            attachments: SourceAttachmentReference.retainedAttachments(sourceAttachments, referencedIn: text),
+            preserveScreenshot: capturedScreenshot != nil
         )
     }
 
     func translate(document: RichSourceDocument) {
-        startTranslation(document.markdown, attachments: document.attachments)
+        startTranslation(document.markdown, attachments: document.attachments, preserveScreenshot: false)
     }
 
-    private func startTranslation(_ text: String, attachments: [String: SourceImageAttachment]) {
+    private func prepareActionSession(with text: String, slot: PopupActionSlot) {
+        invalidatePendingAction()
+        cancelAll()
+        cancelActionTasks()
+        clearCopyFeedback()
+        globalError = nil
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed != sourceText {
+            sessionCache.removeAll()
+            providerStates = [:]
+            activeSlots = []
+            explainState = .idle
+            askSummaryState = .idle
+            askTurns = []
+        }
+        sourceText = trimmed
+        sourceAttachments = [:]
+        activeAction = slot
+        isSourceCollapsed = false
+        phase = .active
+    }
+
+    private func startTranslation(
+        _ text: String,
+        attachments: [String: SourceImageAttachment],
+        preserveScreenshot: Bool
+    ) {
         invalidatePendingAction()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            activeAction = .translate
             phase = .active
             sourceText = ""
             globalError = String(localized: "Empty text")
@@ -279,21 +856,30 @@ final class TranslationCoordinator {
         }
 
         cancelAll()
+        cancelActionTasks()
         clearCopyFeedback()
         globalError = nil
 
+        if !preserveScreenshot {
+            releaseScreenshotContext()
+        }
+        if trimmed != sourceText {
+            sessionCache.removeAll()
+            explainState = .idle
+            askSummaryState = .idle
+            askTurns = []
+            visionGuardState = nil
+        }
+
         sourceText = trimmed
         sourceAttachments = attachments
+        activeAction = .translate
 
-        // Language detection: check sourceLanguage setting
         let forcedSource = Defaults[.sourceLanguage]
-
         if forcedSource != "auto" {
-            // User specified a source language in the panel or settings
             detectedLanguage = forcedSource
             detectionResult = nil
         } else {
-            // Auto-detect with configurable threshold and hints
             let threshold = Defaults[.detectionConfidenceThreshold]
             let hints = buildLanguageHints()
             let result = LanguageDetector.detectWithConfidence(
@@ -314,7 +900,6 @@ final class TranslationCoordinator {
             return
         }
 
-        // Initialize every enabled slot, but only launch providers configured for automatic translation.
         providerStates = [:]
         for provider in providers {
             providerStates[provider.id] = registry.translatesAutomatically(provider) ? .waiting : .awaitingUser
@@ -360,17 +945,64 @@ final class TranslationCoordinator {
         let resultText = MarkdownSupport.removingAttachmentPlaceholders(rawText)
         guard !resultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
 
-        NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setString(resultText, forType: .string) else { return false }
+        ocrPasteboard.clearContents()
+        guard ocrPasteboard.setString(resultText, forType: .string) else { return false }
         showCopyFeedback(forProviderID: providerID)
         return true
+    }
+
+    /// Quick-copies the active action's result (`⌘C` when no text is selected, `⌘⇧C`, `⌘⇧N`, or top-bar Copy).
+    /// Returns the copied string on success, or `nil` if nothing copyable is available.
+    @discardableResult
+    func copyActiveResult(preferSelection: Bool = false, cleanLineBreaks: Bool = false) -> String? {
+        let raw: String?
+        switch activeAction {
+        case .translate:
+            raw = activeSlots.lazy.compactMap { self.providerStates[$0.id]?.copyableText }.first
+                .map { MarkdownSupport.removingAttachmentPlaceholders($0) }
+        case .explain:
+            raw = explainState.copyableText
+        case .ask:
+            if let latestAnswer = askTurns.reversed().compactMap({ $0.answer.copyableText }).first {
+                raw = latestAnswer
+            } else {
+                raw = askSummaryState.copyableText
+            }
+        case .pureOCR:
+            if preferSelection, !pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                raw = pureOCRSelectedText
+            } else {
+                raw = sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sourceText
+            }
+        }
+
+        guard let text = raw else { return nil }
+        let output = cleanLineBreaks ? TextLineBreakCleaner.clean(text) : text
+        guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+
+        ocrPasteboard.clearContents()
+        guard ocrPasteboard.setString(output, forType: .string) else { return nil }
+        return output
+    }
+
+    /// Copies the currently retained screenshot image to the pasteboard (`📋 复制图`).
+    @discardableResult
+    func copyScreenshotToPasteboard() -> Bool {
+        guard let image = capturedScreenshot?.makeNSImage() else { return false }
+        ocrPasteboard.clearContents()
+        return ocrPasteboard.writeObjects([image])
     }
 
     func dismiss() {
         invalidatePendingAction()
         cancelAll()
+        cancelActionTasks()
         clearCopyFeedback()
+        releaseScreenshotContext()
+        sessionCache.removeAll()
         phase = .idle
+        activeAction = .translate
+        isSourceCollapsed = false
         sourceText = ""
         sourceAttachments = [:]
         detectedLanguage = nil
@@ -379,12 +1011,20 @@ final class TranslationCoordinator {
         globalError = nil
         detectionResult = nil
         activeSlots = []
+        explainState = .idle
+        explainModelName = ""
+        askInputMode = .ocrToLLM
+        askSummaryState = .idle
+        askTurns = []
+        askModelName = ""
+        askProviderOverrideID = nil
+        visionGuardState = nil
+        pureOCRSelectedText = ""
         isPinned = false
     }
 
     // MARK: - Computed Helpers
 
-    /// Whether any provider has completed with a result.
     var hasAnyResult: Bool {
         providerStates.values.contains { state in
             if case .completed = state { return true }
@@ -392,7 +1032,6 @@ final class TranslationCoordinator {
         }
     }
 
-    /// Whether no provider has active translation work, including untouched on-demand providers.
     var allFinished: Bool {
         guard !providerStates.isEmpty else { return true }
         return providerStates.values.allSatisfy { state in
@@ -403,7 +1042,178 @@ final class TranslationCoordinator {
         }
     }
 
-    // MARK: - Private
+    // MARK: - Private Action Streaming Helpers
+
+    func resolveActionLLMProvider(allowAskOverride: Bool) -> (any TranslationProvider)? {
+        if allowAskOverride, let overrideID = askProviderOverrideID {
+            if let slot = registry.enabledSlots.first(where: { $0.id == overrideID && $0.isConfigured }) {
+                return slot
+            }
+            if let direct = registry.providers.first(where: { $0.id == overrideID && $0.isConfigured }) {
+                return direct
+            }
+        }
+        if let enabledLLM = registry.enabledSlots.first(where: { $0.acceptsMarkdownInput && $0.isConfigured }) {
+            return enabledLLM
+        }
+        return registry.providers.first(where: { $0.acceptsMarkdownInput && $0.isConfigured })
+    }
+
+    private func streamIntoExplain(
+        provider: any TranslationProvider,
+        systemPrompt: String,
+        userPrompt: String,
+        cacheKey: SessionResultCache.Key,
+        generation: Int
+    ) async {
+        defer {
+            if !Task.isCancelled { explainTask = nil }
+        }
+        do {
+            let result = try await runLLMStream(
+                provider: provider,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                imagePayload: nil
+            ) { [weak self] partial in
+                guard let self, !Task.isCancelled, self.actionGeneration == generation else { return }
+                self.explainState = .streaming(partial: partial)
+            }
+            guard !Task.isCancelled, actionGeneration == generation else { return }
+            if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                explainState = .error(message: String(localized: "模型返回内容为空"))
+            } else {
+                sessionCache.store(result, for: cacheKey)
+                explainState = .completed(text: result)
+            }
+        } catch {
+            guard !Task.isCancelled, actionGeneration == generation else { return }
+            explainState = .error(message: error.localizedDescription)
+        }
+    }
+
+    private func streamIntoAskSummary(
+        provider: any TranslationProvider,
+        systemPrompt: String,
+        userPrompt: String,
+        imagePayload: Data?,
+        cacheKey: SessionResultCache.Key,
+        generation: Int
+    ) async {
+        defer {
+            if !Task.isCancelled { askTask = nil }
+        }
+        do {
+            let result = try await runLLMStream(
+                provider: provider,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                imagePayload: imagePayload
+            ) { [weak self] partial in
+                guard let self, !Task.isCancelled, self.actionGeneration == generation else { return }
+                self.askSummaryState = .streaming(partial: partial)
+            }
+            guard !Task.isCancelled, actionGeneration == generation else { return }
+            if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                askSummaryState = .error(message: String(localized: "模型返回内容为空"))
+            } else {
+                sessionCache.store(result, for: cacheKey)
+                askSummaryState = .completed(text: result)
+            }
+        } catch {
+            guard !Task.isCancelled, actionGeneration == generation else { return }
+            askSummaryState = .error(message: error.localizedDescription)
+        }
+    }
+
+    private func streamIntoAskTurn(
+        turnID: UUID,
+        provider: any TranslationProvider,
+        systemPrompt: String,
+        userPrompt: String,
+        imagePayload: Data?,
+        generation: Int
+    ) async {
+        defer {
+            if !Task.isCancelled { askTask = nil }
+        }
+        do {
+            let result = try await runLLMStream(
+                provider: provider,
+                systemPrompt: systemPrompt,
+                userPrompt: userPrompt,
+                imagePayload: imagePayload
+            ) { [weak self] partial in
+                guard let self, !Task.isCancelled, self.actionGeneration == generation else { return }
+                if let idx = self.askTurns.firstIndex(where: { $0.id == turnID }) {
+                    self.askTurns[idx].answer = .streaming(partial: partial)
+                }
+            }
+            guard !Task.isCancelled, actionGeneration == generation else { return }
+            if let idx = askTurns.firstIndex(where: { $0.id == turnID }) {
+                if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    askTurns[idx].answer = .error(message: String(localized: "模型返回内容为空"))
+                } else {
+                    askTurns[idx].answer = .completed(text: result)
+                }
+            }
+        } catch {
+            guard !Task.isCancelled, actionGeneration == generation else { return }
+            if let idx = askTurns.firstIndex(where: { $0.id == turnID }) {
+                askTurns[idx].answer = .error(message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func runLLMStream(
+        provider: any TranslationProvider,
+        systemPrompt: String,
+        userPrompt: String,
+        imagePayload: Data?,
+        onPartial: @MainActor (String) -> Void
+    ) async throws -> String {
+        let timeout: TimeInterval = imagePayload != nil ? 45 : 30
+        return try await TranslationRequestContext.$systemPromptOverride.withValue(systemPrompt) {
+            try await TranslationRequestContext.$userPromptOverride.withValue(userPrompt) {
+                try await TranslationRequestContext.$imagePayload.withValue(imagePayload) {
+                    try await TranslationRequestContext.$timeoutIntervalOverride.withValue(timeout) {
+                        var accumulated = ""
+                        for try await chunk in provider.translateStream(userPrompt, from: nil, to: "zh-Hans") {
+                            guard !Task.isCancelled else { break }
+                            accumulated += chunk
+                            onPartial(accumulated)
+                        }
+                        return accumulated
+                    }
+                }
+            }
+        }
+    }
+
+    private func releaseScreenshotContext() {
+        capturedScreenshot = nil
+        ocrResult = nil
+        pureOCRSelectedText = ""
+        askInputMode = .ocrToLLM
+        visionGuardState = nil
+    }
+
+    private func cancelExplainTask() {
+        explainTask?.cancel()
+        explainTask = nil
+    }
+
+    private func cancelAskTask() {
+        askTask?.cancel()
+        askTask = nil
+    }
+
+    private func cancelActionTasks() {
+        cancelExplainTask()
+        cancelAskTask()
+    }
+
+    // MARK: - Private Translate Helpers
 
     private func beginAction() -> Int {
         actionToken &+= 1
@@ -414,8 +1224,6 @@ final class TranslationCoordinator {
         actionToken &+= 1
     }
 
-    /// Markdown sources go to LLM providers verbatim with a preserve-formatting instruction;
-    /// machine translation APIs get plain text because they cannot honor either.
     private func launchProvider(
         _ provider: any TranslationProvider,
         text: String,
@@ -452,8 +1260,6 @@ final class TranslationCoordinator {
         generation: Int
     ) async {
         defer {
-            // Only clean up if not cancelled: when retryProvider() replaces a task,
-            // the cancelled old task must not remove the new task's dictionary entry.
             if !Task.isCancelled {
                 activeTasks.removeValue(forKey: provider.id)
             }
@@ -509,8 +1315,6 @@ final class TranslationCoordinator {
         copiedProviderID = nil
     }
 
-    /// Build language hints (BCP 47 codes) based on user's target/source language preferences.
-    /// Likely source languages are inferred from the target language for common translation pairs.
     private func buildLanguageHints() -> [String: Double]? {
         let target = SupportedLanguages.resolvedTarget(
             Defaults[.targetLanguage],
@@ -520,12 +1324,10 @@ final class TranslationCoordinator {
 
         var hints: [String: Double] = [:]
 
-        // If user specified a preferred source language, give it a boost
         if source != "auto" {
             hints[source] = 0.5
         }
 
-        // Infer likely source languages from target language
         switch target {
         case let t where t.hasPrefix("zh"):
             hints["en", default: 0] += 0.2
@@ -560,9 +1362,7 @@ final class TranslationCoordinator {
             break
         }
 
-        // Don't hint the target language itself as a source
         hints.removeValue(forKey: target)
-
         return hints.isEmpty ? nil : hints
     }
 

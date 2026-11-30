@@ -4,7 +4,7 @@ import Foundation
 /// Pre-flight vision capability checker for VLM direct screenshot analysis.
 /// Guarantees zero network calls when the selected model cannot accept image inputs.
 enum VisionCapabilityChecker {
-    struct VisionProviderCandidate: Identifiable, Sendable {
+    struct VisionProviderCandidate: Identifiable, Equatable, Sendable {
         let id: String
         let providerID: String
         let displayName: String
