@@ -128,6 +128,7 @@ struct GeneralSettingsView: View {
 
                 if isAutoDetectEnabled {
                     Picker("Floating Icon Activation:", selection: $triggerActivationMode) {
+                        Text("单击翻译 · 悬停展开胶囊").tag(TriggerActivationMode.clickTranslateHoverExpand)
                         Text("Hover").tag(TriggerActivationMode.hover)
                         Text("Click").tag(TriggerActivationMode.click)
                     }

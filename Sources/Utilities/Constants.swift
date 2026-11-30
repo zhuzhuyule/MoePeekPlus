@@ -151,9 +151,10 @@ enum MenuBarIconCatalog {
 
 // MARK: - Trigger Icon Activation Mode
 
-enum TriggerActivationMode: String, CaseIterable, Defaults.Serializable {
-    case hover  // Hover over the trigger icon (default behavior)
-    case click  // Click the trigger icon
+enum TriggerActivationMode: String, CaseIterable, Defaults.Serializable, Sendable {
+    case clickTranslateHoverExpand  // Click translates immediately; hover 180ms expands 4-action capsule (default)
+    case hover                      // Legacy: hover translates immediately
+    case click                      // Legacy: click translates immediately
 }
 
 // MARK: - Settings Tab
@@ -331,7 +332,7 @@ extension Defaults.Keys {
     // Auto-detect text selection
     static let isAutoDetectEnabled = Key<Bool>("isAutoDetectEnabled", default: true)
     static let textDetectionMode = Key<TextDetectionMode>("textDetectionMode", default: .full)
-    static let triggerActivationMode = Key<TriggerActivationMode>("triggerActivationMode", default: .hover)
+    static let triggerActivationMode = Key<TriggerActivationMode>("triggerActivationMode", default: .clickTranslateHoverExpand)
     static let excludedAppBundleIDs = Key<Set<String>>("excludedAppBundleIDs", default: [])
 
     // Appearance

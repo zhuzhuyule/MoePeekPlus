@@ -1,24 +1,27 @@
 import AppKit
 import Defaults
+import SwiftUI
 
-// MARK: - TriggerTrackingView
+// MARK: - Container View with .inVisibleRect Tracking
 
-/// A circular icon view with mouse tracking for hover and click detection.
-@MainActor
-final class TriggerTrackingView: NSView {
+/// Hosts the SwiftUI capsule (`sizingOptions = []`) with a single `.inVisibleRect` tracking area
+/// so resizing between `42×42pt` (collapsed) and `260×46pt` (expanded) never leaves stale tracking rects.
+private final class TriggerCapsuleContainerView: NSView {
     var onMouseEntered: (() -> Void)?
     var onMouseExited: (() -> Void)?
-    var onMouseDown: (() -> Void)?
 
     private var trackingArea: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -26,45 +29,13 @@ final class TriggerTrackingView: NSView {
             removeTrackingArea(existing)
         }
         let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways],
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
         addTrackingArea(area)
         trackingArea = area
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let rect = bounds.insetBy(dx: 1, dy: 1)
-
-        // Circle background (locked light theme)
-        ctx.setFillColor(LightThemeTokens.cardBackgroundToken.nsColor().cgColor)
-        ctx.fillEllipse(in: rect)
-
-        // Border
-        ctx.setStrokeColor(LightThemeTokens.cardBorderToken.nsColor().cgColor)
-        ctx.setLineWidth(LightThemeTokens.cardBorderWidth)
-        ctx.strokeEllipse(in: rect)
-
-        // SF Symbol icon
-        let sizeConfig = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-        let colorConfig = NSImage.SymbolConfiguration(hierarchicalColor: LightThemeTokens.textPrimaryToken.nsColor())
-        if let image = NSImage(systemSymbolName: "character.bubble", accessibilityDescription: "Translate")?
-            .withSymbolConfiguration(sizeConfig.applying(colorConfig))
-        {
-            let imageSize = image.size
-            let imageRect = NSRect(
-                x: (bounds.width - imageSize.width) / 2,
-                y: (bounds.height - imageSize.height) / 2,
-                width: imageSize.width,
-                height: imageSize.height
-            )
-            image.draw(in: imageRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-        }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -74,156 +45,246 @@ final class TriggerTrackingView: NSView {
     override func mouseExited(with event: NSEvent) {
         onMouseExited?()
     }
-
-    override func mouseDown(with event: NSEvent) {
-        onMouseDown?()
-    }
 }
 
 // MARK: - TriggerIconController
 
-/// Manages the trigger icon lifecycle: show near cursor, hover/click to translate, auto-dismiss.
+/// Manages the lifecycle of the floating trigger ball / hover-expand 4-action light capsule.
 @MainActor
 final class TriggerIconController {
+    /// Unified 4-action callback. Takes precedence when set; falls back to `onTranslateRequested` for `.translate`.
+    var onActionRequested: ((PopupActionSlot, String) -> Void)?
+    /// Legacy translate-only callback kept for backward compatibility.
     var onTranslateRequested: ((String) -> Void)?
     var onDismissed: (() -> Void)?
 
     private var panel: TriggerIconPanel?
-    private var trackingView: TriggerTrackingView?
+    private var containerView: TriggerCapsuleContainerView?
+    private var hostingView: NSHostingView<TriggerCapsuleView>?
+    private var viewModel = TriggerCapsuleViewModel()
+    private var stateMachine = TriggerCapsuleStateMachine(mode: .clickTranslateHoverExpand)
+
+    private var collapsedFrame: CGRect = .zero
+    private var activeVisibleFrame: CGRect = .zero
     private var currentText: String = ""
-    private var hoverTimer: Timer?
+
+    private var hoverExpandTimer: Timer?
+    private var leaveGraceTimer: Timer?
     private var autoDismissTimer: Timer?
 
-    /// Show the trigger icon near the given screen point.
-    /// If already visible, silently replace without triggering suppress.
-    func show(text: String, near point: CGPoint) {
-        // Silently close any existing icon (no dismiss callback)
+    /// Show the floating trigger near `point` with the captured selected text.
+    func show(text: String, near point: NSPoint) {
         dismissSilently()
 
         currentText = text
+        let mode = Defaults[.triggerActivationMode]
+        stateMachine = TriggerCapsuleStateMachine(mode: mode)
+        viewModel = TriggerCapsuleViewModel()
+
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        activeVisibleFrame = visibleFrame
+        collapsedFrame = TriggerCapsuleGeometry.collapsedFrame(near: point, visibleFrame: visibleFrame)
 
         let panel = TriggerIconPanel()
-        let trackingView = TriggerTrackingView(frame: NSRect(x: 0, y: 0, width: TriggerIconPanel.size, height: TriggerIconPanel.size))
+        let container = TriggerCapsuleContainerView(frame: NSRect(origin: .zero, size: collapsedFrame.size))
 
-        let activationMode = Defaults[.triggerActivationMode]
-
-        trackingView.onMouseEntered = { [weak self] in
-            guard let self else { return }
-            switch activationMode {
-            case .hover:
-                self.startHoverTimer()
-            case .click:
-                // Pause auto-dismiss while cursor is over the icon so the user has time to click.
-                self.cancelAutoDismissTimer()
+        let rootView = TriggerCapsuleView(
+            viewModel: viewModel,
+            onPrimaryClick: { [weak self] in
+                self?.send(.primaryCircleClicked)
+            },
+            onSelectAction: { [weak self] slot in
+                self?.send(.actionClicked(slot))
             }
-        }
-        trackingView.onMouseExited = { [weak self] in
-            guard let self else { return }
-            switch activationMode {
-            case .hover:
-                self.cancelHoverTimer()
-            case .click:
-                // In click mode, mouseEntered paused auto-dismiss; restart it on exit
-                // so the icon eventually disappears if the user never clicks.
-                self.startAutoDismissTimer()
-            }
-        }
-        trackingView.onMouseDown = { [weak self] in
-            self?.triggerTranslation()
-        }
+        )
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.sizingOptions = []
+        hosting.autoresizingMask = [.width, .height]
+        hosting.frame = container.bounds
+        container.addSubview(hosting)
 
-        panel.contentView = trackingView
-
-        // Position: offset to the right and below the cursor
-        let offset: CGFloat = 8
-        let size = TriggerIconPanel.size
-        var x = point.x + offset
-        var y = point.y - offset - size
-
-        // Adjust for screen bounds
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main {
-            let visibleFrame = screen.visibleFrame
-            if x + size > visibleFrame.maxX { x = point.x - size - offset }
-            if y + size > visibleFrame.maxY { y = point.y - size - offset }
-            if x < visibleFrame.minX { x = visibleFrame.minX }
-            if y < visibleFrame.minY { y = visibleFrame.minY }
+        container.onMouseEntered = { [weak self] in
+            self?.viewModel.isBallHovered = true
+            self?.send(.mouseEntered)
+        }
+        container.onMouseExited = { [weak self] in
+            self?.viewModel.isBallHovered = false
+            self?.send(.mouseExited)
         }
 
-        panel.setFrame(NSRect(x: x, y: y, width: size, height: size), display: true)
+        panel.contentView = container
+        panel.setFrame(collapsedFrame, display: true)
         panel.alphaValue = 0
         panel.orderFront(nil)
 
-        // Fade in
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.15
+            ctx.duration = 0.14
             panel.animator().alphaValue = 1
         }
 
         self.panel = panel
-        self.trackingView = trackingView
+        self.containerView = container
+        self.hostingView = hosting
 
-        startAutoDismissTimer()
+        send(.show)
     }
 
-    /// Dismiss the icon with fade-out and notify via onDismissed.
+    /// Dismiss the capsule with fade-out and notify via `onDismissed`.
     func dismiss() {
-        guard let panel else { return }
-        cancelAllTimers()
-
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.15
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            Task { @MainActor in
-                panel.contentView = nil
-                panel.close()
-                self?.cleanup()
-                self?.onDismissed?()
-            }
-        })
+        guard panel != nil else { return }
+        send(.dismiss)
     }
 
-    /// Dismiss silently — used when replacing with a new icon. Does NOT trigger onDismissed.
+    /// Dismiss silently — used when replacing with a new trigger or clicking elsewhere. Does NOT trigger `onDismissed`.
     func dismissSilently() {
-        guard let panel else { return }
         cancelAllTimers()
-        panel.contentView = nil
-        panel.close()
+        if let panel {
+            panel.contentView = nil
+            panel.orderOut(nil)
+        }
         cleanup()
-    }
-
-    private func cleanup() {
-        panel = nil
-        trackingView = nil
-        currentText = ""
     }
 
     var isVisible: Bool {
         panel?.isVisible ?? false
     }
 
+    // MARK: - State Machine Driver
+
+    private func send(_ event: TriggerCapsuleStateMachine.Event) {
+        let effects = stateMachine.send(event)
+        for effect in effects {
+            apply(effect)
+        }
+    }
+
+    private func apply(_ effect: TriggerCapsuleStateMachine.Effect) {
+        switch effect {
+        case let .startAutoDismissTimer(delay):
+            startAutoDismissTimer(delay: delay)
+        case .cancelAutoDismissTimer:
+            cancelAutoDismissTimer()
+        case let .startHoverExpandTimer(delay):
+            startHoverExpandTimer(delay: delay)
+        case .cancelHoverExpandTimer:
+            cancelHoverExpandTimer()
+        case let .startLeaveGraceTimer(delay):
+            startLeaveGraceTimer(delay: delay)
+        case .cancelLeaveGraceTimer:
+            cancelLeaveGraceTimer()
+        case .expandWindow:
+            expandPanel()
+        case .collapseWindow:
+            collapsePanel()
+        case .dismissWindow:
+            fadeOutAndDismiss()
+        case let .triggerAction(slot):
+            triggerAction(slot)
+        }
+    }
+
+    // MARK: - Window Transitions
+
+    private func expandPanel() {
+        guard let panel else { return }
+        let placement = TriggerCapsuleGeometry.expandedFrame(
+            from: collapsedFrame,
+            visibleFrame: activeVisibleFrame
+        )
+        viewModel.isExpanded = true
+        panel.setFrame(placement.frame, display: true)
+        containerView?.frame = NSRect(origin: .zero, size: placement.frame.size)
+        hostingView?.frame = NSRect(origin: .zero, size: placement.frame.size)
+    }
+
+    private func collapsePanel() {
+        guard let panel else { return }
+        viewModel.isExpanded = false
+        panel.setFrame(collapsedFrame, display: true)
+        containerView?.frame = NSRect(origin: .zero, size: collapsedFrame.size)
+        hostingView?.frame = NSRect(origin: .zero, size: collapsedFrame.size)
+    }
+
+    private func fadeOutAndDismiss() {
+        guard let panel else { return }
+        cancelAllTimers()
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.14
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.panel === panel else { return }
+                panel.contentView = nil
+                panel.orderOut(nil)
+                self.cleanup()
+                self.onDismissed?()
+            }
+        })
+    }
+
+    private func triggerAction(_ slot: PopupActionSlot) {
+        let text = currentText
+        cancelAllTimers()
+
+        if let panel {
+            panel.contentView = nil
+            panel.orderOut(nil)
+        }
+        cleanup()
+
+        if let onActionRequested {
+            onActionRequested(slot, text)
+        } else if slot == .translate {
+            onTranslateRequested?(text)
+        }
+    }
+
+    private func cleanup() {
+        panel = nil
+        containerView = nil
+        hostingView = nil
+        currentText = ""
+        viewModel.isExpanded = false
+        viewModel.isBallHovered = false
+    }
+
     // MARK: - Timers
 
-    private func startHoverTimer() {
-        cancelHoverTimer()
-        cancelAutoDismissTimer()
-        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
+    private func startHoverExpandTimer(delay: TimeInterval) {
+        cancelHoverExpandTimer()
+        hoverExpandTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                self?.triggerTranslation()
+                self?.send(.hoverDelayFired)
             }
         }
     }
 
-    private func cancelHoverTimer() {
-        hoverTimer?.invalidate()
-        hoverTimer = nil
+    private func cancelHoverExpandTimer() {
+        hoverExpandTimer?.invalidate()
+        hoverExpandTimer = nil
     }
 
-    private func startAutoDismissTimer() {
-        cancelAutoDismissTimer()
-        autoDismissTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
+    private func startLeaveGraceTimer(delay: TimeInterval) {
+        cancelLeaveGraceTimer()
+        leaveGraceTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                self?.dismiss()
+                self?.send(.leaveGraceFired)
+            }
+        }
+    }
+
+    private func cancelLeaveGraceTimer() {
+        leaveGraceTimer?.invalidate()
+        leaveGraceTimer = nil
+    }
+
+    private func startAutoDismissTimer(delay: TimeInterval) {
+        cancelAutoDismissTimer()
+        autoDismissTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.send(.autoDismissFired)
             }
         }
     }
@@ -234,20 +295,8 @@ final class TriggerIconController {
     }
 
     private func cancelAllTimers() {
-        cancelHoverTimer()
+        cancelHoverExpandTimer()
+        cancelLeaveGraceTimer()
         cancelAutoDismissTimer()
-    }
-
-    private func triggerTranslation() {
-        let text = currentText
-        cancelAllTimers()
-
-        guard let panel else { return }
-        // Immediately hide the icon
-        panel.contentView = nil
-        panel.close()
-        cleanup()
-
-        onTranslateRequested?(text)
     }
 }

@@ -1,11 +1,11 @@
 import AppKit
 
-/// A tiny floating panel that hosts the trigger icon near the cursor.
+/// A floating, non-activating panel that hosts the trigger ball / 4-action light capsule near the cursor.
 final class TriggerIconPanel: NSPanel {
-    static let size: CGFloat = 32
+    static let size: CGFloat = TriggerCapsuleMetrics.collapsedWindowSize.width
 
     init() {
-        let rect = NSRect(x: 0, y: 0, width: Self.size, height: Self.size)
+        let rect = NSRect(origin: .zero, size: TriggerCapsuleMetrics.collapsedWindowSize)
         super.init(
             contentRect: rect,
             styleMask: [.nonactivatingPanel, .borderless],
@@ -17,6 +17,7 @@ final class TriggerIconPanel: NSPanel {
         level = .floating
         isOpaque = false
         backgroundColor = .clear
+        hasShadow = false
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
