@@ -71,7 +71,7 @@ struct AnthropicProvider: ParallelModelProvider {
 
     // MARK: - Private
 
-    private func buildRequest(text: String, sourceLang: String?, targetLang: String, model: String) throws -> URLRequest {
+    func buildRequest(text: String, sourceLang: String?, targetLang: String, model: String) throws -> URLRequest {
         let baseURL = Defaults[baseURLKey].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: "\(baseURL)/v1/messages") else {
             throw TranslationError.invalidURL
@@ -82,7 +82,26 @@ struct AnthropicProvider: ParallelModelProvider {
         }
 
         let systemPrompt = resolveSystemPrompt(template: Defaults[systemPromptKey], targetLang: targetLang)
+        let userText = resolveUserText(text)
         let maxTokens = Defaults[maxTokensKey]
+
+        let userContent: Any
+        if let imageData = TranslationRequestContext.imagePayload {
+            let mediaType = TranslationRequestContext.imageMediaType
+            userContent = [
+                [
+                    "type": "image",
+                    "source": [
+                        "type": "base64",
+                        "media_type": mediaType,
+                        "data": imageData.base64EncodedString(),
+                    ],
+                ],
+                ["type": "text", "text": userText],
+            ]
+        } else {
+            userContent = userText
+        }
 
         let body: [String: Any] = [
             "model": model,
@@ -90,12 +109,13 @@ struct AnthropicProvider: ParallelModelProvider {
             "stream": true,
             "system": systemPrompt,
             "messages": [
-                ["role": "user", "content": text],
+                ["role": "user", "content": userContent],
             ],
         ]
 
         var request = URLRequest(url: url)
-        request.timeoutInterval = 30
+        request.timeoutInterval = TranslationRequestContext.timeoutIntervalOverride
+            ?? (TranslationRequestContext.imagePayload != nil ? 45 : 30)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")

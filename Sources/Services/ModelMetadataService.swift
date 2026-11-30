@@ -19,6 +19,7 @@ final class ModelMetadataService {
         let toolCall: Bool
         let reasoning: Bool
         let contextWindow: Int?     // limit.context (tokens)
+        let supportsVision: Bool?
     }
 
     enum MatchKind: Sendable { case exact, approximate }
@@ -54,7 +55,8 @@ final class ModelMetadataService {
                     let meta = ModelMeta(
                         toolCall: model.toolCall ?? false,
                         reasoning: model.reasoning ?? false,
-                        contextWindow: model.limit?.context
+                        contextWindow: model.limit?.context,
+                        supportsVision: model.modalities?.input.map { $0.contains("image") }
                     )
                     index[modelID, default: []].append(meta)
                     let bare = (modelID.components(separatedBy: "/").last ?? modelID).lowercased()
@@ -126,16 +128,21 @@ final class ModelMetadataService {
             return MetaMatch(meta: candidates[0], matchKind: matchKind)
         }
 
+        let visionFlags = candidates.compactMap(\.supportsVision)
+        let mergedVision: Bool? = visionFlags.isEmpty ? nil : visionFlags.allSatisfy { $0 }
+
         let allSame = candidates.allSatisfy {
             $0.toolCall == candidates[0].toolCall &&
-            $0.reasoning == candidates[0].reasoning
+            $0.reasoning == candidates[0].reasoning &&
+            $0.supportsVision == candidates[0].supportsVision
         }
 
         if allSame {
             let merged = ModelMeta(
                 toolCall: candidates[0].toolCall,
                 reasoning: candidates[0].reasoning,
-                contextWindow: candidates.compactMap(\.contextWindow).max()
+                contextWindow: candidates.compactMap(\.contextWindow).max(),
+                supportsVision: mergedVision
             )
             return MetaMatch(meta: merged, matchKind: matchKind)
         }
@@ -144,7 +151,8 @@ final class ModelMetadataService {
         let merged = ModelMeta(
             toolCall: candidates.allSatisfy(\.toolCall),
             reasoning: candidates.allSatisfy(\.reasoning),
-            contextWindow: candidates.compactMap(\.contextWindow).max()
+            contextWindow: candidates.compactMap(\.contextWindow).max(),
+            supportsVision: mergedVision
         )
         return MetaMatch(meta: merged, matchKind: matchKind)
     }
@@ -162,12 +170,14 @@ private extension ModelMetadataService {
         let toolCall: Bool?
         let reasoning: Bool?
         let limit: Limit?
+        let modalities: Modalities?
 
         enum CodingKeys: String, CodingKey {
             case toolCall = "tool_call"
-            case reasoning, limit
+            case reasoning, limit, modalities
         }
 
         struct Limit: Decodable { let context: Int? }
+        struct Modalities: Decodable { let input: [String]? }
     }
 }

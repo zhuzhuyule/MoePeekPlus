@@ -120,7 +120,7 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
 
     // MARK: - Private
 
-    private func buildRequest(text: String, sourceLang: String?, targetLang: String, model: String) throws -> URLRequest {
+    func buildRequest(text: String, sourceLang: String?, targetLang: String, model: String) throws -> URLRequest {
         let baseURL = Defaults[baseURLKey].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: "\(baseURL)/chat/completions") else {
             throw TranslationError.invalidURL
@@ -131,18 +131,32 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
         }
 
         let systemPrompt = resolveSystemPrompt(template: Defaults[systemPromptKey], targetLang: targetLang)
+        let userText = resolveUserText(text)
+
+        let userContent: Any
+        if let imageData = TranslationRequestContext.imagePayload {
+            let mediaType = TranslationRequestContext.imageMediaType
+            let dataURL = "data:\(mediaType);base64,\(imageData.base64EncodedString())"
+            userContent = [
+                ["type": "text", "text": userText],
+                ["type": "image_url", "image_url": ["url": dataURL]],
+            ]
+        } else {
+            userContent = userText
+        }
 
         let body: [String: Any] = [
             "model": model,
             "stream": true,
             "messages": [
                 ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": text],
+                ["role": "user", "content": userContent],
             ],
         ]
 
         var request = URLRequest(url: url)
-        request.timeoutInterval = 30
+        request.timeoutInterval = TranslationRequestContext.timeoutIntervalOverride
+            ?? (TranslationRequestContext.imagePayload != nil ? 45 : 30)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")

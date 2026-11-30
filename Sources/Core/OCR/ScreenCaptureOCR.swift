@@ -1,5 +1,5 @@
 import AppKit
-import Vision
+import Foundation
 import os
 
 enum ScreenCaptureOCR {
@@ -13,14 +13,14 @@ enum ScreenCaptureOCR {
             return true
         }
     }
-    /// Launch interactive screen capture, OCR the captured image, and return recognized text.
-    static func captureAndRecognize() async throws -> String {
-        // Generate a unique temp file path to avoid concurrency conflicts
+
+    /// Launch interactive screen capture, compress into an in-memory `CapturedScreenshot`
+    /// (long edge <= 2048px JPEG), and immediately delete the temporary PNG file in `defer`.
+    static func captureScreenshot() async throws -> CapturedScreenshot {
         let tmpURL = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("\(tempFilePrefix)\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: tmpURL) }
 
-        // Run screencapture -i <tmpPath> (interactive selection → temp file, clipboard untouched)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         process.arguments = ["-i", tmpURL.path]
@@ -49,57 +49,33 @@ enum ScreenCaptureOCR {
             throw OCRError.captureCancelled
         }
 
-        // Read image from temp file and perform OCR inside autoreleasepool
-        // to ensure large screenshot images are freed promptly.
-        let cgImage: CGImage = try autoreleasepool {
+        return try autoreleasepool {
             guard let image = NSImage(contentsOf: tmpURL),
                   let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
             else {
                 throw OCRError.captureReadFailed
             }
-            return cg
+            return try CapturedScreenshot.from(cgImage: cg)
         }
-
-        return try await recognizeText(in: cgImage)
     }
 
-    private static func recognizeText(in image: CGImage) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            let resumed = OSAllocatedUnfairLock(initialState: false)
+    /// Capture screenshot in memory and run the supplied `OCRProvider`.
+    /// Empty text returns `ocr.text == ""` cleanly without throwing.
+    static func captureAndRecognizeStructured(
+        using provider: any OCRProvider = AppleVisionOCRProvider()
+    ) async throws -> (screenshot: CapturedScreenshot, ocr: OCRResult) {
+        let screenshot = try await captureScreenshot()
+        let ocr = try await provider.recognize(screenshot: screenshot)
+        return (screenshot, ocr)
+    }
 
-            let request = VNRecognizeTextRequest { request, error in
-                guard claimOnce(resumed) else { return }
-
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-
-                let observations = request.results as? [VNRecognizedTextObservation] ?? []
-                let text = observations
-                    .compactMap { $0.topCandidates(1).first?.string }
-                    .joined(separator: "\n")
-
-                if text.isEmpty {
-                    continuation.resume(throwing: OCRError.noTextRecognized)
-                } else {
-                    continuation.resume(returning: text)
-                }
-            }
-
-            request.recognitionLevel = .accurate
-            request.automaticallyDetectsLanguage = true
-            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"]
-            request.usesLanguageCorrection = true
-
-            let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                guard claimOnce(resumed) else { return }
-                continuation.resume(throwing: error)
-            }
+    /// Legacy helper: capture, OCR, and return recognized text (throws `.noTextRecognized` if empty).
+    static func captureAndRecognize() async throws -> String {
+        let (_, ocr) = try await captureAndRecognizeStructured()
+        guard !ocr.isEmpty else {
+            throw OCRError.noTextRecognized
         }
+        return ocr.text
     }
 }
 
