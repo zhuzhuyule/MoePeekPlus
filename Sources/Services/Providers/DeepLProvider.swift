@@ -14,8 +14,14 @@ struct DeepLProvider: TranslationProvider {
 
     let apiKeyKey = Defaults.Key<String>("provider_deepl_apiKey", default: "")
 
+    var rawAPIKey: String {
+        KeychainSecretStore.shared.secret(forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+    }
+    func setAPIKey(_ value: String) {
+        KeychainSecretStore.shared.setSecret(value, forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+    }
     @MainActor
-    var isConfigured: Bool { !Defaults[apiKeyKey].isEmpty }
+    var isConfigured: Bool { !rawAPIKey.isEmpty }
 
     func translateStream(
         _ text: String,
@@ -33,7 +39,7 @@ struct DeepLProvider: TranslationProvider {
     // MARK: - Private
 
     private func translate(_ text: String, from sourceLang: String?, to targetLang: String) async throws -> String {
-        let apiKey = Defaults[apiKeyKey]
+        let apiKey = rawAPIKey
         guard !apiKey.isEmpty else { throw TranslationError.missingAPIKey }
 
         let isFree = apiKey.hasSuffix(":fx")
@@ -97,7 +103,9 @@ private struct DeepLResponse: Decodable {
 private struct DeepLSettingsView: View {
     let provider: DeepLProvider
 
-    private var apiKey: Binding<String> { Defaults.binding(provider.apiKeyKey) }
+    private var apiKey: Binding<String> {
+        Binding(get: { provider.rawAPIKey }, set: { provider.setAPIKey($0) })
+    }
 
     private var planLabel: String {
         let key = apiKey.wrappedValue

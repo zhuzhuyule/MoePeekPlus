@@ -387,6 +387,11 @@ extension Defaults.Keys {
     static let modelRouteAdvanced = Key<ModelRouteTarget?>("modelRouteAdvanced", default: nil)
     static let modelRouteTranslation = Key<ModelRouteTarget?>("modelRouteTranslation", default: nil)
 
+    // Phase 2 Self-Hosted OCR Gateway (HQ-89)
+    static let ocrRoutingStrategy = Key<OCRRoutingStrategy>("ocrRoutingStrategy", default: .appleVisionOnly)
+    static let ocrGatewayPreset = Key<OCRGatewayPreset>("ocrGatewayPreset", default: .indra)
+    static let ocrGatewayCustomURL = Key<String>("ocrGatewayCustomURL", default: "")
+
     // Popup panel last dragged position (used when popupRememberPosition is enabled).
     // We persist the top-left corner so the visual position stays anchored even when the
     // panel size differs between sessions (default size can change via Settings sliders or

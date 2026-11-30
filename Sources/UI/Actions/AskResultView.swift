@@ -217,6 +217,13 @@ struct AskResultView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(LightThemeTokens.textPrimary)
 
+                PrivacyBadgeView(
+                    kind: PrivacyBadgeKind.forProvider(
+                        coordinator.resolveActionLLMProvider(allowAskOverride: true),
+                        isVLMDirect: coordinator.askInputMode == .vlmDirect
+                    )
+                )
+
                 if !coordinator.askModelName.isEmpty {
                     Text(coordinator.askModelName)
                         .font(.system(size: 10.5))

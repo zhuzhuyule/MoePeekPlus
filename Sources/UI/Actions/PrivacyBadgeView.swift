@@ -1,0 +1,118 @@
+import Defaults
+import SwiftUI
+
+/// Explicit data-egress privacy badge rendered across OCR, Explain, and Ask cards.
+enum PrivacyBadgeKind: Equatable, Sendable {
+    case localVision
+    case selfHostedGateway(label: String?)
+    case localModel
+    case cloudLLM
+    case vlmImageOutbound
+
+    var title: String {
+        switch self {
+        case .localVision:
+            return String(localized: "本地 Vision")
+        case let .selfHostedGateway(label):
+            return label ?? String(localized: "自有网关")
+        case .localModel:
+            return String(localized: "本地模型")
+        case .cloudLLM:
+            return String(localized: "外部 LLM")
+        case .vlmImageOutbound:
+            return String(localized: "VLM 原图外发")
+        }
+    }
+
+    var iconSystemName: String {
+        switch self {
+        case .localVision, .localModel:
+            return "lock.fill"
+        case .selfHostedGateway:
+            return "house.fill"
+        case .cloudLLM:
+            return "cloud.fill"
+        case .vlmImageOutbound:
+            return "eye.fill"
+        }
+    }
+
+    var foregroundColor: Color {
+        switch self {
+        case .localVision, .localModel:
+            return LightThemeTokens.localBadgeText
+        case .selfHostedGateway:
+            return LightThemeTokens.indraBadgeText
+        case .cloudLLM:
+            return LightThemeTokens.textSecondary
+        case .vlmImageOutbound:
+            return LightThemeTokens.fallbackBannerText
+        }
+    }
+
+    var backgroundColor: Color {
+        switch self {
+        case .localVision, .localModel:
+            return LightThemeTokens.localBadgeBackground
+        case .selfHostedGateway:
+            return LightThemeTokens.indraBadgeBackground
+        case .cloudLLM:
+            return LightThemeTokens.subtleSurface
+        case .vlmImageOutbound:
+            return LightThemeTokens.fallbackBannerBackground
+        }
+    }
+
+    static func forOCREngine(_ engine: OCREngineKind) -> PrivacyBadgeKind {
+        switch engine {
+        case .appleVision:
+            return .localVision
+        case .gatewayIndra:
+            return .selfHostedGateway(label: String(localized: "自有网关 · Indra"))
+        case .gatewayRapidOCR:
+            return .selfHostedGateway(label: String(localized: "自有网关 · RapidOCR"))
+        case .gatewayCustom, .remoteGateway:
+            return .selfHostedGateway(label: String(localized: "自有网关"))
+        }
+    }
+
+    @MainActor
+    static func forProvider(_ provider: (any TranslationProvider)?, isVLMDirect: Bool = false) -> PrivacyBadgeKind {
+        let baseProvider: (any TranslationProvider)?
+        if let slot = provider as? ModelSlotProvider {
+            baseProvider = slot.inner
+        } else {
+            baseProvider = provider
+        }
+
+        if let base = baseProvider {
+            if base.id == "ollama" || base.id == "lmstudio" || base.id == "apple" {
+                return .localModel
+            }
+            if let openAI = base as? OpenAICompatibleProvider,
+               ProviderEndpointURL.isLocalOrPrivateNetwork(Defaults[openAI.baseURLKey])
+            {
+                return .localModel
+            }
+        }
+        return isVLMDirect ? .vlmImageOutbound : .cloudLLM
+    }
+}
+
+struct PrivacyBadgeView: View {
+    let kind: PrivacyBadgeKind
+
+    var body: some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: kind.iconSystemName)
+                .font(.system(size: 9, weight: .semibold))
+            Text(kind.title)
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(kind.foregroundColor)
+        .padding(.horizontal, 6.5)
+        .padding(.vertical, 2)
+        .background(kind.backgroundColor, in: Capsule())
+    }
+}

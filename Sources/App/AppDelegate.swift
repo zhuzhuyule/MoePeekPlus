@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator = TranslationCoordinator(
             permissionManager: permissionManager,
             registry: registry,
+            ocrProvider: OCRServiceRouter(),
             historyStore: ActionHistoryStore.shared
         )
         settingsController = SettingsWindowController(
@@ -128,9 +129,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func migrateDefaults() {
         migrateV1ProviderSettings()
-        migrateV2KeychainToDefaults()
         migrateV3RemovedProviders()
         migrateV4PopupPositionKeys()
+        migrateV5DefaultsSecretsToKeychain()
     }
 
     /// V4: Earlier builds of the remember-position feature stored the panel's bottom-left
@@ -218,6 +219,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeychainHelper.delete(key: "openai_api_key")
 
         UserDefaults.standard.set(true, forKey: migrationKey)
+    }
+
+    /// V5 (MED-01): Losslessly migrate legacy plaintext API keys & tokens from `UserDefaults` into Keychain.
+    private func migrateV5DefaultsSecretsToKeychain() {
+        let customIDs = Defaults[.customProviders].map(\.id)
+        KeychainSecretStore.shared.migrateAllKnownLegacySecrets(customProviderIDs: customIDs)
     }
 
     /// V2: Migrate API keys from Keychain to Defaults for users who already completed V1 migration.

@@ -13,8 +13,14 @@ struct CaiyunProvider: TranslationProvider {
 
     let tokenKey = Defaults.Key<String>("provider_caiyun_token", default: "")
 
+    var rawToken: String {
+        KeychainSecretStore.shared.secret(forKey: tokenKey.name, legacyDefaultsKey: tokenKey.name)
+    }
+    func setToken(_ value: String) {
+        KeychainSecretStore.shared.setSecret(value, forKey: tokenKey.name, legacyDefaultsKey: tokenKey.name)
+    }
     @MainActor
-    var isConfigured: Bool { !Defaults[tokenKey].isEmpty }
+    var isConfigured: Bool { !rawToken.isEmpty }
 
     func translateStream(
         _ text: String,
@@ -32,7 +38,7 @@ struct CaiyunProvider: TranslationProvider {
     // MARK: - Private
 
     private func translate(_ text: String, from sourceLang: String?, to targetLang: String) async throws -> String {
-        let token = Defaults[tokenKey]
+        let token = rawToken
         guard !token.isEmpty else { throw TranslationError.missingAPIKey }
 
         guard let url = URL(string: "https://api.interpreter.caiyunai.com/v1/translator") else {
@@ -103,7 +109,9 @@ private struct CaiyunResponse: Decodable {
 private struct CaiyunSettingsView: View {
     let provider: CaiyunProvider
 
-    private var token: Binding<String> { Defaults.binding(provider.tokenKey) }
+    private var token: Binding<String> {
+        Binding(get: { provider.rawToken }, set: { provider.setToken($0) })
+    }
 
     var body: some View {
         Form {

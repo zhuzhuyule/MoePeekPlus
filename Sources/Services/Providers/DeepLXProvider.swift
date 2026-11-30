@@ -13,6 +13,12 @@ struct DeepLXProvider: TranslationProvider {
 
     let baseURLKey = Defaults.Key<String>("provider_deeplx_baseURL", default: "")
     let authTokenKey = Defaults.Key<String>("provider_deeplx_authToken", default: "")
+    var rawAuthToken: String {
+        KeychainSecretStore.shared.secret(forKey: authTokenKey.name, legacyDefaultsKey: authTokenKey.name)
+    }
+    func setAuthToken(_ value: String) {
+        KeychainSecretStore.shared.setSecret(value, forKey: authTokenKey.name, legacyDefaultsKey: authTokenKey.name)
+    }
     let endpointKey = Defaults.Key<Endpoint>("provider_deeplx_endpoint", default: .free)
 
     // MARK: - Endpoint
@@ -86,7 +92,7 @@ struct DeepLXProvider: TranslationProvider {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        if let token = ProviderEndpointURL.normalizedAPIKey(Defaults[authTokenKey]) {
+        if let token = ProviderEndpointURL.normalizedAPIKey(rawAuthToken) {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
 
@@ -136,7 +142,9 @@ private struct DeepLXSettingsView: View {
     let provider: DeepLXProvider
 
     private var baseURL: Binding<String> { Defaults.binding(provider.baseURLKey) }
-    private var authToken: Binding<String> { Defaults.binding(provider.authTokenKey) }
+    private var authToken: Binding<String> {
+        Binding(get: { provider.rawAuthToken }, set: { provider.setAuthToken($0) })
+    }
     private var endpoint: Binding<DeepLXProvider.Endpoint> {
         Binding(
             get: { Defaults[provider.endpointKey] },

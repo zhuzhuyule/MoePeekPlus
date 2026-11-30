@@ -108,4 +108,23 @@ enum ProviderEndpointURL {
             return "\(target): \(urlError.localizedDescription)"
         }
     }
+
+    /// Returns true if the URL targets localhost, loopback, `.local`, RFC1918 LAN, or Tailscale CGNAT (`100.64.0.0/10`).
+    static func isLocalOrPrivateNetwork(_ raw: String) -> Bool {
+        guard let normalized = normalizeBaseURL(raw),
+              let host = URLComponents(string: normalized)?.host?.lowercased()
+        else { return false }
+
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" || host.hasSuffix(".local") {
+            return true
+        }
+        let octets = host.split(separator: ".").compactMap { Int($0) }
+        if octets.count == 4 {
+            if octets[0] == 10 || octets[0] == 127 { return true }
+            if octets[0] == 192 && octets[1] == 168 { return true }
+            if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
+            if octets[0] == 100 && (64...127).contains(octets[1]) { return true }
+        }
+        return false
+    }
 }

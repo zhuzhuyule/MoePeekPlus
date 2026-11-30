@@ -57,7 +57,7 @@ struct AddCustomProviderSheet: View {
         registry.addCustomProvider(def)
         if let trimmedKey = ProviderEndpointURL.normalizedAPIKey(apiKey),
            let oai = registry.provider(withID: def.id) as? OpenAICompatibleProvider {
-            Defaults[oai.apiKeyKey] = trimmedKey
+            oai.setAPIKey(trimmedKey)
         }
         selectedProviderID = def.id
         dismiss()

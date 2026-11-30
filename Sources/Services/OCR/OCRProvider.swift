@@ -10,13 +10,22 @@ import UniformTypeIdentifiers
 /// `.remoteGateway` is reserved as the Phase 2 extension seam (no remote OCR calls in Phase 1).
 enum OCREngineKind: String, Sendable, Equatable, Codable {
     case appleVision
+    case gatewayIndra
+    case gatewayRapidOCR
+    case gatewayCustom
     case remoteGateway
 
     var displayName: String {
         switch self {
         case .appleVision: String(localized: "Apple Vision")
-        case .remoteGateway: String(localized: "自有网关 OCR")
+        case .gatewayIndra: String(localized: "Indra 网关")
+        case .gatewayRapidOCR: String(localized: "RapidOCR 网关")
+        case .gatewayCustom, .remoteGateway: String(localized: "自有网关 OCR")
         }
+    }
+
+    var isSelfHostedGateway: Bool {
+        self != .appleVision
     }
 }
 
@@ -137,6 +146,19 @@ struct OCRResult: Sendable, Equatable {
     let text: String
     let engine: OCREngineKind
     let durationMs: Int
+    let fallbackNotice: String?
+
+    init(
+        text: String,
+        engine: OCREngineKind,
+        durationMs: Int,
+        fallbackNotice: String? = nil
+    ) {
+        self.text = text
+        self.engine = engine
+        self.durationMs = durationMs
+        self.fallbackNotice = fallbackNotice
+    }
 
     var trimmedText: String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)

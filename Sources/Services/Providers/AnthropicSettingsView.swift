@@ -17,7 +17,7 @@ struct AnthropicSettingsView: View {
         let p = AnthropicProvider()
         self.provider = p
         self._baseURLText = State(initialValue: Defaults[p.baseURLKey])
-        self._apiKeyText = State(initialValue: Defaults[p.apiKeyKey])
+        self._apiKeyText = State(initialValue: p.rawAPIKey)
         self._modelText = State(initialValue: Defaults[p.modelKey])
         self._maxTokensText = State(initialValue: String(Defaults[p.maxTokensKey]))
         self._enabledModelsState = State(initialValue: Defaults[p.enabledModelsKey])
@@ -75,7 +75,7 @@ struct AnthropicSettingsView: View {
             connectionManager.clearModels()
         }
         .onChange(of: apiKeyText) { _, newValue in
-            Defaults[provider.apiKeyKey] = newValue
+            provider.setAPIKey(newValue)
             connectionManager.clearModels()
         }
         .onReceive(Defaults.publisher(provider.baseURLKey).map(\.newValue)) { newValue in

@@ -38,10 +38,13 @@ enum VisionCapabilityChecker {
     }
 
     /// Pure, Sendable heuristic check suitable for unit tests and offline fallback.
+    /// Supports both cloud models and local Ollama/LM Studio VLM tags (P2-01).
     static func heuristicSupportsVision(modelID: String) -> Bool {
         let normalized = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalized.isEmpty else { return false }
-        let bare = normalized.components(separatedBy: "/").last ?? normalized
+        let afterSlash = normalized.components(separatedBy: "/").last ?? normalized
+        // Strip Ollama/local quantization tag (e.g. `qwen2.5vl:7b-q4_K_M` -> `qwen2.5vl`).
+        let bare = afterSlash.components(separatedBy: ":").first ?? afterSlash
 
         // Explicitly text-only models (check before broad family prefixes).
         let textOnlyMarkers = [
@@ -57,6 +60,7 @@ enum VisionCapabilityChecker {
             "codellama",
             "qwen-coder",
             "qwen2.5-coder",
+            "qwen3-coder",
             "glm-4-flash",
             "glm-4-air",
             "glm-4-plus",
@@ -70,7 +74,7 @@ enum VisionCapabilityChecker {
             return false
         }
 
-        // Known multimodal / vision-capable models.
+        // Known multimodal / vision-capable models (cloud + local Ollama/LM Studio VLMs).
         let visionMarkers = [
             "gpt-4o",
             "gpt-4.1",
@@ -89,14 +93,28 @@ enum VisionCapabilityChecker {
             "gemini-2.5",
             "qwen-vl",
             "qwen2-vl",
+            "qwen2vl",
             "qwen2.5-vl",
+            "qwen2.5vl",
             "qwen3-vl",
-            "glm-4v",
-            "glm-4.5v",
-            "glm-4.6v",
+            "qwen3vl",
+            "qwen3.5",
+            "gemma3",
+            "gemma-3",
+            "llama3.2-vision",
+            "llama-3.2-vision",
+            "granite3.2-vision",
+            "moondream",
+            "bakllava",
             "llava",
             "minicpm-v",
             "internvl",
+            "smolvlm",
+            "phi-3.5-vision",
+            "phi-4-multimodal",
+            "glm-4v",
+            "glm-4.5v",
+            "glm-4.6v",
             "pixtral",
             "vision",
             "-vl",

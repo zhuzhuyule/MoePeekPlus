@@ -22,6 +22,13 @@ struct GeneralSettingsView: View {
     @Default(.smartModeUseAppContext) private var smartModeUseAppContext
     @Default(.historyMaxCount) private var historyMaxCount
     @Default(.historyPaused) private var historyPaused
+    @Default(.ocrRoutingStrategy) private var ocrRoutingStrategy
+    @Default(.ocrGatewayPreset) private var ocrGatewayPreset
+    @Default(.ocrGatewayCustomURL) private var ocrGatewayCustomURL
+    @State private var ocrGatewayToken: String = KeychainSecretStore.shared.secret(
+        forKey: KeychainSecretStore.ocrGatewayTokenAccount,
+        legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
+    )
     @Default(.popupRememberPosition) private var popupRememberPosition
     @Default(.sourceLanguage) private var sourceLanguage
     @Default(.detectionConfidenceThreshold) private var confidenceThreshold
@@ -178,6 +185,48 @@ struct GeneralSettingsView: View {
                     }
                     Toggle("结合前台 App 上下文微调（IDE/终端偏向解释，阅读类偏向翻译）", isOn: $smartModeUseAppContext)
                 }
+            }
+
+            Section("OCR 引擎路由（本地优先 / 自有网关）") {
+                Picker("识别策略：", selection: $ocrRoutingStrategy) {
+                    ForEach(OCRRoutingStrategy.allCases, id: \.self) { strategy in
+                        Text(strategy.displayName).tag(strategy)
+                    }
+                }
+
+                if ocrRoutingStrategy == .gatewayFirst {
+                    Picker("网关预设：", selection: $ocrGatewayPreset) {
+                        ForEach(OCRGatewayPreset.allCases, id: \.self) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    }
+
+                    if ocrGatewayPreset == .custom {
+                        TextField("网关 URL（支持 http:// 或 https://）：", text: $ocrGatewayCustomURL)
+                            .textFieldStyle(.roundedBorder)
+                    } else if let presetURL = ocrGatewayPreset.defaultEndpointURLString {
+                        LabeledContent("接口地址：") {
+                            Text(presetURL)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+
+                    SecureField("X-Gw-Token（安全存储于 Keychain）：", text: $ocrGatewayToken)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: ocrGatewayToken) { _, newValue in
+                            KeychainSecretStore.shared.setSecret(
+                                newValue,
+                                forKey: KeychainSecretStore.ocrGatewayTokenAccount,
+                                legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
+                            )
+                        }
+                }
+
+                Text("默认仅使用本机 Apple Vision（零网络外发）。切换「自有网关优先」后，若网关超时或返回错误将自动无缝回退至本地 Apple Vision 并给出轻提示。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("历史记录") {

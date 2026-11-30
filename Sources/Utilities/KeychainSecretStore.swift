@@ -1,0 +1,232 @@
+import Foundation
+import Security
+
+/// Pluggable backend for secret storage so unit tests run with `InMemorySecretBackend`
+/// (zero macOS Keychain dialogs) while production uses `SystemKeychainBackend`.
+protocol SecretStorageBackend: Sendable {
+    func load(service: String, account: String) -> String?
+    @discardableResult func save(service: String, account: String, value: String) -> Bool
+    @discardableResult func delete(service: String, account: String) -> Bool
+}
+
+/// Production macOS Keychain backend (`kSecClassGenericPassword`, isolated by `AppIdentity.keychainService`).
+struct SystemKeychainBackend: SecretStorageBackend {
+    func load(service: String, account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    @discardableResult
+    func save(service: String, account: String, value: String) -> Bool {
+        guard let data = value.data(using: .utf8) else { return false }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let attributesToUpdate: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        var addQuery = query
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    @discardableResult
+    func delete(service: String, account: String) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+}
+
+/// Thread-safe in-memory backend used automatically during XCTest and unit testing.
+final class InMemorySecretBackend: SecretStorageBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: String] = [:]
+
+    private func compositeKey(service: String, account: String) -> String {
+        "\(service)::\(account)"
+    }
+
+    func load(service: String, account: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage[compositeKey(service: service, account: account)]
+    }
+
+    @discardableResult
+    func save(service: String, account: String, value: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        storage[compositeKey(service: service, account: account)] = value
+        return true
+    }
+
+    @discardableResult
+    func delete(service: String, account: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        storage.removeValue(forKey: compositeKey(service: service, account: account))
+        return true
+    }
+
+    func removeAll() {
+        lock.lock()
+        defer { lock.unlock() }
+        storage.removeAll()
+    }
+}
+
+/// Unified Keychain secret store (MED-01) covering all provider API keys & gateway tokens,
+/// with lossless one-way migration from legacy plaintext `UserDefaults` keys.
+final class KeychainSecretStore: @unchecked Sendable {
+    static let ocrGatewayTokenAccount = "ocr_gateway_token"
+
+    static var isRunningTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+    }
+
+    static let shared: KeychainSecretStore = {
+        let backend: any SecretStorageBackend = isRunningTests
+            ? InMemorySecretBackend()
+            : SystemKeychainBackend()
+        return KeychainSecretStore(
+            service: AppIdentity.keychainService,
+            backend: backend,
+            defaults: .standard,
+            treatEmptyLegacyAsDelete: isRunningTests
+        )
+    }()
+
+    let service: String
+    private let backend: any SecretStorageBackend
+    private let defaults: UserDefaults
+    private let defaultsSuiteName: String?
+    private let treatEmptyLegacyAsDelete: Bool
+
+    init(
+        service: String = AppIdentity.keychainService,
+        backend: any SecretStorageBackend,
+        defaults: UserDefaults = .standard,
+        defaultsSuiteName: String? = nil,
+        treatEmptyLegacyAsDelete: Bool = false
+    ) {
+        self.service = service
+        self.backend = backend
+        self.defaults = defaults
+        self.defaultsSuiteName = defaultsSuiteName
+        self.treatEmptyLegacyAsDelete = treatEmptyLegacyAsDelete
+    }
+
+    private func persistentLegacyValue(forKey key: String) -> String? {
+        if let domainName = defaultsSuiteName ?? Bundle.main.bundleIdentifier,
+           let domain = defaults.persistentDomain(forName: domainName)
+        {
+            return domain[key] as? String
+        }
+        if let raw = defaults.object(forKey: key) as? String, !raw.isEmpty {
+            return raw
+        }
+        return nil
+    }
+
+    /// Reads a secret by account name. If a legacy plaintext `UserDefaults` key is present
+    /// in persistent storage, migrates non-empty values into Keychain and removes the plaintext entry.
+    func secret(forKey account: String, legacyDefaultsKey: String? = nil) -> String {
+        if let legacyKey = legacyDefaultsKey,
+           let legacyValue = persistentLegacyValue(forKey: legacyKey)
+        {
+            defaults.removeObject(forKey: legacyKey)
+            let trimmed = legacyValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                _ = backend.save(service: service, account: account, value: legacyValue)
+                return legacyValue
+            }
+            if treatEmptyLegacyAsDelete {
+                _ = backend.delete(service: service, account: account)
+                return ""
+            }
+        }
+        return backend.load(service: service, account: account) ?? ""
+    }
+
+    /// Persists a secret in Keychain and clears any legacy plaintext `UserDefaults` key.
+    func setSecret(_ value: String, forKey account: String, legacyDefaultsKey: String? = nil) {
+        if let legacyKey = legacyDefaultsKey {
+            defaults.removeObject(forKey: legacyKey)
+        }
+        if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            _ = backend.delete(service: service, account: account)
+        } else {
+            _ = backend.save(service: service, account: account, value: value)
+        }
+    }
+
+    func deleteSecret(forKey account: String, legacyDefaultsKey: String? = nil) {
+        if let legacyKey = legacyDefaultsKey {
+            defaults.removeObject(forKey: legacyKey)
+        }
+        _ = backend.delete(service: service, account: account)
+    }
+
+    /// Losslessly migrates a single plaintext `UserDefaults` secret into Keychain and removes it from `UserDefaults`.
+    /// Returns `true` if a non-empty secret was migrated.
+    @discardableResult
+    func migrateLegacySecret(account: String, legacyDefaultsKey: String) -> Bool {
+        guard let legacyValue = persistentLegacyValue(forKey: legacyDefaultsKey) else {
+            return false
+        }
+        defer { defaults.removeObject(forKey: legacyDefaultsKey) }
+        guard !legacyValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        return backend.save(service: service, account: account, value: legacyValue)
+    }
+
+    /// Migrates all known built-in & custom provider plaintext secrets from `UserDefaults` into Keychain.
+    func migrateAllKnownLegacySecrets(customProviderIDs: [String] = []) {
+        var keys = [
+            "provider_openai_apiKey",
+            "provider_deepseek_apiKey",
+            "provider_zhipu_apiKey",
+            "provider_openrouter_apiKey",
+            "provider_requesty_apiKey",
+            "provider_anthropic_apiKey",
+            "provider_deepl_apiKey",
+            "provider_deeplx_authToken",
+            "provider_baidu_secretKey",
+            "provider_caiyun_token",
+            "provider_niutrans_apiKey",
+            Self.ocrGatewayTokenAccount,
+        ]
+        for customID in customProviderIDs {
+            keys.append("provider_\(customID)_apiKey")
+        }
+        for key in keys {
+            _ = migrateLegacySecret(account: key, legacyDefaultsKey: key)
+        }
+    }
+}

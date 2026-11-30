@@ -21,7 +21,7 @@ struct OpenAIConfigFields: View {
         self.compact = compact
         self._connectionManager = State(initialValue: OpenAIConnectionManager())
         self._baseURLText = State(initialValue: Defaults[provider.baseURLKey])
-        self._apiKeyText = State(initialValue: Defaults[provider.apiKeyKey])
+        self._apiKeyText = State(initialValue: provider.rawAPIKey)
         self._modelText = State(initialValue: Defaults[provider.modelKey])
         self._enabledModelsState = State(initialValue: Defaults[provider.enabledModelsKey])
     }
@@ -160,7 +160,7 @@ struct OpenAIConfigFields: View {
             connectionManager.clearModels()
         }
         .onChange(of: apiKeyText) { _, newValue in
-            Defaults[provider.apiKeyKey] = newValue
+            provider.setAPIKey(newValue)
             connectionManager.clearModels()
         }
         .onReceive(Defaults.publisher(provider.baseURLKey).map(\.newValue)) { newValue in

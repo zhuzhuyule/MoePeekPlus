@@ -40,12 +40,20 @@ struct AnthropicProvider: ParallelModelProvider {
         return current.caseInsensitiveCompare(defaultNormalized) != .orderedSame
     }
 
+    var rawAPIKey: String {
+        KeychainSecretStore.shared.secret(forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+    }
+
+    func setAPIKey(_ value: String) {
+        KeychainSecretStore.shared.setSecret(value, forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+    }
+
     @MainActor
     var isConfigured: Bool {
         guard ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey]) != nil else {
             return false
         }
-        if ProviderEndpointURL.normalizedAPIKey(Defaults[apiKeyKey]) != nil {
+        if ProviderEndpointURL.normalizedAPIKey(rawAPIKey) != nil {
             return true
         }
         return usesCustomEndpoint
@@ -91,7 +99,7 @@ struct AnthropicProvider: ParallelModelProvider {
         guard let url = ProviderEndpointURL.endpointURL(base: Defaults[baseURLKey], path: "/v1/messages") else {
             throw TranslationError.invalidURL
         }
-        let apiKey = ProviderEndpointURL.normalizedAPIKey(Defaults[apiKeyKey])
+        let apiKey = ProviderEndpointURL.normalizedAPIKey(rawAPIKey)
         if apiKey == nil, !usesCustomEndpoint {
             throw TranslationError.missingAPIKey
         }

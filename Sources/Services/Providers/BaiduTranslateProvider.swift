@@ -15,10 +15,16 @@ struct BaiduTranslateProvider: TranslationProvider {
 
     let appIdKey = Defaults.Key<String>("provider_baidu_appId", default: "")
     let secretKeyKey = Defaults.Key<String>("provider_baidu_secretKey", default: "")
+    var rawSecretKey: String {
+        KeychainSecretStore.shared.secret(forKey: secretKeyKey.name, legacyDefaultsKey: secretKeyKey.name)
+    }
+    func setSecretKey(_ value: String) {
+        KeychainSecretStore.shared.setSecret(value, forKey: secretKeyKey.name, legacyDefaultsKey: secretKeyKey.name)
+    }
 
     @MainActor
     var isConfigured: Bool {
-        !Defaults[appIdKey].isEmpty && !Defaults[secretKeyKey].isEmpty
+        !Defaults[appIdKey].isEmpty && !rawSecretKey.isEmpty
     }
 
     func translateStream(
@@ -38,7 +44,7 @@ struct BaiduTranslateProvider: TranslationProvider {
 
     private func translate(_ text: String, from sourceLang: String?, to targetLang: String) async throws -> String {
         let appId = Defaults[appIdKey]
-        let secretKey = Defaults[secretKeyKey]
+        let secretKey = rawSecretKey
         guard !appId.isEmpty, !secretKey.isEmpty else { throw TranslationError.missingAPIKey }
 
         guard let url = URL(string: "https://fanyi-api.baidu.com/api/trans/vip/translate") else {
@@ -120,7 +126,9 @@ private struct BaiduSettingsView: View {
     let provider: BaiduTranslateProvider
 
     private var appId: Binding<String> { Defaults.binding(provider.appIdKey) }
-    private var secretKey: Binding<String> { Defaults.binding(provider.secretKeyKey) }
+    private var secretKey: Binding<String> {
+        Binding(get: { provider.rawSecretKey }, set: { provider.setSecretKey($0) })
+    }
 
     var body: some View {
         Form {

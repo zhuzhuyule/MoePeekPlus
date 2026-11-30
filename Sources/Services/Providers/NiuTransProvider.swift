@@ -13,8 +13,14 @@ struct NiuTransProvider: TranslationProvider {
 
     let apiKeyKey = Defaults.Key<String>("provider_niutrans_apiKey", default: "")
 
+    var rawAPIKey: String {
+        KeychainSecretStore.shared.secret(forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+    }
+    func setAPIKey(_ value: String) {
+        KeychainSecretStore.shared.setSecret(value, forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+    }
     @MainActor
-    var isConfigured: Bool { !Defaults[apiKeyKey].isEmpty }
+    var isConfigured: Bool { !rawAPIKey.isEmpty }
 
     func translateStream(
         _ text: String,
@@ -32,7 +38,7 @@ struct NiuTransProvider: TranslationProvider {
     // MARK: - Private
 
     private func translate(_ text: String, from sourceLang: String?, to targetLang: String) async throws -> String {
-        let apiKey = Defaults[apiKeyKey]
+        let apiKey = rawAPIKey
         guard !apiKey.isEmpty else { throw TranslationError.missingAPIKey }
 
         guard let url = URL(string: "https://api.niutrans.com/NiuTransServer/translation") else {
@@ -97,7 +103,9 @@ private struct NiuTransResponse: Decodable {
 private struct NiuTransSettingsView: View {
     let provider: NiuTransProvider
 
-    private var apiKey: Binding<String> { Defaults.binding(provider.apiKeyKey) }
+    private var apiKey: Binding<String> {
+        Binding(get: { provider.rawAPIKey }, set: { provider.setAPIKey($0) })
+    }
 
     var body: some View {
         Form {

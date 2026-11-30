@@ -45,6 +45,20 @@ struct PureOCRView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             statusHeaderBar
+            if let fallbackNotice = coordinator.ocrResult?.fallbackNotice, !fallbackNotice.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                    Text(fallbackNotice)
+                        .font(.system(size: 10.5))
+                        .lineLimit(2)
+                }
+                .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(LightThemeTokens.fallbackBannerBackground)
+            }
             Divider()
                 .padding(.horizontal, 12)
 
@@ -105,16 +119,9 @@ struct PureOCRView: View {
 
     private var statusHeaderBar: some View {
         HStack(spacing: 6) {
-            HStack(spacing: 4) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 9.5, weight: .semibold))
-                Text("Vision 本地")
-                    .font(.system(size: 11, weight: .semibold))
-            }
-            .foregroundStyle(LightThemeTokens.localBadgeText)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(LightThemeTokens.localBadgeBackground, in: Capsule())
+            PrivacyBadgeView(
+                kind: PrivacyBadgeKind.forOCREngine(coordinator.ocrResult?.engine ?? .appleVision)
+            )
 
             if let ocr = coordinator.ocrResult {
                 Text("\(ocr.durationMs)ms")

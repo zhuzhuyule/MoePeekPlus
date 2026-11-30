@@ -24,6 +24,13 @@ struct ExplainResultView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(LightThemeTokens.textPrimary)
 
+                    PrivacyBadgeView(
+                        kind: PrivacyBadgeKind.forProvider(
+                            coordinator.resolveActionLLMProvider(allowAskOverride: false),
+                            isVLMDirect: false
+                        )
+                    )
+
                     if !coordinator.explainModelName.isEmpty {
                         Text(coordinator.explainModelName)
                             .font(.system(size: 10.5))

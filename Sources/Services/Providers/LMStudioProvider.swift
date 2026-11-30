@@ -49,33 +49,12 @@ struct LMStudioProvider: ParallelModelProvider {
             let task = Task {
                 let baseURL = resolvedBaseURL
                 do {
-                    guard !model.isEmpty else {
-                        throw TranslationError.apiError(
-                            statusCode: 0,
-                            message: String(localized: "No model selected. Please select a model in Settings.")
-                        )
-                    }
-
-                    guard let url = ProviderEndpointURL.endpointURL(base: baseURL, path: "/chat/completions") else {
-                        throw TranslationError.invalidURL
-                    }
-
-                    let systemPrompt = resolveSystemPrompt(template: Defaults[systemPromptKey], targetLang: targetLang)
-
-                    let body: [String: Any] = [
-                        "model": model,
-                        "stream": true,
-                        "messages": [
-                            ["role": "system", "content": systemPrompt],
-                            ["role": "user", "content": text],
-                        ],
-                    ]
-
-                    var request = URLRequest(url: url)
-                    request.timeoutInterval = 60
-                    request.httpMethod = "POST"
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                    let request = try buildRequest(
+                        text,
+                        from: sourceLang,
+                        to: targetLang,
+                        model: model
+                    )
 
                     let (bytes, response) = try await translationURLSession.bytes(for: request)
                     try await streamOpenAISSE(bytes, response: response, to: continuation)
@@ -91,6 +70,58 @@ struct LMStudioProvider: ParallelModelProvider {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+
+    /// Builds an OpenAI-compatible `/chat/completions` request for LM Studio, supporting
+    /// multimodal `image_url` payloads when `TranslationRequestContext.imagePayload` is present (P2-01).
+    func buildRequest(
+        _ text: String,
+        from sourceLang: String?,
+        to targetLang: String,
+        model: String
+    ) throws -> URLRequest {
+        guard !model.isEmpty else {
+            throw TranslationError.apiError(
+                statusCode: 0,
+                message: String(localized: "No model selected. Please select a model in Settings.")
+            )
+        }
+
+        guard let url = ProviderEndpointURL.endpointURL(base: resolvedBaseURL, path: "/chat/completions") else {
+            throw TranslationError.invalidURL
+        }
+
+        let systemPrompt = resolveSystemPrompt(template: Defaults[systemPromptKey], targetLang: targetLang)
+        let userText = resolveUserText(text)
+
+        let userContent: Any
+        if let imageData = TranslationRequestContext.imagePayload {
+            let mediaType = TranslationRequestContext.imageMediaType
+            let dataURL = "data:\(mediaType);base64,\(imageData.base64EncodedString())"
+            userContent = [
+                ["type": "text", "text": userText],
+                ["type": "image_url", "image_url": ["url": dataURL]],
+            ]
+        } else {
+            userContent = userText
+        }
+
+        let body: [String: Any] = [
+            "model": model,
+            "stream": true,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": userContent],
+            ],
+        ]
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = TranslationRequestContext.timeoutIntervalOverride ?? 60
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
     }
 
     @MainActor
