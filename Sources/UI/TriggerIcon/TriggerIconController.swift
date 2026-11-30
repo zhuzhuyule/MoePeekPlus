@@ -54,14 +54,23 @@ private final class TriggerCapsuleContainerView: NSView {
 final class TriggerIconController {
     /// Unified 4-action callback. Takes precedence when set; falls back to `onTranslateRequested` for `.translate`.
     var onActionRequested: ((PopupActionSlot, String) -> Void)?
+    /// Invoked when the user clicks the collapsed trigger ball directly (Smart Mode entry).
+    var onPrimaryClickRequested: ((String) -> Void)?
+    /// Invoked after clicking「复制」in selection-mode capsule: text has already been copied & capsule dismissed.
+    var onCopyAndDismissed: ((String) -> Void)?
     /// Legacy translate-only callback kept for backward compatibility.
     var onTranslateRequested: ((String) -> Void)?
     var onDismissed: (() -> Void)?
 
+    private let pasteboard: NSPasteboard
+    private let suppressWindowOrdering: Bool
+    private var isHeadlessVisible = false
+    private var lastTriggerWasPrimaryBall = false
+
     private var panel: TriggerIconPanel?
     private var containerView: TriggerCapsuleContainerView?
     private var hostingView: NSHostingView<TriggerCapsuleView>?
-    private var viewModel = TriggerCapsuleViewModel()
+    private(set) var viewModel = TriggerCapsuleViewModel()
     private var stateMachine = TriggerCapsuleStateMachine(mode: .clickTranslateHoverExpand)
 
     private var collapsedFrame: CGRect = .zero
@@ -72,14 +81,23 @@ final class TriggerIconController {
     private var leaveGraceTimer: Timer?
     private var autoDismissTimer: Timer?
 
+    init(
+        pasteboard: NSPasteboard = .general,
+        suppressWindowOrdering: Bool = false
+    ) {
+        self.pasteboard = pasteboard
+        self.suppressWindowOrdering = suppressWindowOrdering
+    }
+
     /// Show the floating trigger near `point` with the captured selected text.
-    func show(text: String, near point: NSPoint) {
+    func show(text: String, near point: NSPoint, context: TriggerCapsuleContext = .selection) {
         dismissSilently()
 
         currentText = text
         let mode = Defaults[.triggerActivationMode]
         stateMachine = TriggerCapsuleStateMachine(mode: mode)
         viewModel = TriggerCapsuleViewModel()
+        viewModel.context = context
 
         let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -92,10 +110,16 @@ final class TriggerIconController {
         let rootView = TriggerCapsuleView(
             viewModel: viewModel,
             onPrimaryClick: { [weak self] in
+                self?.lastTriggerWasPrimaryBall = true
                 self?.send(.primaryCircleClicked)
             },
             onSelectAction: { [weak self] slot in
+                self?.lastTriggerWasPrimaryBall = false
                 self?.send(.actionClicked(slot))
+            },
+            onCopyAndDismiss: { [weak self] in
+                self?.lastTriggerWasPrimaryBall = false
+                self?.send(.copyAndDismissClicked)
             }
         )
         let hosting = NSHostingView(rootView: rootView)
@@ -114,13 +138,17 @@ final class TriggerIconController {
         }
 
         panel.contentView = container
-        panel.setFrame(collapsedFrame, display: true)
-        panel.alphaValue = 0
-        panel.orderFront(nil)
-
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
-            panel.animator().alphaValue = 1
+        panel.setFrame(collapsedFrame, display: !suppressWindowOrdering)
+        if suppressWindowOrdering {
+            panel.alphaValue = 1
+            isHeadlessVisible = true
+        } else {
+            panel.alphaValue = 0
+            panel.orderFront(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                panel.animator().alphaValue = 1
+            }
         }
 
         self.panel = panel
@@ -147,7 +175,13 @@ final class TriggerIconController {
     }
 
     var isVisible: Bool {
-        panel?.isVisible ?? false
+        suppressWindowOrdering ? isHeadlessVisible : (panel?.isVisible ?? false)
+    }
+
+    /// Testing hook to trigger the selection-mode Copy & Dismiss action headlessly.
+    func triggerCopyAndDismissForTesting() {
+        send(.hoverDelayFired)
+        send(.copyAndDismissClicked)
     }
 
     // MARK: - State Machine Driver
@@ -181,6 +215,8 @@ final class TriggerIconController {
             fadeOutAndDismiss()
         case let .triggerAction(slot):
             triggerAction(slot)
+        case .copyAndDismiss:
+            performCopyAndDismiss()
         }
     }
 
@@ -193,7 +229,7 @@ final class TriggerIconController {
             visibleFrame: activeVisibleFrame
         )
         viewModel.isExpanded = true
-        panel.setFrame(placement.frame, display: true)
+        panel.setFrame(placement.frame, display: !suppressWindowOrdering)
         containerView?.frame = NSRect(origin: .zero, size: placement.frame.size)
         hostingView?.frame = NSRect(origin: .zero, size: placement.frame.size)
     }
@@ -201,7 +237,7 @@ final class TriggerIconController {
     private func collapsePanel() {
         guard let panel else { return }
         viewModel.isExpanded = false
-        panel.setFrame(collapsedFrame, display: true)
+        panel.setFrame(collapsedFrame, display: !suppressWindowOrdering)
         containerView?.frame = NSRect(origin: .zero, size: collapsedFrame.size)
         hostingView?.frame = NSRect(origin: .zero, size: collapsedFrame.size)
     }
@@ -224,7 +260,7 @@ final class TriggerIconController {
         })
     }
 
-    private func triggerAction(_ slot: PopupActionSlot) {
+    private func performCopyAndDismiss() {
         let text = currentText
         cancelAllTimers()
 
@@ -234,7 +270,28 @@ final class TriggerIconController {
         }
         cleanup()
 
-        if let onActionRequested {
+        if !text.isEmpty {
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+        }
+        onCopyAndDismissed?(text)
+        onDismissed?()
+    }
+
+    private func triggerAction(_ slot: PopupActionSlot) {
+        let text = currentText
+        let wasPrimaryBall = lastTriggerWasPrimaryBall
+        cancelAllTimers()
+
+        if let panel {
+            panel.contentView = nil
+            panel.orderOut(nil)
+        }
+        cleanup()
+
+        if wasPrimaryBall, slot == .translate, let onPrimaryClickRequested {
+            onPrimaryClickRequested(text)
+        } else if let onActionRequested {
             onActionRequested(slot, text)
         } else if slot == .translate {
             onTranslateRequested?(text)
@@ -246,6 +303,8 @@ final class TriggerIconController {
         containerView = nil
         hostingView = nil
         currentText = ""
+        isHeadlessVisible = false
+        lastTriggerWasPrimaryBall = false
         viewModel.isExpanded = false
         viewModel.isBallHovered = false
     }

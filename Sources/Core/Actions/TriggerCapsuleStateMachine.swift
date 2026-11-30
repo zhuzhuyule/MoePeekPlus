@@ -25,6 +25,56 @@ enum TriggerCapsuleMetrics {
     static let collapsedAutoDismissDelay: TimeInterval = 3.5
 }
 
+
+/// Trigger origin for the floating capsule so selection mode replaces redundant `纯OCR` with `复制`.
+enum TriggerCapsuleContext: Equatable, Sendable {
+    case selection
+    case screenshot
+}
+
+/// Concrete action displayed inside the 4-slot expanded floating capsule.
+enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
+    case slot(PopupActionSlot)
+    case copyAndDismiss
+
+    var id: String {
+        switch self {
+        case let .slot(slot): "slot:\(slot.rawValue)"
+        case .copyAndDismiss: "copyAndDismiss"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case let .slot(slot): slot.title
+        case .copyAndDismiss: String(localized: "复制")
+        }
+    }
+
+    var iconSystemName: String {
+        switch self {
+        case let .slot(slot): slot.iconSystemName
+        case .copyAndDismiss: "doc.on.doc"
+        }
+    }
+
+    var helpText: String {
+        switch self {
+        case let .slot(slot): "\(slot.title) (\(slot.shortcutLabel))"
+        case .copyAndDismiss: String(localized: "复制选中文本并结束")
+        }
+    }
+
+    static func actions(for context: TriggerCapsuleContext) -> [TriggerCapsuleAction] {
+        switch context {
+        case .selection:
+            [.slot(.translate), .slot(.explain), .slot(.ask), .copyAndDismiss]
+        case .screenshot:
+            [.slot(.translate), .slot(.explain), .slot(.ask), .slot(.pureOCR)]
+        }
+    }
+}
+
 /// Pure, testable state machine governing the floating trigger ball / 4-action capsule.
 struct TriggerCapsuleStateMachine: Sendable, Equatable {
     enum State: Equatable, Sendable {
@@ -44,6 +94,7 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
         case autoDismissFired
         case primaryCircleClicked
         case actionClicked(PopupActionSlot)
+        case copyAndDismissClicked
         case dismiss
     }
 
@@ -58,6 +109,7 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
         case collapseWindow
         case dismissWindow
         case triggerAction(PopupActionSlot)
+        case copyAndDismiss
     }
 
     let mode: TriggerActivationMode
@@ -111,6 +163,18 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
                 .cancelLeaveGraceTimer,
                 .cancelAutoDismissTimer,
                 .triggerAction(slot),
+            ]
+
+        case .copyAndDismissClicked:
+            guard state == .expanded || state == .leavingGrace || state == .collapsed || state == .hoveringPreExpand else {
+                return []
+            }
+            state = .hidden
+            return [
+                .cancelHoverExpandTimer,
+                .cancelLeaveGraceTimer,
+                .cancelAutoDismissTimer,
+                .copyAndDismiss,
             ]
 
         case .mouseEntered:

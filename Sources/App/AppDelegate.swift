@@ -371,12 +371,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         selectionMonitor.onTextSelected = { [weak self] text, point in
             guard let self, !self.panelController.isVisible else { return }
-            self.triggerIconController.show(text: text, near: point)
+            self.triggerIconController.show(text: text, near: point, context: .selection)
         }
 
         selectionMonitor.onMouseDown = { [weak self] _ in
             guard let self, self.triggerIconController.isVisible else { return }
             self.triggerIconController.dismissSilently()
+        }
+
+        triggerIconController.onPrimaryClickRequested = { [weak self] text in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.cancelSmartTranslationAndWait()
+                await self.coordinator.triggerSmartSelection(text)
+                if case .idle = self.coordinator.phase { return }
+                self.panelController.showAtCursor()
+            }
+        }
+
+        triggerIconController.onCopyAndDismissed = { [weak self] _ in
+            self?.copyToastController.show(message: String(localized: "已复制"))
         }
 
         triggerIconController.onActionRequested = { [weak self] slot, text in

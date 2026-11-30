@@ -4,17 +4,24 @@ import SwiftUI
 final class TriggerCapsuleViewModel {
     var isExpanded = false
     var isBallHovered = false
+    var context: TriggerCapsuleContext = .selection
+
+    var actions: [TriggerCapsuleAction] {
+        TriggerCapsuleAction.actions(for: context)
+    }
 }
 
 /// Light floating trigger ball (`30×30pt` visual inside `42×42pt` panel) that expands on hover
-/// into a `248×34pt` 4-action light capsule (`260×46pt` panel) with fixed button order:
-/// `[翻译 | 解释 | 询问 | 纯OCR]`.
+/// into a `248×34pt` 4-action light capsule (`260×46pt` panel):
+/// - Selection context: `[翻译 | 解释 | 询问 | 复制]`
+/// - Screenshot context: `[翻译 | 解释 | 询问 | 纯OCR]`
 struct TriggerCapsuleView: View {
     let viewModel: TriggerCapsuleViewModel
     let onPrimaryClick: () -> Void
     let onSelectAction: (PopupActionSlot) -> Void
+    var onCopyAndDismiss: () -> Void = {}
 
-    @State private var hoveredSlot: PopupActionSlot?
+    @State private var hoveredAction: TriggerCapsuleAction?
 
     var body: some View {
         ZStack {
@@ -64,18 +71,19 @@ struct TriggerCapsuleView: View {
             )
         }
         .buttonStyle(.plain)
-        .help(String(localized: "单击翻译 · 悬停展开"))
+        .help(String(localized: "单击智能处理 · 悬停展开"))
     }
 
     private var expandedCapsule: some View {
-        HStack(spacing: 0) {
-            ForEach(PopupActionSlot.allCases) { slot in
-                if slot != PopupActionSlot.allCases.first {
+        let actions = viewModel.actions
+        return HStack(spacing: 0) {
+            ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                if index > 0 {
                     Rectangle()
                         .fill(LightThemeTokens.cardBorder)
                         .frame(width: 1, height: 16)
                 }
-                capsuleActionButton(for: slot)
+                capsuleActionButton(for: action)
             }
         }
         .padding(.horizontal, 4)
@@ -99,15 +107,20 @@ struct TriggerCapsuleView: View {
         )
     }
 
-    private func capsuleActionButton(for slot: PopupActionSlot) -> some View {
-        let isHovered = hoveredSlot == slot
+    private func capsuleActionButton(for action: TriggerCapsuleAction) -> some View {
+        let isHovered = hoveredAction == action
         return Button {
-            onSelectAction(slot)
+            switch action {
+            case let .slot(slot):
+                onSelectAction(slot)
+            case .copyAndDismiss:
+                onCopyAndDismiss()
+            }
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: slot.iconSystemName)
+                Image(systemName: action.iconSystemName)
                     .font(.system(size: 11, weight: .medium))
-                Text(slot.title)
+                Text(action.title)
                     .font(.system(size: 11.5, weight: .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -123,11 +136,11 @@ struct TriggerCapsuleView: View {
         .buttonStyle(.plain)
         .onHover { hovering in
             if hovering {
-                hoveredSlot = slot
-            } else if hoveredSlot == slot {
-                hoveredSlot = nil
+                hoveredAction = action
+            } else if hoveredAction == action {
+                hoveredAction = nil
             }
         }
-        .help("\(slot.title) (\(slot.shortcutLabel))")
+        .help(action.helpText)
     }
 }
