@@ -178,6 +178,26 @@ extension TranslationProvider {
 extension TranslationProvider {
     /// Stream an OpenAI-compatible SSE response, validating the HTTP status
     /// and yielding content deltas to the continuation.
+    /// Maximum bytes read from a non-200 streaming error body to prevent OOM on oversized error responses.
+    static var maxStreamingErrorBodyBytes: Int { 8_192 }
+
+    /// Reads at most `maxBytes` from a non-200 streaming response body.
+    static func readBoundedErrorBody(
+        from bytes: URLSession.AsyncBytes,
+        maxBytes: Int = maxStreamingErrorBodyBytes
+    ) async throws -> String {
+        let limit = max(1, maxBytes)
+        var buffer = Data()
+        buffer.reserveCapacity(min(limit, 4_096))
+        for try await byte in bytes {
+            buffer.append(byte)
+            if buffer.count >= limit {
+                break
+            }
+        }
+        return String(decoding: buffer, as: UTF8.self)
+    }
+
     func streamOpenAISSE(
         _ bytes: URLSession.AsyncBytes,
         response: URLResponse,
@@ -187,11 +207,9 @@ extension TranslationProvider {
             throw TranslationError.invalidResponse
         }
         guard httpResponse.statusCode == 200 else {
-            var errorBody = ""
-            for try await line in bytes.lines {
-                errorBody += line
-            }
-            throw TranslationError.apiError(statusCode: httpResponse.statusCode, message: errorBody)
+            let rawErrorBody = try await Self.readBoundedErrorBody(from: bytes)
+            let sanitized = TranslationError.sanitizedErrorMessage(rawErrorBody)
+            throw TranslationError.apiError(statusCode: httpResponse.statusCode, message: sanitized)
         }
 
         for try await line in bytes.lines {
@@ -244,7 +262,9 @@ enum TranslationError: LocalizedError {
         case .invalidURL: return String(localized: "Invalid API URL")
         case .invalidResponse: return String(localized: "Invalid response from server")
         case .missingAPIKey: return String(localized: "API key not configured. Go to Settings to set it up.")
-        case let .apiError(code, msg): return String(localized: "API error (\(code)): \(msg)")
+        case let .apiError(code, msg):
+            let sanitized = Self.sanitizedErrorMessage(msg)
+            return String(localized: "API error (\(code)): \(sanitized)")
         case .emptyResult: return String(localized: "Translation returned empty result")
         case let .languageNotInstalled(src, tgt):
             let source = src ?? String(localized: "auto")
@@ -255,5 +275,47 @@ enum TranslationError: LocalizedError {
         case .translationSessionFailed:
             return String(localized: "Translation session ended unexpectedly. Please try again.")
         }
+    }
+
+    /// Maximum character length preserved in user-facing API error messages.
+    static let maxErrorMessageLength: Int = 512
+
+    /// Collapses whitespace/control characters, redacts sensitive secrets/tokens,
+    /// and truncates API error bodies to `maxLength` characters.
+    static func sanitizedErrorMessage(
+        _ raw: String,
+        maxLength: Int = maxErrorMessageLength
+    ) -> String {
+        let limit = max(1, maxLength)
+        guard !raw.isEmpty else { return "" }
+
+        var cleanedScalars = String.UnicodeScalarView()
+        cleanedScalars.reserveCapacity(min(raw.unicodeScalars.count, limit * 2))
+        var previousWasSpace = true
+
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v == 0x09 || v == 0x0A || v == 0x0D || CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                if !previousWasSpace {
+                    cleanedScalars.append(" ")
+                    previousWasSpace = true
+                }
+            } else if v <= 0x1F || v == 0x7F || (0x80...0x9F).contains(v) {
+                continue
+            } else {
+                cleanedScalars.append(scalar)
+                previousWasSpace = false
+            }
+        }
+
+        let normalized = String(cleanedScalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return "" }
+
+        let redacted = SensitiveContentGuard.redactSensitiveSecrets(in: normalized)
+        guard redacted.count > limit else { return redacted }
+        if limit == 1 {
+            return String(redacted.prefix(1))
+        }
+        return String(redacted.prefix(limit - 1)) + "…"
     }
 }

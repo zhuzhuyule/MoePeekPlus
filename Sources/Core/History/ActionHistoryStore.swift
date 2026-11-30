@@ -60,37 +60,12 @@ struct ActionHistoryRecord: Codable, Identifiable, Sendable, Equatable {
     }
 }
 
-/// Built-in privacy guardrail skipping history persistence whenever text appears to contain
-/// API keys, access tokens, Bearer credentials, PEM private keys, or JWTs.
-enum SensitiveContentGuard {
-    private static let secretPatterns: [NSRegularExpression] = [
-        // OpenAI / Anthropic / Stripe-style sk-* keys
-        try! NSRegularExpression(pattern: #"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}\b"#),
-        // GitHub personal/OAuth/fine-grained tokens
-        try! NSRegularExpression(pattern: #"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b"#),
-        try! NSRegularExpression(pattern: #"\bgithub_pat_[A-Za-z0-9_]{20,}\b"#),
-        // AWS Access Key ID
-        try! NSRegularExpression(pattern: #"\bAKIA[0-9A-Z]{16}\b"#),
-        // HTTP Bearer credential
-        try! NSRegularExpression(pattern: #"\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*"#, options: [.caseInsensitive]),
-        // PEM private / secret key blocks
-        try! NSRegularExpression(pattern: #"-----BEGIN [A-Z0-9 ]+KEY-----"#),
-        // JWT tokens (header.payload.signature)
-        try! NSRegularExpression(pattern: #"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"#),
-    ]
-
-    static func containsSensitiveSecret(_ text: String) -> Bool {
-        guard !text.isEmpty else { return false }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return secretPatterns.contains { $0.firstMatch(in: text, range: range) != nil }
-    }
-}
-
 /// Local FIFO JSON history store (`~/Library/Application Support/MoePeekPlus/history.json`).
 /// Supports custom `fileURL` injection so unit tests never touch host storage.
 @MainActor @Observable
 final class ActionHistoryStore {
     static let allowedLimits: [Int] = [10, 30, 50, 100]
+    static let maxTextLength: Int = 16_384
 
     static let shared = ActionHistoryStore()
 
@@ -154,15 +129,17 @@ final class ActionHistoryStore {
             return false
         }
 
+        let sanitizedRecord = Self.clampedRecord(record)
+
         // Collapse immediate exact duplicate (same action + source + result)
         if let first = records.first,
-           first.action == record.action,
-           first.sourceText == record.sourceText,
-           first.resultText == record.resultText
+           first.action == sanitizedRecord.action,
+           first.sourceText == sanitizedRecord.sourceText,
+           first.resultText == sanitizedRecord.resultText
         {
-            records[0] = record
+            records[0] = sanitizedRecord
         } else {
-            records.insert(record, at: 0)
+            records.insert(sanitizedRecord, at: 0)
         }
 
         trimToLimit(maxCount)
@@ -228,15 +205,45 @@ final class ActionHistoryStore {
         }
     }
 
+    private static func clampedText(_ text: String, maxLength: Int = maxTextLength) -> String {
+        guard text.count > maxLength else { return text }
+        return String(text.prefix(maxLength))
+    }
+
+    private static func clampedRecord(_ record: ActionHistoryRecord) -> ActionHistoryRecord {
+        guard record.sourceText.count > maxTextLength || record.resultText.count > maxTextLength else {
+            return record
+        }
+        return ActionHistoryRecord(
+            id: record.id,
+            createdAt: record.createdAt,
+            sourceKind: record.sourceKind,
+            action: record.action,
+            sourceText: clampedText(record.sourceText),
+            resultText: clampedText(record.resultText),
+            sourceLang: record.sourceLang,
+            targetLang: record.targetLang,
+            modelLabel: record.modelLabel,
+            ocrEngine: record.ocrEngine
+        )
+    }
+
     private func persistToDisk() {
         do {
+            let fileManager = FileManager.default
             let directory = fileURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try fileManager.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(records)
             try data.write(to: fileURL, options: [.atomic])
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         } catch {
             // Local history is best-effort and never blocks primary actions.
         }

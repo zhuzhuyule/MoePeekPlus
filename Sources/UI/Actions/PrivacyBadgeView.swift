@@ -76,6 +76,16 @@ enum PrivacyBadgeKind: Equatable, Sendable {
         }
     }
 
+    static func forEndpointURL(_ baseURL: String, isVLMDirect: Bool = false) -> PrivacyBadgeKind {
+        if ProviderEndpointURL.isLoopbackHost(baseURL) {
+            return .localModel
+        }
+        if ProviderEndpointURL.isSelfHostedOrPrivateEndpoint(baseURL) {
+            return isVLMDirect ? .vlmImageOutbound : .selfHostedGateway(label: nil)
+        }
+        return isVLMDirect ? .vlmImageOutbound : .cloudLLM
+    }
+
     @MainActor
     static func forProvider(_ provider: (any TranslationProvider)?, isVLMDirect: Bool = false) -> PrivacyBadgeKind {
         let baseProvider: (any TranslationProvider)?
@@ -86,13 +96,23 @@ enum PrivacyBadgeKind: Equatable, Sendable {
         }
 
         if let base = baseProvider {
-            if base.id == "ollama" || base.id == "lmstudio" || base.id == "apple" {
+            if base.id == "apple" {
                 return .localModel
             }
-            if let openAI = base as? OpenAICompatibleProvider,
-               ProviderEndpointURL.isLocalOrPrivateNetwork(Defaults[openAI.baseURLKey])
-            {
-                return .localModel
+            if let ollama = base as? OllamaProvider {
+                return forEndpointURL(Defaults[ollama.baseURLKey], isVLMDirect: isVLMDirect)
+            }
+            if let lmStudio = base as? LMStudioProvider {
+                return forEndpointURL(Defaults[lmStudio.baseURLKey], isVLMDirect: isVLMDirect)
+            }
+            if let openAI = base as? OpenAICompatibleProvider {
+                return forEndpointURL(Defaults[openAI.baseURLKey], isVLMDirect: isVLMDirect)
+            }
+            if let anthropic = base as? AnthropicProvider {
+                return forEndpointURL(Defaults[anthropic.baseURLKey], isVLMDirect: isVLMDirect)
+            }
+            if let deeplx = base as? DeepLXProvider {
+                return forEndpointURL(Defaults[deeplx.baseURLKey], isVLMDirect: isVLMDirect)
             }
         }
         return isVLMDirect ? .vlmImageOutbound : .cloudLLM

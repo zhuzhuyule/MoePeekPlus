@@ -162,6 +162,41 @@ struct SearchEngineConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         template.contains(placeholder) || template.contains(queryPlaceholderAlias)
     }
 
+    /// Rejects URL percent-encoded ASCII control characters (including `%00`, `%0a`, `%0d`, C0 `0x00...0x1F`, and DEL `0x7F`).
+    private static func containsPercentEncodedControlCharacter(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        guard bytes.count >= 3 else { return false }
+        var index = 0
+        while index + 2 < bytes.count {
+            if bytes[index] == UInt8(ascii: "%"),
+               let high = hexNibble(bytes[index + 1]),
+               let low = hexNibble(bytes[index + 2])
+            {
+                let value = (high << 4) | low
+                if value <= 0x1F || value == 0x7F {
+                    return true
+                }
+                index += 3
+                continue
+            }
+            index += 1
+        }
+        return false
+    }
+
+    private static func hexNibble(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"):
+            return byte - UInt8(ascii: "0")
+        case UInt8(ascii: "a")...UInt8(ascii: "f"):
+            return byte - UInt8(ascii: "a") + 10
+        case UInt8(ascii: "A")...UInt8(ascii: "F"):
+            return byte - UInt8(ascii: "A") + 10
+        default:
+            return nil
+        }
+    }
+
     /// Validate a URL template against the strict `http`/`https` allowlist, host requirement,
     /// `%s` or `{query}` placeholder presence, and authority-injection guard.
     static func validateTemplate(_ template: String) -> SearchTemplateValidationResult {
@@ -172,7 +207,7 @@ struct SearchEngineConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
 
         if trimmed.unicodeScalars.contains(where: {
             CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
-        }) {
+        }) || containsPercentEncodedControlCharacter(trimmed) {
             return .invalid(.containsControlOrWhitespace)
         }
 

@@ -159,19 +159,19 @@ struct AnthropicProvider: ParallelModelProvider {
             throw TranslationError.invalidResponse
         }
         guard httpResponse.statusCode == 200 else {
-            var errorBody = ""
-            for try await line in bytes.lines {
-                errorBody += line
-            }
+            let errorBody = try await Self.readBoundedErrorBody(from: bytes)
             // Try to extract a clear error message from the response
             if let data = errorBody.data(using: .utf8),
                let errorResponse = try? JSONDecoder().decode(AnthropicErrorResponse.self, from: data) {
                 throw TranslationError.apiError(
                     statusCode: httpResponse.statusCode,
-                    message: errorResponse.error.message
+                    message: TranslationError.sanitizedErrorMessage(errorResponse.error.message)
                 )
             }
-            throw TranslationError.apiError(statusCode: httpResponse.statusCode, message: errorBody)
+            throw TranslationError.apiError(
+                statusCode: httpResponse.statusCode,
+                message: TranslationError.sanitizedErrorMessage(errorBody)
+            )
         }
 
         for try await line in bytes.lines {

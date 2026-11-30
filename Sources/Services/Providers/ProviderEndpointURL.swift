@@ -109,11 +109,39 @@ enum ProviderEndpointURL {
         }
     }
 
+    /// Extracts and lowercases the host from a normalized endpoint URL, stripping IPv6 brackets if present.
+    static func normalizedHost(_ raw: String) -> String? {
+        guard let normalized = normalizeBaseURL(raw),
+              let rawHost = URLComponents(string: normalized)?.host?.lowercased(),
+              !rawHost.isEmpty
+        else { return nil }
+
+        if rawHost.hasPrefix("[") && rawHost.hasSuffix("]") && rawHost.count > 2 {
+            return String(rawHost.dropFirst().dropLast())
+        }
+        return rawHost
+    }
+
+    /// Strictly returns `true` only for local loopback hosts (`localhost`, `127.0.0.1`, `::1`).
+    /// `0.0.0.0`, LAN RFC1918, Tailscale CGNAT (`100.64.0.0/10`), and `.local` explicitly return `false`.
+    static func isLoopbackHost(_ raw: String) -> Bool {
+        guard let host = normalizedHost(raw) else { return false }
+        return host == "localhost" || host == "127.0.0.1" || host == "::1"
+    }
+
+    /// Returns `true` when the URL targets a non-loopback private/LAN/Tailscale/`.local` endpoint
+    /// or the known self-hosted gateway (`gw.ause.cc`).
+    static func isSelfHostedOrPrivateEndpoint(_ raw: String) -> Bool {
+        guard let host = normalizedHost(raw) else { return false }
+        if isLoopbackHost(raw) {
+            return false
+        }
+        return host == "gw.ause.cc" || isLocalOrPrivateNetwork(raw)
+    }
+
     /// Returns true if the URL targets localhost, loopback, `.local`, RFC1918 LAN, or Tailscale CGNAT (`100.64.0.0/10`).
     static func isLocalOrPrivateNetwork(_ raw: String) -> Bool {
-        guard let normalized = normalizeBaseURL(raw),
-              let host = URLComponents(string: normalized)?.host?.lowercased()
-        else { return false }
+        guard let host = normalizedHost(raw) else { return false }
 
         if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" || host.hasSuffix(".local") {
             return true

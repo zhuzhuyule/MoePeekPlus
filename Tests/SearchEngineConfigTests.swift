@@ -79,6 +79,21 @@ import Testing
         )
     }
 
+    @Test(arguments: [
+        "https://example.com/search?q=%s%0d%0aX-Injected:1",
+        "https://example.com/search?q=%s%0D",
+        "https://example.com/search?q=%s%0a",
+        "https://example.com/search?q=%s%0A",
+        "https://example.com/search?q=%s%00",
+    ])
+    func rejectsPercentEncodedControlCharactersInTemplate(template: String) {
+        #expect(
+            SearchEngineConfig.validateTemplate(template)
+                == .invalid(.containsControlOrWhitespace)
+        )
+        #expect(SearchEngineConfig.custom(template).searchURL(for: "swift") == nil)
+    }
+
     @Test func percentEncodesUnicodeEmojiAndQueryInjectionCharactersLosslessly() throws {
         let query = "中文 🔍 swift &hl=en=1+2#frag?x=3%20"
         let url = try #require(SearchEngineConfig.preset(.google).searchURL(for: query))

@@ -30,6 +30,11 @@ struct TranslationURLTests {
         "mopeekplus://settings?text=hello",
         "mopeekplus://translate",
         "mopeekplus://translate?text=",
+        "moepeekplus://translate/evil?text=hello",
+        "mopeekplus://translate/evil?text=hello",
+        "moepeekplus://translate?text=hello%00world",
+        "mopeekplus://translate?text=hello%1Bworld",
+        "moepeekplus://translate?text=%20%20%09",
     ])
     func unrelatedOrEmptyURLsLeaveTheCurrentTranslationAlone(_ rawURL: String) throws {
         let delegate = makeDelegate()

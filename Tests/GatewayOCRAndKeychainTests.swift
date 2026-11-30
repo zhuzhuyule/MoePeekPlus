@@ -155,6 +155,94 @@ final class GatewayOCRAndKeychainTests: XCTestCase {
         XCTAssertNotNil(resTimeout.fallbackNotice)
     }
 
+    func testGatewayOCRRejectsOversizedPayloadAndHTMLAndTriggersAppleVisionFallback() async throws {
+        let local = StubLocalOCRProvider(output: "apple vision safe fallback")
+        let screenshot = sampleScreenshot()
+
+        // Case 1: Payload > 4MB throws .unreadablePayload and falls back to Apple Vision
+        let oversizedData = Data(repeating: 0x41, count: GatewayOCRProvider.maxResponseBytes + 1)
+        XCTAssertThrowsError(try GatewayOCRProvider.extractText(from: oversizedData)) { error in
+            XCTAssertEqual(error as? GatewayOCRError, .unreadablePayload)
+        }
+        MockOCRURLProtocol.setHandler { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "text/plain"]
+            )!
+            return (response, oversizedData)
+        }
+        let oversizedProvider = GatewayOCRProvider(
+            endpointURLString: OCRGatewayPreset.indraDefaultURL,
+            engineKind: .gatewayIndra,
+            gatewayToken: "tok",
+            session: makeMockSession()
+        )
+        do {
+            _ = try await oversizedProvider.recognize(screenshot: screenshot)
+            XCTFail("Expected unreadablePayload for oversized body")
+        } catch let error as GatewayOCRError {
+            XCTAssertEqual(error, .unreadablePayload)
+        }
+        let routerOversized = OCRServiceRouter(
+            localProvider: local,
+            strategyProvider: { .gatewayFirst },
+            presetProvider: { .indra },
+            customURLProvider: { "" },
+            tokenProvider: { "tok" },
+            session: makeMockSession()
+        )
+        let fallbackOversized = try await routerOversized.recognize(screenshot: screenshot)
+        XCTAssertEqual(fallbackOversized.engine, .appleVision)
+        XCTAssertEqual(fallbackOversized.text, "apple vision safe fallback")
+        XCTAssertNotNil(fallbackOversized.fallbackNotice)
+
+        // Case 2: Content-Type: text/html (even on HTTP 200) throws .unreadablePayload and falls back
+        MockOCRURLProtocol.setHandler { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "text/html; charset=utf-8"]
+            )!
+            return (response, Data("Gateway Maintenance Page".utf8))
+        }
+        do {
+            _ = try await oversizedProvider.recognize(screenshot: screenshot)
+            XCTFail("Expected unreadablePayload for text/html Content-Type")
+        } catch let error as GatewayOCRError {
+            XCTAssertEqual(error, .unreadablePayload)
+        }
+        let fallbackHTMLHeader = try await routerOversized.recognize(screenshot: screenshot)
+        XCTAssertEqual(fallbackHTMLHeader.engine, .appleVision)
+        XCTAssertEqual(fallbackHTMLHeader.text, "apple vision safe fallback")
+        XCTAssertNotNil(fallbackHTMLHeader.fallbackNotice)
+
+        // Case 3: <!DOCTYPE html> / <html> response body with text/plain Content-Type throws .unreadablePayload and falls back
+        for htmlBody in [
+            "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>",
+            "   \n<html><head><title>Login</title></head><body>Auth Required</body></html>",
+        ] {
+            XCTAssertThrowsError(try GatewayOCRProvider.extractText(from: Data(htmlBody.utf8))) { error in
+                XCTAssertEqual(error as? GatewayOCRError, .unreadablePayload)
+            }
+            MockOCRURLProtocol.setHandler { request in
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "text/plain"]
+                )!
+                return (response, Data(htmlBody.utf8))
+            }
+            let fallbackHTMLBody = try await routerOversized.recognize(screenshot: screenshot)
+            XCTAssertEqual(fallbackHTMLBody.engine, .appleVision)
+            XCTAssertEqual(fallbackHTMLBody.text, "apple vision safe fallback")
+            XCTAssertNotNil(fallbackHTMLBody.fallbackNotice)
+        }
+    }
+
     // MARK: - MED-01 KeychainSecretStore Migration & Plaintext Cleanup
 
     func testKeychainSecretStoreMigratesLegacyUserDefaultsAndCleansPlaintext() {

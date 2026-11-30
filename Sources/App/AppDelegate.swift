@@ -129,13 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return true
         }
 
-        guard let scheme = url.scheme?.lowercased(),
-              AppIdentity.supportedURLSchemes.contains(scheme),
-              url.host?.lowercased() == "translate",
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let text = components.queryItems?.first(where: { $0.name == "text" })?.value,
-              !text.isEmpty
-        else {
+        guard let text = LookupURLRouter.routeTranslate(url) else {
             return false
         }
 

@@ -189,6 +189,69 @@ final class ActionHistoryStoreTests: XCTestCase {
         XCTAssertFalse(controller.testingWindow?.isVisible ?? true)
         controller.close()
     }
+
+    func testPersistLocksDirectoryTo0700AndFileTo0600() throws {
+        let nestedDir = tempDir.appendingPathComponent("isolated-history", isDirectory: true)
+        let fileURL = nestedDir.appendingPathComponent("history.json")
+        let store = ActionHistoryStore(
+            fileURL: fileURL,
+            maxCountProvider: { 50 },
+            isPausedProvider: { false },
+            setPausedHandler: { _ in }
+        )
+
+        XCTAssertTrue(store.append(ActionHistoryRecord(
+            sourceKind: .selection,
+            action: .translate,
+            sourceText: "hello",
+            resultText: "你好"
+        )))
+
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: nestedDir.path)
+        let dirMode = (dirAttrs[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        XCTAssertEqual(dirMode & 0o777, 0o700, "History directory must be 0o700")
+
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let fileMode = (fileAttrs[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        XCTAssertEqual(fileMode & 0o777, 0o600, "history.json must be 0o600")
+    }
+
+    func testAppendTruncatesOversizedSourceAndResultTextTo16384Characters() {
+        let (store, _, _) = makeStore()
+        let hugeSource = String(repeating: "S", count: 20_000)
+        let hugeResult = String(repeating: "R", count: 25_000)
+
+        XCTAssertTrue(store.append(ActionHistoryRecord(
+            sourceKind: .selection,
+            action: .explain,
+            sourceText: hugeSource,
+            resultText: hugeResult
+        )))
+
+        XCTAssertEqual(store.records.count, 1)
+        XCTAssertEqual(store.records.first?.sourceText.count, ActionHistoryStore.maxTextLength)
+        XCTAssertEqual(store.records.first?.resultText.count, ActionHistoryStore.maxTextLength)
+
+        // Reload from disk to confirm persisted record is also bounded
+        let reloaded = ActionHistoryStore(
+            fileURL: store.fileURL,
+            maxCountProvider: { 50 },
+            isPausedProvider: { false },
+            setPausedHandler: { _ in }
+        )
+        XCTAssertEqual(reloaded.records.first?.sourceText.count, 16_384)
+        XCTAssertEqual(reloaded.records.first?.resultText.count, 16_384)
+
+        // Secret hidden past the 16,384 truncation boundary must still be rejected before truncation
+        let trailingSecret = String(repeating: "A", count: 17_000) + " postgres://user:pass@db.internal:5432/app"
+        XCTAssertFalse(store.append(ActionHistoryRecord(
+            sourceKind: .selection,
+            action: .explain,
+            sourceText: trailingSecret,
+            resultText: "ignored"
+        )))
+        XCTAssertEqual(store.records.count, 1)
+    }
 }
 
 private final class Box<T>: @unchecked Sendable {

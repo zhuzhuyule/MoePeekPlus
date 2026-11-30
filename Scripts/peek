@@ -101,12 +101,27 @@ while (( $# > 0 )); do
 done
 
 if (( ${#words[@]} == 0 )); then
-  printf 'peek: missing query text\n' >&2
-  usage >&2
-  exit 1
+  if [[ ! -t 0 ]]; then
+    raw_stdin=""
+    IFS= read -r -d '' raw_stdin || true
+    while [[ "$raw_stdin" == *$'\n' || "$raw_stdin" == *$'\r' ]]; do
+      raw_stdin="${raw_stdin%?}"
+    done
+    if [[ -n "$raw_stdin" ]]; then
+      query="$raw_stdin"
+    else
+      printf 'peek: missing query text\n' >&2
+      usage >&2
+      exit 1
+    fi
+  else
+    printf 'peek: missing query text\n' >&2
+    usage >&2
+    exit 1
+  fi
+else
+  query="${(j: :)words}"
 fi
-
-query="${(j: :)words}"
 if [[ -z "${query//[[:space:]]/}" ]]; then
   printf 'peek: query text must not be blank\n' >&2
   exit 1

@@ -10,7 +10,10 @@ import Testing
             .appendingPathComponent("Scripts/peek")
     }
 
-    private func runPeek(arguments: [String]) throws -> (exitCode: Int32, stdout: String, stderr: String) {
+    private func runPeek(
+        arguments: [String],
+        stdinText: String? = nil
+    ) throws -> (exitCode: Int32, stdout: String, stderr: String) {
         let scriptURL = Self.peekScriptURL
         #expect(FileManager.default.isExecutableFile(atPath: scriptURL.path))
 
@@ -23,7 +26,20 @@ import Testing
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        try process.run()
+        if let stdinText {
+            let stdinPipe = Pipe()
+            process.standardInput = stdinPipe
+            try process.run()
+            if let data = stdinText.data(using: .utf8) {
+                stdinPipe.fileHandleForWriting.write(data)
+            }
+            stdinPipe.fileHandleForWriting.closeFile()
+        } else {
+            let stdinPipe = Pipe()
+            process.standardInput = stdinPipe
+            try process.run()
+            stdinPipe.fileHandleForWriting.closeFile()
+        }
         process.waitUntilExit()
 
         let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
@@ -151,5 +167,72 @@ import Testing
 
         let blankQuery = try runPeek(arguments: ["--dry-run", "   "])
         #expect(blankQuery.exitCode == 1)
+    }
+
+    @Test func rejectsNullAndControlCharactersInLookupAndTranslateRoutes() throws {
+        // Lookup route rejects NUL, BEL, ESC, DEL
+        for encoded in ["hello%00world", "hello%07world", "hello%1Bworld", "hello%7Fworld"] {
+            #expect(
+                LookupURLRouter.parse("moepeekplus://lookup?q=\(encoded)")
+                    == .failure(.containsControlCharacters)
+            )
+            #expect(
+                LookupURLRouter.parseTranslate("moepeekplus://translate?text=\(encoded)")
+                    == .failure(.containsControlCharacters)
+            )
+            #expect(
+                LookupURLRouter.parseTranslate("mopeekplus://translate?text=\(encoded)")
+                    == .failure(.containsControlCharacters)
+            )
+        }
+
+        // makeURL also rejects NUL / control characters
+        #expect(LookupURLRouter.makeURL(query: "hello\u{0000}world") == nil)
+        #expect(LookupURLRouter.makeURL(query: "hello\u{001B}world") == nil)
+
+        // Translate route aligns path, length, trim, and mopeekplus legacy alias rules
+        #expect(
+            LookupURLRouter.parseTranslate("moepeekplus://translate?text=hello%20world")
+                == .success("hello world")
+        )
+        #expect(
+            LookupURLRouter.parseTranslate("moepeekplus://translate/?text=%20hello%0Aworld%20")
+                == .success("hello\nworld")
+        )
+        #expect(
+            LookupURLRouter.parseTranslate("mopeekplus://translate?text=legacy%20alias")
+                == .success("legacy alias")
+        )
+        #expect(
+            LookupURLRouter.parseTranslate("moepeekplus://translate/evil?text=hello")
+                == .failure(.invalidPath("/evil"))
+        )
+        #expect(
+            LookupURLRouter.parseTranslate("mopeekplus://translate/evil?text=hello")
+                == .failure(.invalidPath("/evil"))
+        )
+        #expect(
+            LookupURLRouter.parseTranslate("moepeekplus://translate?text=%20%0A%09")
+                == .failure(.emptyQuery)
+        )
+        let oversized = String(repeating: "a", count: LookupURLRouter.defaultMaxQueryLength + 1)
+        #expect(
+            LookupURLRouter.parseTranslate("moepeekplus://translate?text=\(oversized)")
+                == .failure(.queryTooLong(length: LookupURLRouter.defaultMaxQueryLength + 1, maxLength: LookupURLRouter.defaultMaxQueryLength))
+        )
+    }
+
+    @Test func peekScriptReadsPipedStdinAndRejectsBlankStdin() throws {
+        let piped = try runPeek(arguments: ["--dry-run"], stdinText: "hello\n")
+        #expect(piped.exitCode == 0)
+        #expect(piped.stderr.isEmpty)
+        #expect(piped.stdout == "moepeekplus://lookup?q=hello&mode=lookup")
+
+        let utf8Piped = try runPeek(arguments: ["--dry-run", "-m", "explain"], stdinText: "你好 世界\n")
+        #expect(utf8Piped.exitCode == 0)
+        #expect(LookupURLRouter.parse(utf8Piped.stdout) == .success(LookupRequest(query: "你好 世界", mode: .explain)))
+
+        let blankPiped = try runPeek(arguments: ["--dry-run"], stdinText: "   \n")
+        #expect(blankPiped.exitCode == 1)
     }
 }

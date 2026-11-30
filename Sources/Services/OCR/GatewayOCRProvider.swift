@@ -74,6 +74,9 @@ enum GatewayOCRError: LocalizedError, Sendable, Equatable {
 /// and resiliently parses JSON (`text`/`result`/`markdown`/`content`/`data`/`lines`/`results`/`blocks`)
 /// or plain-text responses.
 struct GatewayOCRProvider: OCRProvider {
+    /// Maximum accepted gateway response payload size (4 MiB) before triggering fallback.
+    static let maxResponseBytes: Int = 4 * 1024 * 1024
+
     let endpointURLString: String
     let engineKind: OCREngineKind
     let gatewayToken: String?
@@ -143,17 +146,32 @@ struct GatewayOCRProvider: OCRProvider {
             throw GatewayOCRError.invalidResponse
         }
         guard (200...299).contains(httpResponse.statusCode) else {
-            let bodyText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let boundedErrorData = data.prefix(2_048)
+            let rawBody = String(decoding: boundedErrorData, as: UTF8.self)
+            let bodyText = TranslationError.sanitizedErrorMessage(rawBody, maxLength: 120)
             throw GatewayOCRError.httpError(statusCode: httpResponse.statusCode, message: bodyText)
         }
 
-        let extracted = try Self.extractText(from: data)
+        guard data.count <= Self.maxResponseBytes else {
+            throw GatewayOCRError.unreadablePayload
+        }
+
+        let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type")
+        let extracted = try Self.extractText(from: data, contentType: contentType)
         let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000).rounded()))
         return OCRResult(text: extracted, engine: engineKind, durationMs: elapsedMs)
     }
 
-    /// Resiliently parses Indra / RapidOCR / custom gateway JSON or plain-text responses.
-    static func extractText(from data: Data) throws -> String {
+    /// Resiliently parses Indra / RapidOCR / custom gateway JSON or plain-text responses,
+    /// rejecting oversized payloads (> `maxResponseBytes`), `text/html` responses, and HTML error pages
+    /// so `OCRServiceRouter` falls back cleanly to on-device Apple Vision.
+    static func extractText(from data: Data, contentType: String? = nil) throws -> String {
+        guard data.count <= Self.maxResponseBytes else {
+            throw GatewayOCRError.unreadablePayload
+        }
+        if let contentType, contentType.lowercased().contains("text/html") {
+            throw GatewayOCRError.unreadablePayload
+        }
         guard !data.isEmpty else { return "" }
 
         if let jsonObject = try? JSONSerialization.jsonObject(with: data) {
@@ -164,9 +182,19 @@ struct GatewayOCRProvider: OCRProvider {
         }
 
         if let plain = String(data: data, encoding: .utf8) {
-            return plain.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = plain.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.looksLikeHTMLDocument(trimmed) {
+                throw GatewayOCRError.unreadablePayload
+            }
+            return trimmed
         }
         throw GatewayOCRError.unreadablePayload
+    }
+
+    private static func looksLikeHTMLDocument(_ text: String) -> Bool {
+        let withoutBOM = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+        let leading = withoutBOM.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32).lowercased()
+        return leading.hasPrefix("<!doctype html") || leading.hasPrefix("<html")
     }
 
     private static func extractText(fromJSON object: Any) -> String? {

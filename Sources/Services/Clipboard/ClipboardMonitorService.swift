@@ -92,38 +92,11 @@ enum ClipboardWriteCoordinator {
     }
 }
 
-/// Built-in detector for common secrets, tokens, and private keys so clipboard
+/// Compatibility wrapper delegating to the unified `SensitiveContentGuard` so clipboard
 /// monitoring silently skips sensitive content without logging or emitting it.
-enum ClipboardSensitiveTextDetector {
-    private static let patterns: [NSRegularExpression] = [
-        // OpenAI / Anthropic / Stripe-style secret keys
-        #"(?<![A-Za-z0-9_-])sk-(?:proj|ant|live|test)-[A-Za-z0-9_-]{12,}"#,
-        #"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}"#,
-        // Google API keys
-        #"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{20,}"#,
-        // GitHub personal access tokens (classic & fine-grained)
-        #"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"#,
-        // Slack tokens
-        #"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}"#,
-        // AWS Access Key IDs
-        #"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"#,
-        // HTTP Bearer authorization tokens
-        #"(?i)(?<![A-Za-z0-9])Bearer[ \t]+[A-Za-z0-9._~+/=-]{12,}"#,
-        // PEM private key headers
-        #"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"#,
-        // JSON Web Tokens (three base64url segments with JSON header & payload)
-        #"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])"#,
-    ].compactMap { try? NSRegularExpression(pattern: $0, options: []) }
-
+enum ClipboardSensitiveTextDetector: Sendable {
     static func isSensitive(_ text: String) -> Bool {
-        guard !text.isEmpty else { return false }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        for regex in patterns {
-            if regex.firstMatch(in: text, options: [], range: range) != nil {
-                return true
-            }
-        }
-        return false
+        SensitiveContentGuard.containsSensitiveSecret(text)
     }
 }
 
@@ -192,7 +165,7 @@ final class ClipboardMonitorService {
         pasteboard: any ClipboardPasteboardProviding = SystemClipboardPasteboard(),
         configuration: ClipboardMonitorConfiguration = .default,
         nowProvider: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-        sensitiveFilter: @escaping @Sendable (String) -> Bool = { ClipboardSensitiveTextDetector.isSensitive($0) },
+        sensitiveFilter: @escaping @Sendable (String) -> Bool = { SensitiveContentGuard.containsSensitiveSecret($0) },
         autoStartPollingLoop: Bool = true,
         onTextCaptured: (@MainActor (String) -> Void)? = nil
     ) {
