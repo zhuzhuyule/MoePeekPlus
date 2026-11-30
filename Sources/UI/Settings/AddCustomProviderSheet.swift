@@ -12,9 +12,9 @@ struct AddCustomProviderSheet: View {
     @State private var apiKey = ""
 
     private var isValid: Bool {
-        !name.trimmingCharacters(in: .whitespaces).isEmpty
-            && URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.scheme?.hasPrefix("http") == true
-            && !defaultModel.trimmingCharacters(in: .whitespaces).isEmpty
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && ProviderEndpointURL.normalizeBaseURL(baseURL) != nil
+            && !defaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -47,14 +47,15 @@ struct AddCustomProviderSheet: View {
     }
 
     private func addProvider() {
+        let normalizedURL = ProviderEndpointURL.normalizeBaseURL(baseURL)
+            ?? baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let def = CustomProviderDefinition(
-            name: name.trimmingCharacters(in: .whitespaces),
-            defaultBaseURL: baseURL.trimmingCharacters(in: .whitespaces),
-            defaultModel: defaultModel.trimmingCharacters(in: .whitespaces)
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            defaultBaseURL: normalizedURL,
+            defaultModel: defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         registry.addCustomProvider(def)
-        let trimmedKey = apiKey.trimmingCharacters(in: .whitespaces)
-        if !trimmedKey.isEmpty,
+        if let trimmedKey = ProviderEndpointURL.normalizedAPIKey(apiKey),
            let oai = registry.provider(withID: def.id) as? OpenAICompatibleProvider {
             Defaults[oai.apiKeyKey] = trimmedKey
         }

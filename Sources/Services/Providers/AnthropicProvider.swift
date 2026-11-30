@@ -30,9 +30,25 @@ struct AnthropicProvider: ParallelModelProvider {
     )
     let maxTokensKey = Defaults.Key<Int>("provider_anthropic_maxTokens", default: 4096)
 
+    private var usesCustomEndpoint: Bool {
+        guard let current = ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey]) else {
+            return false
+        }
+        guard let defaultNormalized = ProviderEndpointURL.normalizeBaseURL(baseURLKey.defaultValue) else {
+            return true
+        }
+        return current.caseInsensitiveCompare(defaultNormalized) != .orderedSame
+    }
+
     @MainActor
     var isConfigured: Bool {
-        !Defaults[apiKeyKey].isEmpty
+        guard ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey]) != nil else {
+            return false
+        }
+        if ProviderEndpointURL.normalizedAPIKey(Defaults[apiKeyKey]) != nil {
+            return true
+        }
+        return usesCustomEndpoint
     }
 
     func translateStream(
@@ -72,12 +88,11 @@ struct AnthropicProvider: ParallelModelProvider {
     // MARK: - Private
 
     func buildRequest(text: String, sourceLang: String?, targetLang: String, model: String) throws -> URLRequest {
-        let baseURL = Defaults[baseURLKey].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(baseURL)/v1/messages") else {
+        guard let url = ProviderEndpointURL.endpointURL(base: Defaults[baseURLKey], path: "/v1/messages") else {
             throw TranslationError.invalidURL
         }
-        let apiKey = Defaults[apiKeyKey]
-        guard !apiKey.isEmpty else {
+        let apiKey = ProviderEndpointURL.normalizedAPIKey(Defaults[apiKeyKey])
+        if apiKey == nil, !usesCustomEndpoint {
             throw TranslationError.missingAPIKey
         }
 
@@ -118,7 +133,9 @@ struct AnthropicProvider: ParallelModelProvider {
             ?? (TranslationRequestContext.imagePayload != nil ? 45 : 30)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        if let apiKey {
+            request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        }
         request.setValue(Self.apiVersion, forHTTPHeaderField: "anthropic-version")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request

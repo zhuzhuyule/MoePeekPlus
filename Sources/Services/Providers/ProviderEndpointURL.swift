@@ -1,0 +1,111 @@
+import Foundation
+
+/// Normalizes user-supplied API base URLs without restricting protocol to HTTPS or limiting hosts,
+/// and formats network connection errors with target `host[:port]` context.
+enum ProviderEndpointURL {
+    /// Normalizes a user-entered Base URL:
+    /// - trims leading/trailing whitespace and newlines
+    /// - strips trailing slashes
+    /// - supports `http://` and `https://` case-insensitively
+    /// - auto-prepends `http://` when no scheme (`://`) is specified
+    /// - validates that `URLComponents` resolves a non-empty `host`
+    static func normalizeBaseURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let candidate: String
+        if let schemeRange = trimmed.range(of: "://") {
+            let scheme = trimmed[..<schemeRange.lowerBound].lowercased()
+            guard scheme == "http" || scheme == "https" else { return nil }
+            var rest = String(trimmed[schemeRange.upperBound...])
+            while rest.hasSuffix("/") {
+                rest.removeLast()
+            }
+            guard !rest.isEmpty else { return nil }
+            candidate = "\(scheme)://\(rest)"
+        } else {
+            var withoutTrailingSlashes = trimmed
+            while withoutTrailingSlashes.hasSuffix("/") {
+                withoutTrailingSlashes.removeLast()
+            }
+            guard !withoutTrailingSlashes.isEmpty else { return nil }
+            let lower = withoutTrailingSlashes.lowercased()
+            if lower == "http:" || lower == "https:" {
+                return nil
+            }
+            candidate = "http://\(withoutTrailingSlashes)"
+        }
+
+        guard let components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host,
+              !host.isEmpty,
+              let url = components.url
+        else {
+            return nil
+        }
+
+        var normalized = url.absoluteString
+        while normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        return normalized
+    }
+
+    /// Normalizes `base` and appends `path` (e.g. `"/chat/completions"`).
+    static func endpointURL(base: String, path: String) -> URL? {
+        guard let normalizedBase = normalizeBaseURL(base) else { return nil }
+        let normalizedPath: String
+        if path.isEmpty {
+            normalizedPath = ""
+        } else if path.hasPrefix("/") {
+            normalizedPath = path
+        } else {
+            normalizedPath = "/\(path)"
+        }
+        return URL(string: "\(normalizedBase)\(normalizedPath)")
+    }
+
+    /// Trims whitespace/newlines from an API key, returning `nil` when empty.
+    static func normalizedAPIKey(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Returns `host:port` when an explicit port is present, otherwise `host`.
+    static func hostPortDescription(for url: URL) -> String {
+        guard let host = url.host, !host.isEmpty else {
+            return url.absoluteString
+        }
+        if let port = url.port {
+            return "\(host):\(port)"
+        }
+        return host
+    }
+
+    /// Formats a connection error with target `host[:port]` and a concise reason.
+    static func formatConnectionError(_ error: Error, targetURL: URL) -> String {
+        let target = hostPortDescription(for: targetURL)
+        guard let urlError = error as? URLError else {
+            return "\(target): \(error.localizedDescription)"
+        }
+
+        switch urlError.code {
+        case .cannotConnectToHost:
+            return String(localized: "Unable to connect to \(target) (connection refused or service not running)")
+        case .timedOut:
+            return String(localized: "Connection to \(target) timed out")
+        case .cannotFindHost, .dnsLookupFailed:
+            return String(localized: "Cannot resolve host \(target)")
+        case .networkConnectionLost:
+            return String(localized: "Connection to \(target) was interrupted")
+        case .notConnectedToInternet:
+            return String(localized: "No network connection (target: \(target))")
+        case .appTransportSecurityRequiresSecureConnection:
+            return String(localized: "Blocked HTTP connection to \(target)")
+        default:
+            return "\(target): \(urlError.localizedDescription)"
+        }
+    }
+}

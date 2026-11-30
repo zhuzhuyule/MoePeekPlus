@@ -178,8 +178,8 @@ struct OpenAIConfigFields: View {
         .task {
             if !compact,
                connectionManager.fetchedModels.isEmpty,
-               !apiKeyText.isEmpty,
-               !baseURLText.isEmpty {
+               provider.isConfigured,
+               ProviderEndpointURL.normalizeBaseURL(baseURLText) != nil {
                 await connectionManager.fetchModels(
                     baseURL: baseURLText,
                     apiKey: apiKeyText,

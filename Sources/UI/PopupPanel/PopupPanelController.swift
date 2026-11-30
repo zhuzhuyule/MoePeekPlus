@@ -18,6 +18,8 @@ final class PopupPanelController {
     private let ttsCoordinator: TTSCoordinator?
     private let settingsController: SettingsWindowController?
     private let copyToastController: CopyToastController
+    private let suppressWindowOrdering: Bool
+    private var isHeadlessVisible = false
 
     /// The app that was frontmost before we activated ourselves for input mode.
     private var previouslyActiveApp: NSRunningApplication?
@@ -26,12 +28,14 @@ final class PopupPanelController {
         coordinator: TranslationCoordinator,
         ttsCoordinator: TTSCoordinator? = nil,
         settingsController: SettingsWindowController? = nil,
-        copyToastController: CopyToastController = CopyToastController()
+        copyToastController: CopyToastController = CopyToastController(),
+        suppressWindowOrdering: Bool = false
     ) {
         self.coordinator = coordinator
         self.ttsCoordinator = ttsCoordinator
         self.settingsController = settingsController
         self.copyToastController = copyToastController
+        self.suppressWindowOrdering = suppressWindowOrdering
     }
 
     deinit {
@@ -46,9 +50,11 @@ final class PopupPanelController {
         guard let panel else { return }
 
         // Coordinator auto-unpins on non-nil globalError via didSet, so checking isPinned alone is safe.
-        if coordinator.isPinned, panel.isVisible {
-            panel.orderFront(nil)
-            startDismissMonitor()
+        if coordinator.isPinned, isVisible {
+            if !suppressWindowOrdering {
+                panel.orderFront(nil)
+                startDismissMonitor()
+            }
             return
         }
 
@@ -68,14 +74,19 @@ final class PopupPanelController {
             )
         }
         panel.suppressNextMoveSave += 1
-        panel.setFrame(frame, display: true)
-        // Non-activating: don't steal focus from the user's active app.
-        // The panel will accept key events (and ⌘1...⌘9 copy shortcuts) once the user clicks
-        // into it, since PopupPanel.canBecomeKey is true.
-        panel.orderFront(nil)
-        scheduleResultResize()
-
-        startDismissMonitor()
+        panel.setFrame(frame, display: !suppressWindowOrdering)
+        if suppressWindowOrdering {
+            isHeadlessVisible = true
+            panel.contentView?.layoutSubtreeIfNeeded()
+            scheduleResultResize()
+        } else {
+            // Non-activating: don't steal focus from the user's active app.
+            // The panel will accept key events (and ⌘1...⌘9 copy shortcuts) once the user clicks
+            // into it, since PopupPanel.canBecomeKey is true.
+            panel.orderFront(nil)
+            scheduleResultResize()
+            startDismissMonitor()
+        }
     }
 
     func showAtScreenCenter() {
@@ -98,18 +109,23 @@ final class PopupPanelController {
             )
         }
         panel.suppressNextMoveSave += 1
-        panel.setFrame(NSRect(origin: origin, size: initialSize), display: true)
-        // Input mode needs the app activated so the panel can receive keyboard events.
-        // Without this, makeKeyAndOrderFront alone won't route keystrokes to our panel
-        // because macOS keeps delivering them to the previously active app.
-        // Remember the previously active app so we can restore focus after dismissal.
-        previouslyActiveApp = NSWorkspace.shared.frontmostApplication
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-        scheduleResultResize()
-        panel.focusSourceInput()
-
-        startDismissMonitor()
+        panel.setFrame(NSRect(origin: origin, size: initialSize), display: !suppressWindowOrdering)
+        if suppressWindowOrdering {
+            isHeadlessVisible = true
+            panel.contentView?.layoutSubtreeIfNeeded()
+            scheduleResultResize()
+        } else {
+            // Input mode needs the app activated so the panel can receive keyboard events.
+            // Without this, makeKeyAndOrderFront alone won't route keystrokes to our panel
+            // because macOS keeps delivering them to the previously active app.
+            // Remember the previously active app so we can restore focus after dismissal.
+            previouslyActiveApp = NSWorkspace.shared.frontmostApplication
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+            scheduleResultResize()
+            panel.focusSourceInput()
+            startDismissMonitor()
+        }
     }
 
     func dismiss() {
@@ -125,6 +141,7 @@ final class PopupPanelController {
         }
         ttsCoordinator?.stop()
         panel?.dismissActivePopoverIfOpen()
+        isHeadlessVisible = false
         panel?.contentView = nil
         panel?.close()
         // Recreate panel on next show to ensure a fresh SwiftUI view tree,
@@ -142,7 +159,19 @@ final class PopupPanelController {
     }
 
     var isVisible: Bool {
-        panel?.isVisible ?? false
+        if suppressWindowOrdering {
+            return panel != nil && isHeadlessVisible
+        }
+        return panel?.isVisible ?? false
+    }
+
+    var testingPanel: PopupPanel? {
+        panel
+    }
+
+    func applyResultLayoutForTesting(_ layout: PopupResultLayout) {
+        resultLayout = layout
+        scheduleResultResize()
     }
 
     // MARK: - Private
@@ -227,13 +256,16 @@ final class PopupPanelController {
     }
 
     private func resizeForResultContent() {
-        guard let panel, panel.isVisible, !panel.isUserResizing,
+        guard let panel, isVisible, !panel.isUserResizing,
               panel.manualResizeGeneration != coordinator.translationGeneration,
               let resultContentHeight = resultLayout.contentHeight,
               let resultViewportHeight = resultLayout.viewportHeight,
               let measuredContainerHeight = resultLayout.containerHeight,
               resultViewportHeight > 0,
-              let screen = panel.screen ?? NSScreen.screens.first(where: { $0.frame.intersects(panel.frame) })
+              let screen = panel.screen
+                ?? NSScreen.screens.first(where: { $0.frame.intersects(panel.frame) })
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
         else { return }
 
         let frame = PopupPanelSizing.frameToFit(
@@ -251,7 +283,7 @@ final class PopupPanelController {
         if abs(frame.origin.y - panel.frame.origin.y) > 0.5 {
             panel.suppressNextMoveSave += 1
         }
-        panel.setFrame(frame, display: true)
+        panel.setFrame(frame, display: !suppressWindowOrdering)
     }
 
     private func copyResultFromShortcut(atDisplayIndex index: Int) -> Bool {

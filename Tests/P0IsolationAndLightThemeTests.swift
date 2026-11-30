@@ -33,6 +33,10 @@ struct P0IsolationAndLightThemeTests {
         let names = urlTypes.compactMap { $0["CFBundleURLName"] as? String }
         #expect(schemes == ["mopeekplus"])
         #expect(names == ["com.zac.MoePeekPlus"])
+
+        let ats = try #require(info["NSAppTransportSecurity"] as? [String: Any])
+        #expect(ats["NSAllowsArbitraryLoads"] as? Bool == true)
+        #expect(ats["NSAllowsLocalNetworking"] as? Bool == true)
     }
 
     @Test func updaterControllerIsPermanentlyDisabled() {

@@ -333,9 +333,7 @@
         }
       }
     },
-    "%@ model(s) enabled — will run in parallel during translation." : {
-
-    },
+    "%@ model(s) enabled — will run in parallel during translation." : {},
     "%lld model(s) enabled — will run in parallel during translation." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -463,9 +461,7 @@
         }
       }
     },
-    "Anthropic API requires max_tokens. Default: 4096." : {
-
-    },
+    "Anthropic API requires max_tokens. Default: 4096." : {},
     "API Configuration" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -488,9 +484,7 @@
         }
       }
     },
-    "API Key" : {
-
-    },
+    "API Key" : {},
     "API key not configured. Go to Settings to set it up." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -502,9 +496,7 @@
         }
       }
     },
-    "App ID" : {
-
-    },
+    "App ID" : {},
     "App Language" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -654,9 +646,7 @@
         }
       }
     },
-    "Base URL" : {
-
-    },
+    "Base URL" : {},
     "Begin Setup" : {
       "localizations" : {
         "zh-Hans" : {
@@ -944,9 +934,7 @@
         }
       }
     },
-    "Copyright © 2025-2026 MoePeekPlus. All rights reserved." : {
-
-    },
+    "Copyright © 2025-2026 MoePeekPlus. All rights reserved." : {},
     "Could not decode image." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1558,9 +1546,7 @@
         }
       }
     },
-    "Licensed under AGPL-3.0" : {
-
-    },
+    "Licensed under AGPL-3.0" : {},
     "LLM Services" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1604,9 +1590,7 @@
         }
       }
     },
-    "Max Tokens" : {
-
-    },
+    "Max Tokens" : {},
     "Menu Bar Icon" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1659,12 +1643,8 @@
         }
       }
     },
-    "MoePeekPlus" : {
-
-    },
-    "MoePeekPlus %@" : {
-
-    },
+    "MoePeekPlus" : {},
+    "MoePeekPlus %@" : {},
     "MoePeekPlus is now listed in Screen Recording settings" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2017,28 +1997,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "钉住窗口"
-          }
-        }
-      }
-    },
-    "Please enter a valid Base URL (starting with http:// or https://) and API Key" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请填写有效的 Base URL（需以 http:// 或 https:// 开头）和 API Key"
-          }
-        }
-      }
-    },
-    "Please fill in the complete configuration (URL must start with http:// or https://)" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请填写完整的配置信息（URL 需以 http:// 或 https:// 开头）"
           }
         }
       }
@@ -2474,9 +2432,7 @@
         }
       }
     },
-    "Secret Key" : {
-
-    },
+    "Secret Key" : {},
     "Select a model" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3270,9 +3226,7 @@
         }
       }
     },
-    "x" : {
-
-    },
+    "x" : {},
     "Youdao decryption failed. Please try again." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3291,6 +3245,86 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有道翻译响应解析失败，服务可能暂时不可用。"
+          }
+        }
+      }
+    },
+    "Blocked HTTP connection to %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HTTP 连接 %@ 被系统拦截"
+          }
+        }
+      }
+    },
+    "Cannot resolve host %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法解析主机 %@"
+          }
+        }
+      }
+    },
+    "Connection to %@ timed out" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接 %@ 超时"
+          }
+        }
+      }
+    },
+    "Connection to %@ was interrupted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "与 %@ 的连接已中断"
+          }
+        }
+      }
+    },
+    "No network connection (target: %@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前无网络连接（目标：%@）"
+          }
+        }
+      }
+    },
+    "Please enter a valid Base URL" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入有效的 Base URL"
+          }
+        }
+      }
+    },
+    "Please enter a valid Base URL and model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入有效的 Base URL 和模型名称"
+          }
+        }
+      }
+    },
+    "Unable to connect to %@ (connection refused or service not running)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接到 %@（连接被拒绝或服务未启动）"
           }
         }
       }

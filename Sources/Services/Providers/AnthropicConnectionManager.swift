@@ -1,15 +1,20 @@
 import Foundation
 
-/// Manager for testing connections and fetching models from the Anthropic API.
+/// Shared manager for fetching models and testing connections against the Anthropic Messages API.
 @MainActor @Observable
 final class AnthropicConnectionManager {
+    private let session: URLSession
+
+    init(session: URLSession = translationURLSession) {
+        self.session = session
+    }
 
     // MARK: - Connection Test State
 
     var isTestingConnection = false
     var testResult: TestResult?
 
-    // MARK: - Model Fetch State
+    // MARK: - Model Fetching State
 
     var fetchedModels: [String] = []
     var isFetchingModels = false
@@ -24,9 +29,9 @@ final class AnthropicConnectionManager {
 
     func fetchModels(baseURL: String, apiKey: String, silent: Bool = false) async {
         guard !isFetchingModels else { return }
-        guard let baseValidated = validatedURL(base: baseURL, path: "/v1/models", apiKey: apiKey) else {
+        guard let baseValidated = ProviderEndpointURL.endpointURL(base: baseURL, path: "/v1/models") else {
             if !silent {
-                modelFetchError = String(localized: "Please enter a valid Base URL (starting with http:// or https://) and API Key")
+                modelFetchError = String(localized: "Please enter a valid Base URL")
             }
             return
         }
@@ -38,6 +43,7 @@ final class AnthropicConnectionManager {
         var allModels: [String] = []
         var afterID: String? = nil
         let maxPages = 50
+        let normalizedKey = ProviderEndpointURL.normalizedAPIKey(apiKey)
 
         do {
             for _ in 0..<maxPages {
@@ -57,10 +63,12 @@ final class AnthropicConnectionManager {
                 }
                 var request = URLRequest(url: requestURL)
                 request.timeoutInterval = 15
-                request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+                if let normalizedKey {
+                    request.setValue(normalizedKey, forHTTPHeaderField: "x-api-key")
+                }
                 request.setValue(AnthropicProvider.apiVersion, forHTTPHeaderField: "anthropic-version")
 
-                let (data, response) = try await translationURLSession.data(for: request)
+                let (data, response) = try await session.data(for: request)
                 guard let httpResponse = response as? HTTPURLResponse else {
                     if !silent { modelFetchError = String(localized: "Invalid response") }
                     return
@@ -83,15 +91,18 @@ final class AnthropicConnectionManager {
         } catch is DecodingError {
             if !silent { modelFetchError = String(localized: "Invalid response format") }
         } catch {
-            if !silent { modelFetchError = String(localized: "Network error: \(error.localizedDescription)") }
+            if !silent {
+                modelFetchError = ProviderEndpointURL.formatConnectionError(error, targetURL: baseValidated)
+            }
         }
     }
 
     func testConnection(baseURL: String, apiKey: String, model: String) async {
         guard !isTestingConnection else { return }
-        guard !model.isEmpty,
-              let url = validatedURL(base: baseURL, path: "/v1/messages", apiKey: apiKey) else {
-            testResult = .failure(message: String(localized: "Please fill in the complete configuration (URL must start with http:// or https://)"))
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty,
+              let url = ProviderEndpointURL.endpointURL(base: baseURL, path: "/v1/messages") else {
+            testResult = .failure(message: String(localized: "Please enter a valid Base URL and model"))
             return
         }
 
@@ -100,7 +111,7 @@ final class AnthropicConnectionManager {
         defer { isTestingConnection = false }
 
         let body: [String: Any] = [
-            "model": model,
+            "model": trimmedModel,
             "max_tokens": 1,
             "stream": false,
             "messages": [
@@ -112,7 +123,9 @@ final class AnthropicConnectionManager {
         request.timeoutInterval = 30
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        if let normalizedKey = ProviderEndpointURL.normalizedAPIKey(apiKey) {
+            request.setValue(normalizedKey, forHTTPHeaderField: "x-api-key")
+        }
         request.setValue(AnthropicProvider.apiVersion, forHTTPHeaderField: "anthropic-version")
 
         do {
@@ -124,7 +137,7 @@ final class AnthropicConnectionManager {
 
         let start = ContinuousClock.now
         do {
-            let (data, response) = try await translationURLSession.data(for: request)
+            let (data, response) = try await session.data(for: request)
             let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
 
             guard let httpResponse = response as? HTTPURLResponse else {
@@ -144,7 +157,7 @@ final class AnthropicConnectionManager {
             }
             testResult = .success(latencyMs: ms)
         } catch {
-            testResult = .failure(message: error.localizedDescription)
+            testResult = .failure(message: ProviderEndpointURL.formatConnectionError(error, targetURL: url))
         }
     }
 
@@ -152,15 +165,6 @@ final class AnthropicConnectionManager {
         fetchedModels = []
         modelFetchError = nil
         testResult = nil
-    }
-
-    // MARK: - Private
-
-    private func validatedURL(base: String, path: String, apiKey: String) -> URL? {
-        let trimmed = base.trimmingCharacters(in: .init(charactersIn: "/"))
-        guard trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"),
-              !apiKey.isEmpty else { return nil }
-        return URL(string: "\(trimmed)\(path)")
     }
 }
 

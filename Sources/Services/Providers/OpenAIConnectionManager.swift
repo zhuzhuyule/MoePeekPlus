@@ -30,9 +30,9 @@ final class OpenAIConnectionManager {
 
     func fetchModels(baseURL: String, apiKey: String, extraHeaders: [String: String]? = nil, silent: Bool = false) async {
         guard !isFetchingModels else { return }
-        guard let url = validatedURL(base: baseURL, path: "/models", apiKey: apiKey) else {
+        guard let url = ProviderEndpointURL.endpointURL(base: baseURL, path: "/models") else {
             if !silent {
-                modelFetchError = String(localized: "Please enter a valid Base URL (starting with http:// or https://) and API Key")
+                modelFetchError = String(localized: "Please enter a valid Base URL")
             }
             return
         }
@@ -43,7 +43,9 @@ final class OpenAIConnectionManager {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if let normalizedKey = ProviderEndpointURL.normalizedAPIKey(apiKey) {
+            request.setValue("Bearer \(normalizedKey)", forHTTPHeaderField: "Authorization")
+        }
         for (name, value) in extraHeaders ?? [:] {
             request.setValue(value, forHTTPHeaderField: name)
         }
@@ -63,15 +65,18 @@ final class OpenAIConnectionManager {
         } catch is DecodingError {
             if !silent { modelFetchError = String(localized: "Invalid response format") }
         } catch {
-            if !silent { modelFetchError = String(localized: "Network error: \(error.localizedDescription)") }
+            if !silent {
+                modelFetchError = ProviderEndpointURL.formatConnectionError(error, targetURL: url)
+            }
         }
     }
 
     func testConnection(baseURL: String, apiKey: String, model: String, extraHeaders: [String: String]? = nil) async {
         guard !isTestingConnection else { return }
-        guard !model.isEmpty,
-              let url = validatedURL(base: baseURL, path: "/chat/completions", apiKey: apiKey) else {
-            testResult = .failure(message: String(localized: "Please fill in the complete configuration (URL must start with http:// or https://)"))
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty,
+              let url = ProviderEndpointURL.endpointURL(base: baseURL, path: "/chat/completions") else {
+            testResult = .failure(message: String(localized: "Please enter a valid Base URL and model"))
             return
         }
 
@@ -80,7 +85,7 @@ final class OpenAIConnectionManager {
         defer { isTestingConnection = false }
 
         let body: [String: Any] = [
-            "model": model,
+            "model": trimmedModel,
             // Requesty requires at least 16 tokens for some OpenAI models.
             "max_tokens": 16,
             "stream": false,
@@ -93,7 +98,9 @@ final class OpenAIConnectionManager {
         request.timeoutInterval = 30
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if let normalizedKey = ProviderEndpointURL.normalizedAPIKey(apiKey) {
+            request.setValue("Bearer \(normalizedKey)", forHTTPHeaderField: "Authorization")
+        }
         for (name, value) in extraHeaders ?? [:] {
             request.setValue(value, forHTTPHeaderField: name)
         }
@@ -126,7 +133,7 @@ final class OpenAIConnectionManager {
             }
             testResult = .success(latencyMs: ms)
         } catch {
-            testResult = .failure(message: error.localizedDescription)
+            testResult = .failure(message: ProviderEndpointURL.formatConnectionError(error, targetURL: url))
         }
     }
 
@@ -134,15 +141,6 @@ final class OpenAIConnectionManager {
         fetchedModels = []
         modelFetchError = nil
         testResult = nil
-    }
-
-    // MARK: - Private
-
-    private func validatedURL(base: String, path: String, apiKey: String) -> URL? {
-        let trimmed = base.trimmingCharacters(in: .init(charactersIn: "/"))
-        guard trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"),
-              !apiKey.isEmpty else { return nil }
-        return URL(string: "\(trimmed)\(path)")
     }
 }
 

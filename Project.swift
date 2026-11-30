@@ -34,6 +34,10 @@ let project = Project(
                         "CFBundleURLSchemes": ["mopeekplus"],
                     ],
                 ],
+                "NSAppTransportSecurity": [
+                    "NSAllowsArbitraryLoads": true,
+                    "NSAllowsLocalNetworking": true,
+                ],
             ]),
             sources: ["Sources/**"],
             resources: ["Resources/**"],

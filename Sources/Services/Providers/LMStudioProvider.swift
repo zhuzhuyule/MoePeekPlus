@@ -22,7 +22,10 @@ struct LMStudioProvider: ParallelModelProvider {
     )
 
     var resolvedBaseURL: String {
-        Defaults[baseURLKey].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey])
+            ?? Defaults[baseURLKey]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
     @MainActor
@@ -53,7 +56,7 @@ struct LMStudioProvider: ParallelModelProvider {
                         )
                     }
 
-                    guard let url = URL(string: "\(baseURL)/chat/completions") else {
+                    guard let url = ProviderEndpointURL.endpointURL(base: baseURL, path: "/chat/completions") else {
                         throw TranslationError.invalidURL
                     }
 
@@ -110,7 +113,7 @@ struct LMStudioProvider: ParallelModelProvider {
 
     /// Fetch available models from LM Studio's OpenAI-compatible `/models` endpoint.
     func fetchModels() async throws -> [String] {
-        guard let url = URL(string: "\(resolvedBaseURL)/models") else {
+        guard let url = ProviderEndpointURL.endpointURL(base: resolvedBaseURL, path: "/models") else {
             throw TranslationError.invalidURL
         }
 

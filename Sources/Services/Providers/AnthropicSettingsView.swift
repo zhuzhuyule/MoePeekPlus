@@ -96,7 +96,8 @@ struct AnthropicSettingsView: View {
         }
         .task {
             if connectionManager.fetchedModels.isEmpty,
-               !apiKeyText.isEmpty, !baseURLText.isEmpty {
+               provider.isConfigured,
+               ProviderEndpointURL.normalizeBaseURL(baseURLText) != nil {
                 await connectionManager.fetchModels(baseURL: baseURLText, apiKey: apiKeyText, silent: true)
             }
             await metaService.fetchIfNeeded()
@@ -180,7 +181,7 @@ struct AnthropicSettingsView: View {
                 } label: {
                     Label("Test Connection", systemImage: "bolt.horizontal")
                 }
-                .disabled(apiKeyText.isEmpty || baseURLText.isEmpty || model.wrappedValue.isEmpty || connectionManager.isTestingConnection)
+                .disabled(ProviderEndpointURL.normalizeBaseURL(baseURLText) == nil || model.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || connectionManager.isTestingConnection)
 
                 if connectionManager.isTestingConnection {
                     ProgressView()
@@ -256,7 +257,7 @@ private struct AnthropicModelFetchAccessory: View {
                 Image(systemName: "arrow.clockwise.circle")
             }
             .buttonStyle(.borderless)
-            .disabled(apiKey.isEmpty || baseURL.isEmpty)
+            .disabled(ProviderEndpointURL.normalizeBaseURL(baseURL) == nil)
             .help("Fetch available models")
         }
     }

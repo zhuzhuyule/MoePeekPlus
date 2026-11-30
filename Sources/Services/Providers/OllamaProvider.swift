@@ -22,7 +22,10 @@ struct OllamaProvider: ParallelModelProvider {
     )
 
     var resolvedBaseURL: String {
-        Defaults[baseURLKey].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey])
+            ?? Defaults[baseURLKey]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
     @MainActor
@@ -53,7 +56,7 @@ struct OllamaProvider: ParallelModelProvider {
                         )
                     }
 
-                    guard let url = URL(string: "\(baseURL)/v1/chat/completions") else {
+                    guard let url = ProviderEndpointURL.endpointURL(base: baseURL, path: "/v1/chat/completions") else {
                         throw TranslationError.invalidURL
                     }
 
@@ -110,7 +113,7 @@ struct OllamaProvider: ParallelModelProvider {
 
     /// Fetch available models from Ollama's native API.
     func fetchModels() async throws -> [String] {
-        guard let url = URL(string: "\(resolvedBaseURL)/api/tags") else {
+        guard let url = ProviderEndpointURL.endpointURL(base: resolvedBaseURL, path: "/api/tags") else {
             throw TranslationError.invalidURL
         }
 

@@ -237,9 +237,8 @@ struct LocalLLMSettingsView: View {
     private func testConnection() async {
         isTestingConnection = true
         defer { isTestingConnection = false }
-        let trimmed = baseURLText.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let pingURL = URL(string: "\(trimmed)\(config.serverCheckPath)") else {
-            testResult = .failure(message: "Invalid URL")
+        guard let pingURL = ProviderEndpointURL.endpointURL(base: baseURLText, path: config.serverCheckPath) else {
+            testResult = .failure(message: String(localized: "Please enter a valid Base URL"))
             return
         }
         var request = URLRequest(url: pingURL)
@@ -254,7 +253,7 @@ struct LocalLLMSettingsView: View {
                 testResult = .failure(message: "Server returned non-200 status")
             }
         } catch {
-            testResult = .failure(message: error.localizedDescription)
+            testResult = .failure(message: ProviderEndpointURL.formatConnectionError(error, targetURL: pingURL))
         }
     }
 

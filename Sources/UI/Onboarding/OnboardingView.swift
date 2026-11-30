@@ -133,7 +133,7 @@ struct OnboardingView: View {
                     .controlSize(.large)
                 nextStepButton(
                     title: isLast ? "Get Started" : "Next",
-                    isHighlighted: openaiProvider.map { !Defaults[$0.apiKeyKey].isEmpty } ?? false,
+                    isHighlighted: openaiProvider?.isConfigured ?? false,
                     action: goNext
                 )
             }

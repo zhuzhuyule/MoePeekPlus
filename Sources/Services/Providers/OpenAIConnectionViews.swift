@@ -39,7 +39,7 @@ struct ModelFetchAccessory: View {
                 Image(systemName: "arrow.clockwise.circle")
             }
             .buttonStyle(.borderless)
-            .disabled(apiKey.isEmpty || baseURL.isEmpty)
+            .disabled(ProviderEndpointURL.normalizeBaseURL(baseURL) == nil)
             .help("Fetch available models")
         }
     }
@@ -60,7 +60,7 @@ struct ConnectionTestView: View {
             } label: {
                 Label("Test Connection", systemImage: "bolt.horizontal")
             }
-            .disabled(apiKey.isEmpty || baseURL.isEmpty || model.isEmpty || connectionManager.isTestingConnection)
+            .disabled(ProviderEndpointURL.normalizeBaseURL(baseURL) == nil || model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || connectionManager.isTestingConnection)
 
             if connectionManager.isTestingConnection {
                 ProgressView()

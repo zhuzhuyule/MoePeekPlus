@@ -15,7 +15,7 @@ struct PopupPanelLayoutTests {
         let outcome = await coordinator.ocrAndTranslate()
         #expect(outcome.shouldPresent)
         coordinator.isPinned = true
-        let controller = PopupPanelController(coordinator: coordinator)
+        let controller = PopupPanelController(coordinator: coordinator, suppressWindowOrdering: true)
         defer { controller.dismiss() }
         let probe = ResizeProbe()
         let observer = NotificationCenter.default.addObserver(
@@ -27,7 +27,6 @@ struct PopupPanelLayoutTests {
                 if Thread.callStackSymbols.contains(where: { $0.contains("dispatchActions") || $0.contains("sendAction") }) {
                     probe.resizedDuringViewUpdate = true
                 }
-                // Bound a broken synchronous layout loop so the regression fails instead of hanging.
                 if probe.heights.count > 30 { panel.orderOut(nil) }
             }
         }
@@ -38,10 +37,38 @@ struct PopupPanelLayoutTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(coordinator.allFinished)
-        try await Task.sleep(for: .milliseconds(300))
+
+        let panel = try #require(controller.testingPanel)
+        #expect(!panel.isVisible, "Layout tests must never order a visible window onto the desktop")
+
+        let chromeHeight: CGFloat = 140
+        let contentHeight = CGFloat(fontSize) * 26
+        let initialContainer = CGFloat(baselineHeight)
+        let initialViewport = max(initialContainer - chromeHeight, 60)
+        controller.applyResultLayoutForTesting(
+            PopupResultLayout(
+                contentHeight: contentHeight,
+                viewportHeight: initialViewport,
+                containerHeight: initialContainer
+            )
+        )
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Report the post-resize geometry once more to ensure resizing converges without oscillation.
+        let resizedContainer = panel.frame.height
+        controller.applyResultLayoutForTesting(
+            PopupResultLayout(
+                contentHeight: contentHeight,
+                viewportHeight: max(resizedContainer - chromeHeight, 60),
+                containerHeight: resizedContainer
+            )
+        )
+        try await Task.sleep(for: .milliseconds(50))
         let settledCount = probe.heights.count
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(50))
+
         #expect(controller.isVisible)
+        #expect(!panel.isVisible)
         #expect(probe.heights.count <= 30, "Resize history: \(probe.heights)")
         #expect(probe.heights.count == settledCount)
         #expect(!probe.resizedDuringViewUpdate, "Automatic resizing reentered AppKit from a SwiftUI update action")
@@ -58,50 +85,63 @@ struct PopupPanelLayoutTests {
         let coordinator = makeCoordinator(provider: LayoutTestProvider(stream: stream))
         coordinator.translate("Short source")
         coordinator.isPinned = true
-        let controller = PopupPanelController(coordinator: coordinator)
+        let controller = PopupPanelController(coordinator: coordinator, suppressWindowOrdering: true)
         defer { controller.dismiss() }
         controller.showAtCursor()
-        try await Task.sleep(for: .milliseconds(100))
-        let visiblePanel = NSApp.windows.compactMap { $0 as? PopupPanel }.first(where: \.isVisible)
-        let panel = try #require(visiblePanel)
+        try await Task.sleep(for: .milliseconds(50))
+        let panel = try #require(controller.testingPanel)
+        #expect(!panel.isVisible)
 
         panel.isUserResizing = true
         let manualFrame = NSRect(x: panel.frame.minX, y: panel.frame.maxY - 220, width: 450, height: 220)
-        panel.setFrame(manualFrame, display: true)
+        panel.setFrame(manualFrame, display: false)
         continuation.yield(longText)
-        try await Task.sleep(for: .milliseconds(100))
+        controller.applyResultLayoutForTesting(
+            PopupResultLayout(contentHeight: 420, viewportHeight: 80, containerHeight: 220)
+        )
+        try await Task.sleep(for: .milliseconds(50))
         #expect(panel.frame == manualFrame)
 
         panel.manualResizeGeneration = coordinator.translationGeneration
         panel.isUserResizing = false
         continuation.yield(longText + "\n" + longText)
         continuation.finish()
-        try await Task.sleep(for: .milliseconds(100))
+        controller.applyResultLayoutForTesting(
+            PopupResultLayout(contentHeight: 520, viewportHeight: 80, containerHeight: 220)
+        )
+        try await Task.sleep(for: .milliseconds(50))
         #expect(coordinator.allFinished)
         #expect(panel.frame == manualFrame)
+        #expect(!panel.isVisible)
     }
 
     @Test func dismissAndReopenDiscardsPendingResize() async throws {
         let preferences = LayoutTestPreferences(height: 350, fontSize: 12)
         defer { preferences.restore() }
         let coordinator = makeCoordinator()
-        let controller = PopupPanelController(coordinator: coordinator)
+        let controller = PopupPanelController(coordinator: coordinator, suppressWindowOrdering: true)
         defer { controller.dismiss() }
         coordinator.translate(longText)
         coordinator.isPinned = true
         controller.showAtCursor()
+        controller.applyResultLayoutForTesting(
+            PopupResultLayout(contentHeight: 520, viewportHeight: 210, containerHeight: 350)
+        )
         controller.dismiss()
 
         coordinator.translate("Short result")
         coordinator.isPinned = true
         controller.showAtCursor()
-        try await Task.sleep(for: .milliseconds(200))
-        let visiblePanel = NSApp.windows.compactMap { $0 as? PopupPanel }.first(where: \.isVisible)
-        let panel = try #require(visiblePanel)
+        for _ in 0..<100 where !coordinator.allFinished {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        let panel = try #require(controller.testingPanel)
         #expect(coordinator.allFinished)
         #expect(panel.frame.height == 350)
+        #expect(!panel.isVisible)
         controller.dismiss()
-        try await Task.sleep(for: .milliseconds(50))
+        try await Task.sleep(for: .milliseconds(20))
         #expect(!controller.isVisible)
     }
 

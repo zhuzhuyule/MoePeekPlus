@@ -53,7 +53,7 @@ struct TranslationURLTests {
         )
         let delegate = AppDelegate()
         delegate.coordinator = TranslationCoordinator(permissionManager: URLTestPermissions(), registry: registry)
-        delegate.panelController = PopupPanelController(coordinator: delegate.coordinator)
+        delegate.panelController = PopupPanelController(coordinator: delegate.coordinator, suppressWindowOrdering: true)
         return delegate
     }
 }

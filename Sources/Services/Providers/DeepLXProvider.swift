@@ -38,7 +38,7 @@ struct DeepLXProvider: TranslationProvider {
     }
 
     @MainActor
-    var isConfigured: Bool { !Defaults[baseURLKey].isEmpty }
+    var isConfigured: Bool { ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey]) != nil }
 
     func translateStream(
         _ text: String,
@@ -56,19 +56,18 @@ struct DeepLXProvider: TranslationProvider {
     // MARK: - Private
 
     private func translate(_ text: String, from sourceLang: String?, to targetLang: String) async throws -> String {
-        let rawURL = Defaults[baseURLKey]
-        guard !rawURL.isEmpty else { throw TranslationError.invalidURL }
+        guard var normalizedBase = ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey]) else {
+            throw TranslationError.invalidURL
+        }
 
         let endpoint = Defaults[endpointKey]
-        var trimmed = rawURL
-        // Strip trailing slashes
-        while trimmed.hasSuffix("/") { trimmed = String(trimmed.dropLast()) }
         // Strip endpoint path if user accidentally included it (sort by length descending to avoid partial matches)
-        if let ep = Endpoint.allCases.sorted(by: { $0.path.count > $1.path.count }).first(where: { trimmed.hasSuffix($0.path) }) {
-            trimmed = String(trimmed.dropLast(ep.path.count))
+        if let ep = Endpoint.allCases.sorted(by: { $0.path.count > $1.path.count }).first(where: { normalizedBase.hasSuffix($0.path) }) {
+            normalizedBase = String(normalizedBase.dropLast(ep.path.count))
         }
-        while trimmed.hasSuffix("/") { trimmed = String(trimmed.dropLast()) }
-        guard let url = URL(string: "\(trimmed)\(endpoint.path)") else { throw TranslationError.invalidURL }
+        guard let url = ProviderEndpointURL.endpointURL(base: normalizedBase, path: endpoint.path) else {
+            throw TranslationError.invalidURL
+        }
 
         let targetCode = LanguageCodeMapping.resolveTarget(targetLang, using: LanguageCodeMapping.deepLTarget)
 
@@ -87,8 +86,7 @@ struct DeepLXProvider: TranslationProvider {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let token = Defaults[authTokenKey]
-        if !token.isEmpty {
+        if let token = ProviderEndpointURL.normalizedAPIKey(Defaults[authTokenKey]) {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
 

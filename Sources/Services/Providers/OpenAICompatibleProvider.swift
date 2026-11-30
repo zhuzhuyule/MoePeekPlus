@@ -79,9 +79,26 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
         )
     }
 
+    private var usesCustomEndpoint: Bool {
+        if isCustom { return true }
+        guard let current = ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey]) else {
+            return false
+        }
+        guard let defaultNormalized = ProviderEndpointURL.normalizeBaseURL(baseURLKey.defaultValue) else {
+            return true
+        }
+        return current.caseInsensitiveCompare(defaultNormalized) != .orderedSame
+    }
+
     @MainActor
     var isConfigured: Bool {
-        !Defaults[apiKeyKey].isEmpty
+        guard ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey]) != nil else {
+            return false
+        }
+        if ProviderEndpointURL.normalizedAPIKey(Defaults[apiKeyKey]) != nil {
+            return true
+        }
+        return usesCustomEndpoint
     }
 
     func translateStream(
@@ -121,12 +138,11 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
     // MARK: - Private
 
     func buildRequest(text: String, sourceLang: String?, targetLang: String, model: String) throws -> URLRequest {
-        let baseURL = Defaults[baseURLKey].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(baseURL)/chat/completions") else {
+        guard let url = ProviderEndpointURL.endpointURL(base: Defaults[baseURLKey], path: "/chat/completions") else {
             throw TranslationError.invalidURL
         }
-        let apiKey = Defaults[apiKeyKey]
-        guard !apiKey.isEmpty else {
+        let apiKey = ProviderEndpointURL.normalizedAPIKey(Defaults[apiKeyKey])
+        if apiKey == nil, !usesCustomEndpoint {
             throw TranslationError.missingAPIKey
         }
 
@@ -159,7 +175,9 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
             ?? (TranslationRequestContext.imagePayload != nil ? 45 : 30)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if let apiKey {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
         for (name, value) in extraHeaders ?? [:] {
             request.setValue(value, forHTTPHeaderField: name)
         }
