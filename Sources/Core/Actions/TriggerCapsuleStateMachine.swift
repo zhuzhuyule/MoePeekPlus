@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// Visual and window metrics for the floating trigger capsule (Lead-PM arbitrated).
+/// Visual and window metrics for the floating trigger capsule (Lead-PM arbitrated + Phase 2.5 dynamic width).
 enum TriggerCapsuleMetrics {
     static let shadowPadding: CGFloat = 6
     static let collapsedVisualSize = CGSize(width: 30, height: 30)
@@ -10,11 +10,38 @@ enum TriggerCapsuleMetrics {
         height: collapsedVisualSize.height + shadowPadding * 2
     ) // 42 x 42 pt
 
-    static let expandedVisualSize = CGSize(width: 248, height: 34)
-    static let expandedWindowSize = CGSize(
-        width: expandedVisualSize.width + shadowPadding * 2,
-        height: expandedVisualSize.height + shadowPadding * 2
-    ) // 260 x 46 pt
+    static let expandedHeight: CGFloat = 34
+    static let singleActionMinWidth: CGFloat = 76
+    static let perActionWidth: CGFloat = 60
+    static let capsuleHorizontalChrome: CGFloat = 8
+    static let overflowWarningThreshold: Int = 5
+
+    /// Dynamic visual capsule size based on enabled action count (1 -> 76pt, 4 -> 248pt, 5 -> 308pt, 6 -> 368pt).
+    static func expandedVisualSize(forActionCount count: Int) -> CGSize {
+        let clamped = max(1, count)
+        let width = clamped == 1
+            ? singleActionMinWidth
+            : CGFloat(clamped) * perActionWidth + capsuleHorizontalChrome
+        return CGSize(width: width, height: expandedHeight)
+    }
+
+    /// Dynamic window frame size (visual size + shadow padding on all sides).
+    static func expandedWindowSize(forActionCount count: Int) -> CGSize {
+        let visual = expandedVisualSize(forActionCount: count)
+        return CGSize(
+            width: visual.width + shadowPadding * 2,
+            height: visual.height + shadowPadding * 2
+        )
+    }
+
+    /// Returns `true` when enabled count exceeds the recommended compact capsule threshold (> 5).
+    static func shouldShowOverflowWarning(enabledCount: Int) -> Bool {
+        enabledCount > overflowWarningThreshold
+    }
+
+    /// Default 4-action visual & window metrics kept for backward compatibility.
+    static let expandedVisualSize = expandedVisualSize(forActionCount: 4)
+    static let expandedWindowSize = expandedWindowSize(forActionCount: 4)
 
     static let cursorOffset: CGFloat = 8
     static let screenEdgeMargin: CGFloat = 8
@@ -25,22 +52,30 @@ enum TriggerCapsuleMetrics {
     static let collapsedAutoDismissDelay: TimeInterval = 3.5
 }
 
-
-/// Trigger origin for the floating capsule so selection mode replaces redundant `纯OCR` with `复制`.
+/// Trigger origin for the floating capsule so selection and screenshot modes can carry independent action configs.
 enum TriggerCapsuleContext: Equatable, Sendable {
     case selection
     case screenshot
+
+    var actionMode: CapsuleActionMode {
+        switch self {
+        case .selection: .selection
+        case .screenshot: .screenshot
+        }
+    }
 }
 
-/// Concrete action displayed inside the 4-slot expanded floating capsule.
+/// Concrete action displayed inside the expanded floating capsule.
 enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
     case slot(PopupActionSlot)
     case copyAndDismiss
+    case searchInBrowser
 
     var id: String {
         switch self {
         case let .slot(slot): "slot:\(slot.rawValue)"
         case .copyAndDismiss: "copyAndDismiss"
+        case .searchInBrowser: "searchInBrowser"
         }
     }
 
@@ -48,6 +83,7 @@ enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
         switch self {
         case let .slot(slot): slot.title
         case .copyAndDismiss: String(localized: "复制")
+        case .searchInBrowser: String(localized: "搜索")
         }
     }
 
@@ -55,6 +91,7 @@ enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
         switch self {
         case let .slot(slot): slot.iconSystemName
         case .copyAndDismiss: "doc.on.doc"
+        case .searchInBrowser: "magnifyingglass"
         }
     }
 
@@ -62,20 +99,30 @@ enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
         switch self {
         case let .slot(slot): "\(slot.title) (\(slot.shortcutLabel))"
         case .copyAndDismiss: String(localized: "复制选中文本并结束")
+        case .searchInBrowser: String(localized: "使用默认浏览器搜索并结束")
         }
     }
 
-    static func actions(for context: TriggerCapsuleContext) -> [TriggerCapsuleAction] {
-        switch context {
-        case .selection:
-            [.slot(.translate), .slot(.explain), .slot(.ask), .copyAndDismiss]
-        case .screenshot:
-            [.slot(.translate), .slot(.explain), .slot(.ask), .slot(.pureOCR)]
+    static func from(_ kind: CapsuleActionKind) -> TriggerCapsuleAction {
+        switch kind {
+        case .translate: .slot(.translate)
+        case .explain: .slot(.explain)
+        case .ask: .slot(.ask)
+        case .copy: .copyAndDismiss
+        case .search: .searchInBrowser
+        case .pureOCR: .slot(.pureOCR)
         }
+    }
+
+    static func actions(
+        for context: TriggerCapsuleContext,
+        config: CapsuleActionConfig = .default
+    ) -> [TriggerCapsuleAction] {
+        config.enabledKinds(for: context.actionMode).map(from)
     }
 }
 
-/// Pure, testable state machine governing the floating trigger ball / 4-action capsule.
+/// Pure, testable state machine governing the floating trigger ball / dynamic-width capsule.
 struct TriggerCapsuleStateMachine: Sendable, Equatable {
     enum State: Equatable, Sendable {
         case hidden
@@ -95,6 +142,7 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
         case primaryCircleClicked
         case actionClicked(PopupActionSlot)
         case copyAndDismissClicked
+        case searchClicked
         case dismiss
     }
 
@@ -110,6 +158,7 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
         case dismissWindow
         case triggerAction(PopupActionSlot)
         case copyAndDismiss
+        case searchInBrowser
     }
 
     let mode: TriggerActivationMode
@@ -143,40 +192,6 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
                 .dismissWindow,
             ]
 
-        case .primaryCircleClicked:
-            guard state == .collapsed || state == .hoveringPreExpand else { return [] }
-            state = .hidden
-            return [
-                .cancelHoverExpandTimer,
-                .cancelLeaveGraceTimer,
-                .cancelAutoDismissTimer,
-                .triggerAction(.translate),
-            ]
-
-        case let .actionClicked(slot):
-            guard state == .expanded || state == .leavingGrace || state == .collapsed || state == .hoveringPreExpand else {
-                return []
-            }
-            state = .hidden
-            return [
-                .cancelHoverExpandTimer,
-                .cancelLeaveGraceTimer,
-                .cancelAutoDismissTimer,
-                .triggerAction(slot),
-            ]
-
-        case .copyAndDismissClicked:
-            guard state == .expanded || state == .leavingGrace || state == .collapsed || state == .hoveringPreExpand else {
-                return []
-            }
-            state = .hidden
-            return [
-                .cancelHoverExpandTimer,
-                .cancelLeaveGraceTimer,
-                .cancelAutoDismissTimer,
-                .copyAndDismiss,
-            ]
-
         case .mouseEntered:
             return handleMouseEntered()
 
@@ -193,6 +208,46 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
                 .cancelLeaveGraceTimer,
                 .collapseWindow,
                 .startAutoDismissTimer(TriggerCapsuleMetrics.collapsedAutoDismissDelay),
+            ]
+
+        case .primaryCircleClicked:
+            guard state == .collapsed || state == .hoveringPreExpand else { return [] }
+            state = .hidden
+            return [
+                .cancelHoverExpandTimer,
+                .cancelLeaveGraceTimer,
+                .cancelAutoDismissTimer,
+                .triggerAction(.translate),
+            ]
+
+        case let .actionClicked(slot):
+            guard state != .hidden else { return [] }
+            state = .hidden
+            return [
+                .cancelHoverExpandTimer,
+                .cancelLeaveGraceTimer,
+                .cancelAutoDismissTimer,
+                .triggerAction(slot),
+            ]
+
+        case .copyAndDismissClicked:
+            guard state != .hidden else { return [] }
+            state = .hidden
+            return [
+                .cancelHoverExpandTimer,
+                .cancelLeaveGraceTimer,
+                .cancelAutoDismissTimer,
+                .copyAndDismiss,
+            ]
+
+        case .searchClicked:
+            guard state != .hidden else { return [] }
+            state = .hidden
+            return [
+                .cancelHoverExpandTimer,
+                .cancelLeaveGraceTimer,
+                .cancelAutoDismissTimer,
+                .searchInBrowser,
             ]
 
         case .autoDismissFired:
@@ -305,7 +360,7 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
     }
 }
 
-/// Pure geometry calculator for collapsed ball and expanded capsule frames within a display's `visibleFrame`.
+/// Pure geometry calculator for collapsed ball and dynamically sized expanded capsule frames within `visibleFrame`.
 enum TriggerCapsuleGeometry {
     struct ExpandedPlacement: Equatable, Sendable {
         let frame: CGRect
@@ -346,12 +401,17 @@ enum TriggerCapsuleGeometry {
         )
     }
 
-    /// Computes the expanded `260×46pt` window frame anchored to `collapsedFrame`.
-    /// Flips leftward when `circleVisualRect.minX + 248 > visibleFrame.maxX - 8`, while
+    /// Computes the expanded window frame anchored to `collapsedFrame` for `actionCount` enabled items.
+    /// Flips leftward when `circleVisualRect.minX + expandedVisual.width > visibleFrame.maxX - 8`, while
     /// preserving vertical centering and clamping to `visibleFrame` with `8pt` margin.
-    static func expandedFrame(from collapsedFrame: CGRect, visibleFrame: CGRect) -> ExpandedPlacement {
+    static func expandedFrame(
+        from collapsedFrame: CGRect,
+        visibleFrame: CGRect,
+        actionCount: Int = 4
+    ) -> ExpandedPlacement {
         let pad = TriggerCapsuleMetrics.shadowPadding
-        let expandedVisual = TriggerCapsuleMetrics.expandedVisualSize
+        let expandedVisual = TriggerCapsuleMetrics.expandedVisualSize(forActionCount: actionCount)
+        let expandedWindow = TriggerCapsuleMetrics.expandedWindowSize(forActionCount: actionCount)
         let margin = TriggerCapsuleMetrics.screenEdgeMargin
 
         let circleVisual = collapsedFrame.insetBy(dx: pad, dy: pad)
@@ -373,8 +433,8 @@ enum TriggerCapsuleGeometry {
         let windowFrame = CGRect(
             x: visualX - pad,
             y: visualY - pad,
-            width: TriggerCapsuleMetrics.expandedWindowSize.width,
-            height: TriggerCapsuleMetrics.expandedWindowSize.height
+            width: expandedWindow.width,
+            height: expandedWindow.height
         )
 
         return ExpandedPlacement(frame: windowFrame, flippedLeft: overflowsRight)

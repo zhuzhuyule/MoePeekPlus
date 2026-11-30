@@ -7,6 +7,18 @@ struct PopupResultLayout: Equatable {
 }
 
 enum PopupPanelSizing {
+    static let lookupDefaultWidth: CGFloat = 440
+    static let lookupMinWidth: CGFloat = 360
+    static let lookupEmptyHeight: CGFloat = 132
+    static let lookupActiveBaselineHeight: CGFloat = 280
+
+    static func lookupInitialSize(hasQuery: Bool) -> CGSize {
+        CGSize(
+            width: lookupDefaultWidth,
+            height: hasQuery ? lookupActiveBaselineHeight : lookupEmptyHeight
+        )
+    }
+
     static func frameToFit(
         currentFrame: NSRect,
         contentHeight: CGFloat,

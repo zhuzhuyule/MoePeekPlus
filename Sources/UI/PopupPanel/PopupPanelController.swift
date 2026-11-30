@@ -92,6 +92,41 @@ final class PopupPanelController {
         }
     }
 
+    /// Present the lightweight Lookup (`输入查词`) popup centered on screen with 440pt width
+    /// and compact 132pt empty height (or active result height when pre-populated via URL/CLI).
+    func showLookupAtScreenCenter() {
+        let hasQuery = !coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let initialSize = setupPanel(overrideSize: PopupPanelSizing.lookupInitialSize(hasQuery: hasQuery))
+        guard let panel else { return }
+        panel.configureMinimumSize(forLookupMode: true)
+
+        let cursorPos = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(cursorPos) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let origin = NSPoint(
+            x: visibleFrame.midX - initialSize.width / 2,
+            y: visibleFrame.midY + (visibleFrame.height * 0.12) - initialSize.height / 2
+        )
+        let clampedOrigin = clampOrigin(origin, size: initialSize, into: visibleFrame)
+
+        panel.suppressNextMoveSave += 1
+        panel.setFrame(NSRect(origin: clampedOrigin, size: initialSize), display: !suppressWindowOrdering)
+        if suppressWindowOrdering {
+            isHeadlessVisible = true
+            panel.contentView?.layoutSubtreeIfNeeded()
+            scheduleResultResize()
+        } else {
+            previouslyActiveApp = NSWorkspace.shared.frontmostApplication
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+            scheduleResultResize()
+            panel.focusSourceInput()
+            startDismissMonitor()
+        }
+    }
+
     func showAtScreenCenter() {
         let initialSize = setupPanel()
         guard let panel else { return }
@@ -180,8 +215,8 @@ final class PopupPanelController {
     // MARK: - Private
 
     @discardableResult
-    private func setupPanel() -> CGSize {
-        let initialSize = CGSize(
+    private func setupPanel(overrideSize: CGSize? = nil) -> CGSize {
+        let initialSize = overrideSize ?? CGSize(
             width: CGFloat(Defaults[.popupDefaultWidth]),
             height: CGFloat(Defaults[.popupDefaultHeight])
         )
@@ -275,15 +310,35 @@ final class PopupPanelController {
                 ?? NSScreen.screens.first
         else { return }
 
-        let frame = PopupPanelSizing.frameToFit(
-            currentFrame: panel.frame,
-            contentHeight: resultContentHeight,
-            viewportHeight: resultViewportHeight,
-            measuredContainerHeight: measuredContainerHeight,
-            baselineHeight: CGFloat(Defaults[.popupDefaultHeight]),
-            maximumHeight: panel.maxSize.height,
-            visibleFrame: screen.visibleFrame
-        )
+        let isEmptyLookup = coordinator.isLookupMode
+            && coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && coordinator.globalError == nil
+        let baselineHeight: CGFloat = if coordinator.isLookupMode {
+            isEmptyLookup ? PopupPanelSizing.lookupEmptyHeight : PopupPanelSizing.lookupActiveBaselineHeight
+        } else {
+            CGFloat(Defaults[.popupDefaultHeight])
+        }
+
+        let frame: NSRect
+        if isEmptyLookup {
+            let padding: CGFloat = 8
+            let height = PopupPanelSizing.lookupEmptyHeight
+            let top = panel.frame.maxY
+            let minY = screen.visibleFrame.minY + padding
+            let maxY = screen.visibleFrame.maxY - height - padding
+            let y = maxY >= minY ? min(max(top - height, minY), maxY) : minY
+            frame = NSRect(x: panel.frame.minX, y: y, width: panel.frame.width, height: height)
+        } else {
+            frame = PopupPanelSizing.frameToFit(
+                currentFrame: panel.frame,
+                contentHeight: resultContentHeight,
+                viewportHeight: resultViewportHeight,
+                measuredContainerHeight: measuredContainerHeight,
+                baselineHeight: baselineHeight,
+                maximumHeight: panel.maxSize.height,
+                visibleFrame: screen.visibleFrame
+            )
+        }
         guard abs(frame.height - panel.frame.height) > 0.5
             || abs(frame.origin.y - panel.frame.origin.y) > 0.5
         else { return }
@@ -387,6 +442,10 @@ final class PopupPanelController {
 
         case .toggleSourceCollapsed:
             coordinator.toggleSourceCollapsed()
+            return true
+
+        case .focusLookupInput:
+            panel?.focusSourceInput(selectAll: true)
             return true
         }
     }

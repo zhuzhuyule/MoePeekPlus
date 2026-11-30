@@ -8,7 +8,8 @@ import KeyboardShortcuts
 enum AppIdentity: Sendable {
     static let bundleIdentifier = "com.zac.MoePeekPlus"
     static let displayName = "MoePeekPlus"
-    static let urlScheme = "mopeekplus"
+    static let urlScheme = "moepeekplus"
+    static let supportedURLSchemes: [String] = ["moepeekplus", "mopeekplus"]
     static let keychainService = "com.zac.MoePeekPlus"
     static let applicationSupportFolderName = "MoePeekPlus"
     static let ocrTempFilePrefix = "moepeekplus_ocr_"
@@ -161,12 +162,29 @@ enum TriggerActivationMode: String, CaseIterable, Defaults.Serializable, Sendabl
 
 enum SettingsTab: String, Defaults.Serializable {
     case general
+    case quickInteraction
     case excludedApps
     case services
     case modelRouting
     case providerOrder
     case audio
     case about
+}
+
+// MARK: - Menu Bar Right-Click Action
+
+enum MenuBarRightClickAction: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Defaults.Serializable, Sendable {
+    case openSettings
+    case openLookup
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .openSettings: String(localized: "打开偏好设置")
+        case .openLookup: String(localized: "打开输入查词")
+        }
+    }
 }
 
 // MARK: - Keyboard Shortcuts
@@ -386,6 +404,12 @@ extension Defaults.Keys {
     static let modelRouteFast = Key<ModelRouteTarget?>("modelRouteFast", default: nil)
     static let modelRouteAdvanced = Key<ModelRouteTarget?>("modelRouteAdvanced", default: nil)
     static let modelRouteTranslation = Key<ModelRouteTarget?>("modelRouteTranslation", default: nil)
+
+    // Phase 2.5 Clipboard Monitor, Menu Bar, Search Engine & Capsule Customization
+    static let clipboardMonitorEnabled = Key<Bool>("clipboardMonitorEnabled", default: false)
+    static let menuBarRightClickAction = Key<MenuBarRightClickAction>("menuBarRightClickAction", default: .openSettings)
+    static let searchEngineConfig = Key<SearchEngineConfig>("searchEngineConfig", default: .default)
+    static let capsuleActionConfig = Key<CapsuleActionConfig>("capsuleActionConfig", default: .default)
 
     // Phase 2 Self-Hosted OCR Gateway (HQ-89)
     static let ocrRoutingStrategy = Key<OCRRoutingStrategy>("ocrRoutingStrategy", default: .appleVisionOnly)

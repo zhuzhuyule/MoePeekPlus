@@ -24,6 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var updaterController = UpdaterController()
     var settingsController: SettingsWindowController!
     var historyController: HistoryWindowController!
+    var statusBarController: StatusBarController?
+    var clipboardMonitorService: ClipboardMonitorService!
+    private var clipboardMonitorObserverTask: Task<Void, Never>?
     private var smartTranslationTask: Task<Void, Never>?
     private var smartTranslationTaskID: UUID?
 
@@ -69,9 +72,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboardingController = OnboardingWindowController(permissionManager: permissionManager, registry: registry)
         selectionMonitor = SelectionMonitor()
         triggerIconController = TriggerIconController()
+        clipboardMonitorService = ClipboardMonitorService(
+            autoStartPollingLoop: !Self.isRunningUnitTests,
+            onTextCaptured: { [weak self] text in
+                self?.handleCapturedClipboardText(text)
+            }
+        )
         // Keep unit-test runs headless without touching activation policy,
-        // global shortcuts, or presenting onboarding windows on the host.
+        // global shortcuts, status bar, host clipboard, or presenting onboarding windows.
         guard !Self.isRunningUnitTests else { return }
+
+        ClipboardWriteCoordinator.register(clipboardMonitorService)
+        setupMainMenu()
+        setupStatusBar()
+        setupClipboardMonitor()
 
         // Apply dock visibility — always set explicitly because macOS may cache
         // .regular from a previous session, ignoring LSUIElement on relaunch.
@@ -101,17 +115,148 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            guard url.scheme == Self.urlScheme, url.host == "translate" else { continue }
-            guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  let text = components.queryItems?.first(where: { $0.name == "text" })?.value,
-                  !text.isEmpty
-            else { continue }
-
-            cancelSmartTranslation()
-            coordinator.translate(text)
-            if case .idle = coordinator.phase { continue }
-            panelController.showAtCursor()
+            _ = handleIncomingURL(url)
         }
+    }
+
+    /// Pure-entrypoint URL dispatcher supporting:
+    /// 1. Primary lookup route: `moepeekplus://lookup?q=<text>&mode=<lookup|translate|explain|ask>`
+    /// 2. Direct translate route: `moepeekplus://translate?text=<text>` (and legacy `mopeekplus://translate?text=<text>`)
+    @discardableResult
+    func handleIncomingURL(_ url: URL) -> Bool {
+        if let lookupRequest = LookupURLRouter.route(url) {
+            openLookupPopup(initialQuery: lookupRequest.query, mode: lookupRequest.mode)
+            return true
+        }
+
+        guard let scheme = url.scheme?.lowercased(),
+              AppIdentity.supportedURLSchemes.contains(scheme),
+              url.host?.lowercased() == "translate",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let text = components.queryItems?.first(where: { $0.name == "text" })?.value,
+              !text.isEmpty
+        else {
+            return false
+        }
+
+        cancelSmartTranslation()
+        coordinator.translate(text)
+        if case .idle = coordinator.phase { return false }
+        panelController.showAtCursor()
+        return true
+    }
+
+    // MARK: - Lookup, Status Bar & Clipboard Monitor Wiring
+
+    func openLookupPopup(initialQuery: String? = nil, mode: LookupMode = .lookup) {
+        cancelSmartTranslation()
+        coordinator.prepareLookupMode(initialQuery: initialQuery, mode: mode)
+        panelController.showLookupAtScreenCenter()
+    }
+
+    func toggleClipboardMonitor() {
+        let nextValue = !Defaults[.clipboardMonitorEnabled]
+        Defaults[.clipboardMonitorEnabled] = nextValue
+        clipboardMonitorService?.setEnabled(nextValue)
+    }
+
+    func handleCapturedClipboardText(_ text: String) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.cancelSmartTranslationAndWait()
+            await self.coordinator.triggerSmartSelection(text)
+            if case .idle = self.coordinator.phase { return }
+            self.panelController.showAtCursor()
+        }
+    }
+
+    private func setupStatusBar() {
+        statusBarController = StatusBarController(
+            installStatusItem: true,
+            actions: StatusBarController.Actions(
+                onScreenshotOCR: { [weak self] in
+                    self?.performPureOCR()
+                },
+                onOpenLookup: { [weak self] in
+                    self?.openLookupPopup()
+                },
+                onTranslateClipboardOnce: { [weak self] in
+                    guard let self else { return }
+                    Task { @MainActor in
+                        await self.cancelSmartTranslationAndWait()
+                        await self.coordinator.translateClipboard()
+                        self.panelController.showAtCursor()
+                    }
+                },
+                onToggleClipboardMonitor: { [weak self] in
+                    self?.toggleClipboardMonitor()
+                },
+                onOpenHistory: { [weak self] in
+                    self?.historyController.showWindow()
+                },
+                onOpenSettings: { [weak self] in
+                    self?.settingsController.showWindow()
+                },
+                onQuit: {
+                    NSApplication.shared.terminate(nil)
+                }
+            )
+        )
+    }
+
+    private func setupClipboardMonitor() {
+        clipboardMonitorService.setEnabled(Defaults[.clipboardMonitorEnabled])
+        clipboardMonitorObserverTask?.cancel()
+        clipboardMonitorObserverTask = Task { @MainActor [weak self] in
+            for await enabled in Defaults.updates(.clipboardMonitorEnabled) {
+                guard !Task.isCancelled else { break }
+                self?.clipboardMonitorService?.setEnabled(enabled)
+            }
+        }
+    }
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App menu (⌘, Settings, ⌘Q Quit)
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: AppIdentity.displayName)
+        let settingsItem = NSMenuItem(
+            title: String(localized: "偏好设置…"),
+            action: #selector(openSettingsFromMainMenu),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(
+            withTitle: String(localized: "退出 MoePeekPlus"),
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Standard Edit menu so ⌘C / ⌘V / ⌘X / ⌘A / ⌘Z work in all TextFields & NSTextViews
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func openSettingsFromMainMenu() {
+        settingsController.showWindow()
     }
 
     // MARK: - Language Override
@@ -371,10 +516,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         KeyboardShortcuts.onKeyUp(for: .inputTranslation) { [weak self] in
             guard let self else { return }
-            self.cancelSmartTranslation()
             Task { @MainActor in
-                self.coordinator.prepareInputMode()
-                self.panelController.showAtScreenCenter()
+                self.openLookupPopup()
             }
         }
 

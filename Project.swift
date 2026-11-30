@@ -31,7 +31,7 @@ let project = Project(
                 "CFBundleURLTypes": [
                     [
                         "CFBundleURLName": "com.zac.MoePeekPlus",
-                        "CFBundleURLSchemes": ["mopeekplus"],
+                        "CFBundleURLSchemes": ["moepeekplus", "mopeekplus"],
                     ],
                 ],
                 "NSAppTransportSecurity": [

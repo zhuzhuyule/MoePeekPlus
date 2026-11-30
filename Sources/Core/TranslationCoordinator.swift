@@ -142,6 +142,8 @@ final class TranslationCoordinator {
     private(set) var microDataItems: [LocalMicroDataItem] = []
     private(set) var explainTier: ModelTier = .fast
     private(set) var askTier: ModelTier = .fast
+    private(set) var isLookupMode: Bool = false
+    private(set) var lookupTier: ModelTier = .fast
     private(set) var tierFallbackNotice: String?
     private(set) var comparisonProviderIDs: Set<String> = []
     private var primarySlotIDs: Set<String> = []
@@ -447,6 +449,7 @@ final class TranslationCoordinator {
                 let trimmed = result.trimmedText
                 let copied = await ClipboardGrabber.withStableAccess(to: ocrPasteboard) { pasteboard -> Bool? in
                     guard !Task.isCancelled, requestToken == self.actionToken else { return false }
+                    ClipboardWriteCoordinator.suppressNextChange(matching: trimmed)
                     pasteboard.clearContents()
                     return pasteboard.setString(trimmed, forType: .string)
                 } ?? false
@@ -565,6 +568,7 @@ final class TranslationCoordinator {
             if silentCopyPreferred && !trimmed.isEmpty {
                 let copied = await ClipboardGrabber.withStableAccess(to: ocrPasteboard) { pasteboard -> Bool? in
                     guard !Task.isCancelled, requestToken == self.actionToken else { return false }
+                    ClipboardWriteCoordinator.suppressNextChange(matching: trimmed)
                     pasteboard.clearContents()
                     return pasteboard.setString(trimmed, forType: .string)
                 } ?? false
@@ -650,6 +654,7 @@ final class TranslationCoordinator {
             guard !trimmed.isEmpty else { return .cancelled }
             return await ClipboardGrabber.withStableAccess(to: ocrPasteboard) { pasteboard -> SilentOCROutcome? in
                 guard !Task.isCancelled, requestToken == self.actionToken else { return .cancelled }
+                ClipboardWriteCoordinator.suppressNextChange(matching: trimmed)
                 pasteboard.clearContents()
                 guard pasteboard.setString(trimmed, forType: .string) else { return .cancelled }
                 return .copied
@@ -715,7 +720,125 @@ final class TranslationCoordinator {
         visionGuardState = nil
         activeAction = .translate
         isSourceCollapsed = false
+        isLookupMode = false
         phase = .active
+    }
+
+    // MARK: - Phase 2.5 Lightweight Lookup Mode (`输入查词`)
+
+    static func actionSlot(for lookupMode: LookupMode) -> PopupActionSlot {
+        switch lookupMode {
+        case .lookup, .translate: .translate
+        case .explain: .explain
+        case .ask: .ask
+        }
+    }
+
+    /// Prepare the popup in streamlined Lookup mode (`输入查词`).
+    /// When `initialQuery` is nil or blank, enters compact empty state (~132pt height).
+    /// When `initialQuery` is provided (e.g. via `moepeekplus://lookup` or CLI `peek`), executes immediately.
+    func prepareLookupMode(initialQuery: String? = nil, mode: LookupMode = .lookup) {
+        let targetSlot = Self.actionSlot(for: mode)
+        prepareInputMode()
+        isLookupMode = true
+        activeAction = targetSlot
+
+        if let initialQuery {
+            let trimmed = initialQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                submitLookupQuery(trimmed, slot: targetSlot)
+            }
+        }
+    }
+
+    /// Submit a query from the Lookup input bar or URL router in the requested (or current) mode.
+    func submitLookupQuery(_ rawQuery: String, slot: PopupActionSlot? = nil) {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSlot: PopupActionSlot = {
+            let candidate = slot ?? activeAction
+            return candidate == .pureOCR ? .translate : candidate
+        }()
+
+        isLookupMode = true
+        if trimmed.isEmpty {
+            clearLookupQuery()
+            activeAction = resolvedSlot
+            return
+        }
+
+        switch resolvedSlot {
+        case .translate:
+            activeAction = .translate
+            startTranslation(trimmed, attachments: [:], preserveScreenshot: false)
+        case .explain:
+            prepareActionSession(with: trimmed, slot: .explain)
+            startExplain(forceRefresh: true)
+        case .ask:
+            prepareActionSession(with: trimmed, slot: .ask)
+            startAskSummary(forceRefresh: true)
+        case .pureOCR:
+            activeAction = .translate
+            startTranslation(trimmed, attachments: [:], preserveScreenshot: false)
+        }
+    }
+
+    /// Clear input and transient results while remaining in empty Lookup mode.
+    func clearLookupQuery() {
+        invalidatePendingAction()
+        cancelAll()
+        cancelActionTasks()
+        clearCopyFeedback()
+        releaseScreenshotContext()
+        sessionCache.removeAll()
+        sourceText = ""
+        sourceAttachments = [:]
+        detectedLanguage = nil
+        providerStates = [:]
+        activeSlots = []
+        explainState = .idle
+        askSummaryState = .idle
+        askTurns = []
+        visionGuardState = nil
+        globalError = nil
+        microDataItems = []
+        isLookupMode = true
+        phase = .active
+    }
+
+    /// Retry the current Lookup query in the active slot.
+    func retryLookupQuery() {
+        let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        submitLookupQuery(trimmed, slot: activeAction)
+    }
+
+    /// Active model tier displayed by `ModelTierToggleView` in Lookup mode.
+    var activeLookupTier: ModelTier {
+        switch activeAction {
+        case .explain: explainTier
+        case .ask: askTier
+        case .translate, .pureOCR: lookupTier
+        }
+    }
+
+    /// Switch Fast / Advanced model tier inside Lookup mode.
+    func switchLookupTier(_ tier: ModelTier) {
+        guard tier == .fast || tier == .advanced else { return }
+        lookupTier = tier
+        explainTier = tier
+        askTier = tier
+        askProviderOverrideID = nil
+
+        let hasQuery = !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard hasQuery else { return }
+        switch activeAction {
+        case .explain:
+            startExplain(forceRefresh: false)
+        case .ask:
+            startAskSummary(forceRefresh: false)
+        case .translate, .pureOCR:
+            break
+        }
     }
 
     /// Updates editable OCR text when the user edits inside `PureOCRView`.
@@ -1241,6 +1364,7 @@ final class TranslationCoordinator {
         let resultText = MarkdownSupport.removingAttachmentPlaceholders(rawText)
         guard !resultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
 
+        ClipboardWriteCoordinator.suppressNextChange(matching: resultText)
         ocrPasteboard.clearContents()
         guard ocrPasteboard.setString(resultText, forType: .string) else { return false }
         showCopyFeedback(forProviderID: providerID)
@@ -1276,6 +1400,7 @@ final class TranslationCoordinator {
         let output = cleanLineBreaks ? TextLineBreakCleaner.clean(text) : text
         guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 
+        ClipboardWriteCoordinator.suppressNextChange(matching: output)
         ocrPasteboard.clearContents()
         guard ocrPasteboard.setString(output, forType: .string) else { return nil }
         return output
@@ -1285,6 +1410,8 @@ final class TranslationCoordinator {
     @discardableResult
     func copyScreenshotToPasteboard() -> Bool {
         guard let image = capturedScreenshot?.makeNSImage() else { return false }
+        ClipboardWriteCoordinator.beginInternalOperation()
+        defer { ClipboardWriteCoordinator.endInternalOperation() }
         ocrPasteboard.clearContents()
         return ocrPasteboard.writeObjects([image])
     }
@@ -1319,6 +1446,7 @@ final class TranslationCoordinator {
         smartDecision = nil
         activePromptStyle = .standard
         microDataItems = []
+        isLookupMode = false
         isPinned = false
     }
 
@@ -1843,7 +1971,7 @@ final class TranslationCoordinator {
 
 }
 
-private extension TranslationCoordinator.ProviderState {
+extension TranslationCoordinator.ProviderState {
     var copyableText: String? {
         switch self {
         case let .streaming(partial):

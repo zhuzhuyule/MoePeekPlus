@@ -1,3 +1,4 @@
+import Defaults
 import Foundation
 
 /// Trigger mode for customizable floating capsule action sets.
@@ -57,7 +58,7 @@ struct CapsuleActionItem: Codable, Equatable, Hashable, Identifiable, Sendable {
 
 /// Persistent configuration for selection and screenshot floating capsule action lists.
 /// Enforces uniqueness across all 6 action kinds and guarantees at least 1 enabled action per mode.
-struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable {
+struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Serializable {
     static let `default` = CapsuleActionConfig()
 
     private(set) var selectionActions: [CapsuleActionItem]

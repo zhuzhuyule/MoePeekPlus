@@ -12,6 +12,7 @@ struct SettingsView: View {
     private var tabHeight: CGFloat {
         switch selectedTab {
         case .general: return 840
+        case .quickInteraction: return 680
         case .excludedApps: return 480
         case .services: return 580
         case .modelRouting: return 540
@@ -28,6 +29,12 @@ struct SettingsView: View {
                     Label("General", systemImage: "gear")
                 }
                 .tag(SettingsTab.general)
+
+            CapsuleCustomizationView()
+                .tabItem {
+                    Label("快捷交互", systemImage: "capsule.portrait")
+                }
+                .tag(SettingsTab.quickInteraction)
 
             ExcludedAppsSettingsView()
                 .tabItem {

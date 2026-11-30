@@ -74,7 +74,11 @@ struct PopupView: View {
                 EmptyView()
 
             case .active:
-                activeContent
+                if coordinator.isLookupMode {
+                    lookupActiveContent
+                } else {
+                    activeContent
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -151,6 +155,423 @@ struct PopupView: View {
         }
         .onChange(of: coordinator.providerStates) { _, newStates in
             handleAutoPlay(states: newStates)
+        }
+    }
+
+    // MARK: - Phase 2.5 Lightweight Lookup Mode (`输入查词`)
+
+    private static let lookupModes: [PopupActionSlot] = [.translate, .explain, .ask]
+
+    private var isLookupEmpty: Bool {
+        coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && coordinator.globalError == nil
+            && coordinator.activeSlots.isEmpty
+            && coordinator.explainState == .idle
+            && coordinator.askSummaryState == .idle
+            && coordinator.askTurns.isEmpty
+    }
+
+    private var isLookupTranslateLoading: Bool {
+        guard coordinator.activeAction == .translate, !coordinator.activeSlots.isEmpty else { return false }
+        let hasAnyText = coordinator.activeSlots.contains { slot in
+            coordinator.providerStates[slot.id]?.copyableText != nil
+        }
+        let hasAnyLoading = coordinator.activeSlots.contains { slot in
+            switch coordinator.providerStates[slot.id] {
+            case .waiting, .translating: return true
+            default: return false
+            }
+        }
+        return !hasAnyText && hasAnyLoading
+    }
+
+    private var lookupTranslateErrorMessage: String? {
+        guard coordinator.activeAction == .translate, !coordinator.activeSlots.isEmpty else { return nil }
+        let hasAnyNonError = coordinator.activeSlots.contains { slot in
+            guard let state = coordinator.providerStates[slot.id] else { return false }
+            if case .error = state { return false }
+            return true
+        }
+        guard !hasAnyNonError else { return nil }
+        for slot in coordinator.activeSlots {
+            if case let .error(message) = coordinator.providerStates[slot.id] {
+                return message
+            }
+        }
+        return nil
+    }
+
+    private var lookupPrimaryWordEntry: (entry: CompactWordEntry, providerName: String)? {
+        guard coordinator.activeAction == .translate,
+              CompactWordCardModel.isEligibleWordQuery(coordinator.sourceText)
+        else { return nil }
+
+        for slot in coordinator.activeSlots {
+            if let text = coordinator.providerStates[slot.id]?.copyableText,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                let entry = CompactWordCardModel.parse(headword: coordinator.sourceText, responseText: text)
+                return (entry, slot.displayName)
+            }
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private var lookupActiveContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Top compact 34pt input bar + mode / tier bar
+            VStack(alignment: .leading, spacing: 8) {
+                LookupInputBarView(
+                    text: $editableText,
+                    onSubmit: {
+                        coordinator.submitLookupQuery(editableText)
+                    },
+                    onClear: {
+                        coordinator.clearLookupQuery()
+                    },
+                    onDismiss: {
+                        onDismiss?()
+                    }
+                )
+
+                lookupModeAndTierBar
+            }
+            .padding(.horizontal, contentHorizontalPadding)
+            .padding(.top, (coordinator.isPinned ? LightThemeTokens.pinnedAccentHeight : 0) + 10)
+            .padding(.bottom, 8)
+
+            Divider()
+
+            if let message = coordinator.globalError {
+                lookupErrorView(message: message)
+            } else if isLookupEmpty {
+                lookupEmptyStateView
+            } else {
+                switch coordinator.activeAction {
+                case .translate:
+                    lookupTranslateBody
+                case .explain:
+                    explainSlotContent
+                case .ask:
+                    askSlotContent
+                case .pureOCR:
+                    lookupTranslateBody
+                }
+            }
+        }
+        .padding(.bottom, coordinator.activeAction == .ask ? 0 : 8)
+    }
+
+    private var lookupModeAndTierBar: some View {
+        HStack(spacing: 6) {
+            // Mode switch: 翻译 / 解释 / 询问
+            HStack(spacing: 2) {
+                ForEach(Self.lookupModes) { slot in
+                    let isSelected = coordinator.activeAction == slot
+                    Button {
+                        if !editableText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           editableText != coordinator.sourceText
+                        {
+                            coordinator.submitLookupQuery(editableText, slot: slot)
+                        } else {
+                            coordinator.selectAction(slot)
+                        }
+                    } label: {
+                        Text(slot.title)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule()
+                                    .fill(isSelected ? LightThemeTokens.activePillBackground : Color.clear)
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(isSelected ? LightThemeTokens.activePillBorder : Color.clear, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .background { InteractiveMarker() }
+                }
+            }
+            .padding(2)
+            .background(LightThemeTokens.subtleSurface, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
+            )
+
+            Spacer(minLength: 4)
+
+            ModelTierToggleView(
+                activeTier: coordinator.activeLookupTier,
+                onSelect: { tier in
+                    coordinator.switchLookupTier(tier)
+                }
+            )
+
+            Button {
+                coordinator.isPinned.toggle()
+            } label: {
+                Image(systemName: coordinator.isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 11))
+                    .foregroundStyle(coordinator.isPinned ? LightThemeTokens.pinnedAccent : LightThemeTokens.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "固定窗口 (⌘P)"))
+            .background { InteractiveMarker() }
+
+            Button {
+                onOpenSettings?()
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "偏好设置"))
+            .background { InteractiveMarker() }
+        }
+    }
+
+    private var lookupEmptyStateView: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "keyboard")
+                .font(.system(size: 11))
+                .foregroundStyle(LightThemeTokens.textTertiary)
+            Text(String(localized: "Enter 查询 · ⇧Enter 换行 · ⌘L 聚焦 · Esc 关闭"))
+                .font(.system(size: 11))
+                .foregroundStyle(LightThemeTokens.textTertiary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, contentHorizontalPadding)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var lookupSkeletonLoadingView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(LightThemeTokens.cardBorder.opacity(0.85))
+                .frame(width: 140, height: 14)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(LightThemeTokens.subtleSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(LightThemeTokens.cardBorder.opacity(0.55))
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 12)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(LightThemeTokens.cardBorder.opacity(0.45))
+                .frame(width: 220, height: 12)
+        }
+        .padding(12)
+        .lightCardSurface(cornerRadius: 8)
+        .padding(.horizontal, contentHorizontalPadding)
+        .padding(.vertical, 10)
+    }
+
+    private func lookupErrorView(message: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LightThemeTokens.errorText)
+                Text(message)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(LightThemeTokens.errorText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    coordinator.retryLookupQuery()
+                } label: {
+                    Label(String(localized: "重试"), systemImage: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(LightThemeTokens.activePillBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .background { InteractiveMarker() }
+
+                Button {
+                    onOpenSettings?()
+                } label: {
+                    Label(String(localized: "偏好设置"), systemImage: "gearshape")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(LightThemeTokens.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .background { InteractiveMarker() }
+
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(12)
+        .lightCardSurface(cornerRadius: 8)
+        .padding(.horizontal, contentHorizontalPadding)
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private var lookupTranslateBody: some View {
+        if isLookupTranslateLoading {
+            lookupSkeletonLoadingView
+            Spacer(minLength: 0)
+        } else if let err = lookupTranslateErrorMessage {
+            lookupErrorView(message: err)
+            Spacer(minLength: 0)
+        } else if let wordResult = lookupPrimaryWordEntry {
+            ScrollView {
+                VStack(spacing: 6) {
+                    CompactWordCardView(
+                        entry: wordResult.entry,
+                        providerName: wordResult.providerName,
+                        onCopy: { _ in
+                            onShowCopyToast?(String(localized: "已复制"))
+                        },
+                        onDeepExplain: {
+                            coordinator.selectAction(.explain)
+                        }
+                    )
+
+                    if !coordinator.comparisonCandidates.isEmpty {
+                        ComparisonTranslateBarView(
+                            candidates: coordinator.comparisonCandidates,
+                            activeComparisonIDs: coordinator.comparisonProviderIDs,
+                            onToggleProvider: { provider in
+                                expandedProviders.insert(provider.id)
+                                coordinator.toggleComparisonProvider(provider)
+                            }
+                        )
+                        .padding(.top, 2)
+                    }
+
+                    // Show any additional comparison provider cards below the compact word card
+                    ForEach(Array(coordinator.activeSlots.dropFirst()), id: \.id) { provider in
+                        if let state = coordinator.providerStates[provider.id] {
+                            ProviderResultCard(
+                                provider: provider,
+                                state: state,
+                                targetLanguage: targetLang,
+                                isExpanded: expandedBinding(for: provider.id),
+                                isCopyFeedbackActive: coordinator.copiedProviderID == provider.id,
+                                copyFeedbackGeneration: coordinator.copyFeedbackGeneration,
+                                onCopy: {
+                                    coordinator.copyResult(forProviderID: provider.id)
+                                },
+                                onTranslate: {
+                                    coordinator.translateProvider(provider)
+                                },
+                                onRetry: {
+                                    coordinator.retryProvider(provider)
+                                },
+                                attachments: coordinator.sourceAttachments
+                            )
+                        }
+                    }
+                }
+                .padding(.horizontal, contentHorizontalPadding)
+                .padding(.vertical, 8)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: PopupResultLayoutPreferenceKey.self,
+                            value: PopupResultLayout(contentHeight: geo.size.height)
+                        )
+                    }
+                )
+            }
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: PopupResultLayoutPreferenceKey.self,
+                        value: PopupResultLayout(viewportHeight: geo.size.height)
+                    )
+                }
+            )
+            .frame(maxHeight: .infinity)
+        } else {
+            // Long sentence: smoothly fall back to standard ProviderResultCard list
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(coordinator.activeSlots, id: \.id) { provider in
+                        if let state = coordinator.providerStates[provider.id] {
+                            ProviderResultCard(
+                                provider: provider,
+                                state: state,
+                                targetLanguage: targetLang,
+                                isExpanded: expandedBinding(for: provider.id),
+                                isCopyFeedbackActive: coordinator.copiedProviderID == provider.id,
+                                copyFeedbackGeneration: coordinator.copyFeedbackGeneration,
+                                onCopy: {
+                                    coordinator.copyResult(forProviderID: provider.id)
+                                },
+                                onTranslate: {
+                                    coordinator.translateProvider(provider)
+                                },
+                                onRetry: {
+                                    coordinator.retryProvider(provider)
+                                },
+                                attachments: coordinator.sourceAttachments
+                            )
+                        }
+                    }
+
+                    if !coordinator.comparisonCandidates.isEmpty {
+                        ComparisonTranslateBarView(
+                            candidates: coordinator.comparisonCandidates,
+                            activeComparisonIDs: coordinator.comparisonProviderIDs,
+                            onToggleProvider: { provider in
+                                expandedProviders.insert(provider.id)
+                                coordinator.toggleComparisonProvider(provider)
+                            }
+                        )
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, contentHorizontalPadding)
+                .padding(.vertical, 8)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: PopupResultLayoutPreferenceKey.self,
+                            value: PopupResultLayout(contentHeight: geo.size.height)
+                        )
+                    }
+                )
+            }
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: PopupResultLayoutPreferenceKey.self,
+                        value: PopupResultLayout(viewportHeight: geo.size.height)
+                    )
+                }
+            )
+            .frame(maxHeight: .infinity)
         }
     }
 
@@ -504,6 +925,7 @@ struct PopupView: View {
     private func copySourceAndClose() {
         let source = MarkdownSupport.removingAttachmentPlaceholders(editableText)
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        ClipboardWriteCoordinator.suppressNextChange(matching: source)
         NSPasteboard.general.clearContents()
         guard NSPasteboard.general.setString(source, forType: .string) else { return }
         onDismiss?()

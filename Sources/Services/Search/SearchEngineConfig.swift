@@ -1,3 +1,4 @@
+import Defaults
 import Foundation
 
 /// Built-in web search engine presets.
@@ -65,6 +66,27 @@ enum SearchTemplateValidationError: Error, Equatable, Hashable, Sendable {
     case unsupportedScheme(String?)
     case missingHost
     case placeholderInAuthority
+
+    /// User-facing Chinese validation error message for inline Settings feedback.
+    var errorMessage: String {
+        switch self {
+        case .emptyTemplate:
+            return "请输入自定义搜索 URL 模板，需包含 %s 或 {query} 占位符。"
+        case .containsControlOrWhitespace:
+            return "模板不能包含空格、换行或控制字符。"
+        case .missingPlaceholder:
+            return "模板必须包含 %s（或兼容别名 {query}）查询占位符。"
+        case .invalidURL:
+            return "URL 格式无效，请输入完整的 http:// 或 https:// 地址。"
+        case let .unsupportedScheme(scheme):
+            let label = scheme.map { "\($0):" } ?? "空协议"
+            return "仅支持 http:// 或 https:// 协议，已拒绝不安全协议（\(label)）。"
+        case .missingHost:
+            return "URL 缺少有效域名或主机地址。"
+        case .placeholderInAuthority:
+            return "占位符只能放在路径或查询参数中，不能用于域名或认证字段。"
+        }
+    }
 }
 
 /// Result of validating a search engine URL template.
@@ -76,12 +98,21 @@ enum SearchTemplateValidationResult: Equatable, Hashable, Sendable {
         if case .valid = self { return true }
         return false
     }
+
+    var errorMessage: String? {
+        if case let .invalid(error) = self {
+            return error.errorMessage
+        }
+        return nil
+    }
 }
 
 /// Search engine configuration supporting built-in presets and strictly validated
-/// `http`/`https` custom URL templates containing `%s`.
-struct SearchEngineConfig: Codable, Equatable, Hashable, Sendable {
+/// `http`/`https` custom URL templates containing `%s` (primary) or `{query}` (alias).
+struct SearchEngineConfig: Codable, Equatable, Hashable, Sendable, Defaults.Serializable {
     static let placeholder = "%s"
+    static let queryPlaceholderAlias = "{query}"
+    static let supportedPlaceholders: [String] = [placeholder, queryPlaceholderAlias]
     static let `default` = SearchEngineConfig(kind: .google, customTemplate: "")
 
     private static let allowedSchemes: Set<String> = ["http", "https"]
@@ -120,8 +151,19 @@ struct SearchEngineConfig: Codable, Equatable, Hashable, Sendable {
         return customTemplate
     }
 
+    /// Replace all supported placeholders (`%s` and `{query}`) with `replacement`.
+    private static func replacingPlaceholders(in template: String, with replacement: String) -> String {
+        template
+            .replacingOccurrences(of: placeholder, with: replacement)
+            .replacingOccurrences(of: queryPlaceholderAlias, with: replacement)
+    }
+
+    private static func containsSupportedPlaceholder(_ template: String) -> Bool {
+        template.contains(placeholder) || template.contains(queryPlaceholderAlias)
+    }
+
     /// Validate a URL template against the strict `http`/`https` allowlist, host requirement,
-    /// `%s` placeholder presence, and authority-injection guard.
+    /// `%s` or `{query}` placeholder presence, and authority-injection guard.
     static func validateTemplate(_ template: String) -> SearchTemplateValidationResult {
         let trimmed = template.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -134,11 +176,11 @@ struct SearchEngineConfig: Codable, Equatable, Hashable, Sendable {
             return .invalid(.containsControlOrWhitespace)
         }
 
-        guard trimmed.contains(placeholder) else {
+        guard containsSupportedPlaceholder(trimmed) else {
             return .invalid(.missingPlaceholder)
         }
 
-        let probeString = trimmed.replacingOccurrences(of: placeholder, with: sentinel)
+        let probeString = replacingPlaceholders(in: trimmed, with: sentinel)
         guard let components = URLComponents(string: probeString), components.url != nil else {
             return .invalid(.invalidURL)
         }
@@ -182,12 +224,12 @@ struct SearchEngineConfig: Codable, Equatable, Hashable, Sendable {
         let encodedQuery = percentEncodeQueryValue(trimmedQuery)
         guard !encodedQuery.isEmpty else { return nil }
 
-        let probeString = trimmedTemplate.replacingOccurrences(of: placeholder, with: sentinel)
+        let probeString = replacingPlaceholders(in: trimmedTemplate, with: sentinel)
         guard let expectedHost = URLComponents(string: probeString)?.host?.lowercased() else {
             return nil
         }
 
-        let finalString = trimmedTemplate.replacingOccurrences(of: placeholder, with: encodedQuery)
+        let finalString = replacingPlaceholders(in: trimmedTemplate, with: encodedQuery)
         guard let finalURL = URL(string: finalString),
               let finalComponents = URLComponents(url: finalURL, resolvingAgainstBaseURL: false),
               let finalScheme = finalComponents.scheme?.lowercased(),
@@ -204,5 +246,16 @@ struct SearchEngineConfig: Codable, Equatable, Hashable, Sendable {
     /// Build a search URL using the active engine configuration.
     func searchURL(for query: String) -> URL? {
         Self.buildSearchURL(template: activeTemplate, query: query)
+    }
+
+    /// Attempt to apply a custom template. When invalid, leaves `self` untouched so the
+    /// previously persisted valid configuration is never overwritten.
+    @discardableResult
+    mutating func applyCustomTemplate(_ candidate: String) -> SearchTemplateValidationResult {
+        let result = Self.validateTemplate(candidate)
+        guard result.isValid else { return result }
+        kind = .custom
+        customTemplate = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .valid
     }
 }

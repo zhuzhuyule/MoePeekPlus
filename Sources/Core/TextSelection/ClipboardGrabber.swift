@@ -46,7 +46,11 @@ enum ClipboardGrabber {
         _ read: @MainActor (NSPasteboard) -> Value?
     ) async -> Value? {
         guard await accessGate.acquire() else { return nil }
-        defer { accessGate.release() }
+        ClipboardWriteCoordinator.beginInternalOperation()
+        defer {
+            ClipboardWriteCoordinator.endInternalOperation()
+            accessGate.release()
+        }
 
         // Skip synthesizing ⌘C while a screenshot tool's capture overlay is on screen —
         // it would swallow the keypress as its own shortcut and abort the capture. See issue #67.

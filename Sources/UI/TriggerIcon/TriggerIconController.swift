@@ -5,7 +5,7 @@ import SwiftUI
 // MARK: - Container View with .inVisibleRect Tracking
 
 /// Hosts the SwiftUI capsule (`sizingOptions = []`) with a single `.inVisibleRect` tracking area
-/// so resizing between `42×42pt` (collapsed) and `260×46pt` (expanded) never leaves stale tracking rects.
+/// so resizing between collapsed ball and dynamic-width expanded capsule never leaves stale tracking rects.
 private final class TriggerCapsuleContainerView: NSView {
     var onMouseEntered: (() -> Void)?
     var onMouseExited: (() -> Void)?
@@ -49,21 +49,28 @@ private final class TriggerCapsuleContainerView: NSView {
 
 // MARK: - TriggerIconController
 
-/// Manages the lifecycle of the floating trigger ball / hover-expand 4-action light capsule.
+/// Manages the lifecycle of the floating trigger ball / hover-expand dynamic-width light capsule.
 @MainActor
 final class TriggerIconController {
-    /// Unified 4-action callback. Takes precedence when set; falls back to `onTranslateRequested` for `.translate`.
+    /// Unified slot action callback. Takes precedence when set; falls back to `onTranslateRequested` for `.translate`.
     var onActionRequested: ((PopupActionSlot, String) -> Void)?
     /// Invoked when the user clicks the collapsed trigger ball directly (Smart Mode entry).
     var onPrimaryClickRequested: ((String) -> Void)?
-    /// Invoked after clicking「复制」in selection-mode capsule: text has already been copied & capsule dismissed.
+    /// Invoked after clicking「复制」in capsule: text has already been copied & capsule dismissed.
     var onCopyAndDismissed: ((String) -> Void)?
+    /// Invoked after clicking「搜索」in capsule with a validated `http`/`https` URL.
+    var onSearchOpened: ((URL) -> Void)?
     /// Legacy translate-only callback kept for backward compatibility.
     var onTranslateRequested: ((String) -> Void)?
     var onDismissed: (() -> Void)?
 
     private let pasteboard: NSPasteboard
     private let suppressWindowOrdering: Bool
+    private let capsuleConfigProvider: @MainActor () -> CapsuleActionConfig
+    private let searchConfigProvider: @MainActor () -> SearchEngineConfig
+    private let urlOpener: @MainActor (URL) -> Bool
+    private let onPasteboardWrite: @MainActor (String) -> Void
+
     private var isHeadlessVisible = false
     private var lastTriggerWasPrimaryBall = false
 
@@ -83,10 +90,18 @@ final class TriggerIconController {
 
     init(
         pasteboard: NSPasteboard = .general,
-        suppressWindowOrdering: Bool = false
+        suppressWindowOrdering: Bool = false,
+        capsuleConfigProvider: @escaping @MainActor () -> CapsuleActionConfig = { Defaults[.capsuleActionConfig] },
+        searchConfigProvider: @escaping @MainActor () -> SearchEngineConfig = { Defaults[.searchEngineConfig] },
+        urlOpener: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) },
+        onPasteboardWrite: @escaping @MainActor (String) -> Void = { ClipboardWriteCoordinator.suppressNextChange(matching: $0) }
     ) {
         self.pasteboard = pasteboard
         self.suppressWindowOrdering = suppressWindowOrdering
+        self.capsuleConfigProvider = capsuleConfigProvider
+        self.searchConfigProvider = searchConfigProvider
+        self.urlOpener = urlOpener
+        self.onPasteboardWrite = onPasteboardWrite
     }
 
     /// Show the floating trigger near `point` with the captured selected text.
@@ -98,6 +113,7 @@ final class TriggerIconController {
         stateMachine = TriggerCapsuleStateMachine(mode: mode)
         viewModel = TriggerCapsuleViewModel()
         viewModel.context = context
+        viewModel.actionConfig = capsuleConfigProvider()
 
         let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -120,6 +136,10 @@ final class TriggerIconController {
             onCopyAndDismiss: { [weak self] in
                 self?.lastTriggerWasPrimaryBall = false
                 self?.send(.copyAndDismissClicked)
+            },
+            onSearchInBrowser: { [weak self] in
+                self?.lastTriggerWasPrimaryBall = false
+                self?.send(.searchClicked)
             }
         )
         let hosting = NSHostingView(rootView: rootView)
@@ -178,10 +198,26 @@ final class TriggerIconController {
         suppressWindowOrdering ? isHeadlessVisible : (panel?.isVisible ?? false)
     }
 
+    var testingPanelFrame: NSRect? {
+        panel?.frame
+    }
+
+    /// Testing hook to expand the capsule headlessly.
+    func triggerExpandForTesting() {
+        send(.mouseEntered)
+        send(.hoverDelayFired)
+    }
+
     /// Testing hook to trigger the selection-mode Copy & Dismiss action headlessly.
     func triggerCopyAndDismissForTesting() {
         send(.hoverDelayFired)
         send(.copyAndDismissClicked)
+    }
+
+    /// Testing hook to trigger the Search-in-Browser action headlessly.
+    func triggerSearchForTesting() {
+        send(.hoverDelayFired)
+        send(.searchClicked)
     }
 
     // MARK: - State Machine Driver
@@ -217,6 +253,8 @@ final class TriggerIconController {
             triggerAction(slot)
         case .copyAndDismiss:
             performCopyAndDismiss()
+        case .searchInBrowser:
+            performSearchInBrowser()
         }
     }
 
@@ -226,7 +264,8 @@ final class TriggerIconController {
         guard let panel else { return }
         let placement = TriggerCapsuleGeometry.expandedFrame(
             from: collapsedFrame,
-            visibleFrame: activeVisibleFrame
+            visibleFrame: activeVisibleFrame,
+            actionCount: viewModel.actions.count
         )
         viewModel.isExpanded = true
         panel.setFrame(placement.frame, display: !suppressWindowOrdering)
@@ -271,10 +310,28 @@ final class TriggerIconController {
         cleanup()
 
         if !text.isEmpty {
+            onPasteboardWrite(text)
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
         }
         onCopyAndDismissed?(text)
+        onDismissed?()
+    }
+
+    private func performSearchInBrowser() {
+        let text = currentText
+        cancelAllTimers()
+
+        if let panel {
+            panel.contentView = nil
+            panel.orderOut(nil)
+        }
+        cleanup()
+
+        if let url = searchConfigProvider().searchURL(for: text) {
+            _ = urlOpener(url)
+            onSearchOpened?(url)
+        }
         onDismissed?()
     }
 

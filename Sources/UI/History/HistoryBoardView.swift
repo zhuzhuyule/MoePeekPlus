@@ -314,6 +314,7 @@ struct HistoryBoardView: View {
     }
 
     private func copyText(_ text: String, toast: String) {
+        ClipboardWriteCoordinator.suppressNextChange(matching: text)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         onShowToast(toast)

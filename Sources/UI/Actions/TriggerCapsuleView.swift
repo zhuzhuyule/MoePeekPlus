@@ -5,27 +5,71 @@ final class TriggerCapsuleViewModel {
     var isExpanded = false
     var isBallHovered = false
     var context: TriggerCapsuleContext = .selection
+    var actionConfig: CapsuleActionConfig = .default
 
     var actions: [TriggerCapsuleAction] {
-        TriggerCapsuleAction.actions(for: context)
+        TriggerCapsuleAction.actions(for: context, config: actionConfig)
+    }
+
+    var expandedVisualSize: CGSize {
+        TriggerCapsuleMetrics.expandedVisualSize(forActionCount: actions.count)
+    }
+
+    var expandedWindowSize: CGSize {
+        TriggerCapsuleMetrics.expandedWindowSize(forActionCount: actions.count)
     }
 }
 
 /// Light floating trigger ball (`30×30pt` visual inside `42×42pt` panel) that expands on hover
-/// into a `248×34pt` 4-action light capsule (`260×46pt` panel):
-/// - Selection context: `[翻译 | 解释 | 询问 | 复制]`
-/// - Screenshot context: `[翻译 | 解释 | 询问 | 纯OCR]`
+/// into a dynamically sized light capsule driven by `CapsuleActionConfig`.
+/// Also supports `isPreview: true` so Settings can embed the exact production capsule live.
 struct TriggerCapsuleView: View {
     let viewModel: TriggerCapsuleViewModel
+    var isPreview: Bool = false
     let onPrimaryClick: () -> Void
     let onSelectAction: (PopupActionSlot) -> Void
     var onCopyAndDismiss: () -> Void = {}
+    var onSearchInBrowser: () -> Void = {}
 
     @State private var hoveredAction: TriggerCapsuleAction?
 
+    init(
+        viewModel: TriggerCapsuleViewModel,
+        isPreview: Bool = false,
+        onPrimaryClick: @escaping () -> Void = {},
+        onSelectAction: @escaping (PopupActionSlot) -> Void = { _ in },
+        onCopyAndDismiss: @escaping () -> Void = {},
+        onSearchInBrowser: @escaping () -> Void = {}
+    ) {
+        self.viewModel = viewModel
+        self.isPreview = isPreview
+        self.onPrimaryClick = onPrimaryClick
+        self.onSelectAction = onSelectAction
+        self.onCopyAndDismiss = onCopyAndDismiss
+        self.onSearchInBrowser = onSearchInBrowser
+    }
+
+    /// Convenience initializer for live preview mode in Settings.
+    init(
+        isPreview: Bool,
+        mode: CapsuleActionMode,
+        config: CapsuleActionConfig
+    ) {
+        let vm = TriggerCapsuleViewModel()
+        vm.isExpanded = true
+        vm.context = mode == .selection ? .selection : .screenshot
+        vm.actionConfig = config
+        self.init(viewModel: vm, isPreview: isPreview)
+    }
+
+    private var showsExpanded: Bool {
+        isPreview || viewModel.isExpanded
+    }
+
     var body: some View {
+        let expandedWindow = viewModel.expandedWindowSize
         ZStack {
-            if viewModel.isExpanded {
+            if showsExpanded {
                 expandedCapsule
             } else {
                 collapsedBall
@@ -33,11 +77,11 @@ struct TriggerCapsuleView: View {
         }
         .padding(TriggerCapsuleMetrics.shadowPadding)
         .frame(
-            width: viewModel.isExpanded
-                ? TriggerCapsuleMetrics.expandedWindowSize.width
+            width: showsExpanded
+                ? expandedWindow.width
                 : TriggerCapsuleMetrics.collapsedWindowSize.width,
-            height: viewModel.isExpanded
-                ? TriggerCapsuleMetrics.expandedWindowSize.height
+            height: showsExpanded
+                ? expandedWindow.height
                 : TriggerCapsuleMetrics.collapsedWindowSize.height
         )
         .preferredColorScheme(.light)
@@ -45,6 +89,7 @@ struct TriggerCapsuleView: View {
 
     private var collapsedBall: some View {
         Button {
+            guard !isPreview else { return }
             onPrimaryClick()
         } label: {
             ZStack {
@@ -76,6 +121,7 @@ struct TriggerCapsuleView: View {
 
     private var expandedCapsule: some View {
         let actions = viewModel.actions
+        let visualSize = TriggerCapsuleMetrics.expandedVisualSize(forActionCount: actions.count)
         return HStack(spacing: 0) {
             ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
                 if index > 0 {
@@ -87,10 +133,7 @@ struct TriggerCapsuleView: View {
             }
         }
         .padding(.horizontal, 4)
-        .frame(
-            width: TriggerCapsuleMetrics.expandedVisualSize.width,
-            height: TriggerCapsuleMetrics.expandedVisualSize.height
-        )
+        .frame(width: visualSize.width, height: visualSize.height)
         .background(
             Capsule(style: .continuous)
                 .fill(Color.white.opacity(0.97))
@@ -110,11 +153,14 @@ struct TriggerCapsuleView: View {
     private func capsuleActionButton(for action: TriggerCapsuleAction) -> some View {
         let isHovered = hoveredAction == action
         return Button {
+            guard !isPreview else { return }
             switch action {
             case let .slot(slot):
                 onSelectAction(slot)
             case .copyAndDismiss:
                 onCopyAndDismiss()
+            case .searchInBrowser:
+                onSearchInBrowser()
             }
         } label: {
             HStack(spacing: 3) {

@@ -29,6 +29,7 @@ enum PopupPanelShortcut: Equatable, Sendable {
     case copyAndClose                      // ⌘↵
     case togglePin                         // ⌘P
     case toggleSourceCollapsed             // ⌘E
+    case focusLookupInput                  // ⌘L
 
     /// Pure keyCode + modifier matcher (uses hardware keyCodes so Shift+digit works across layouts).
     static func match(
@@ -76,6 +77,8 @@ enum PopupPanelShortcut: Equatable, Sendable {
             return .togglePin
         case ("e", false):
             return .toggleSourceCollapsed
+        case ("l", false):
+            return .focusLookupInput
         default:
             return nil
         }
@@ -149,10 +152,19 @@ final class PopupPanel: NSPanel {
         return true
     }
 
-    func focusSourceInput() {
+    func configureMinimumSize(forLookupMode isLookupMode: Bool) {
+        minSize = isLookupMode
+            ? CGSize(width: PopupPanelSizing.lookupMinWidth, height: 120)
+            : CGSize(width: 280, height: 200)
+    }
+
+    func focusSourceInput(selectAll: Bool = false) {
         if let contentView, let textView = findSourceInputTextView(in: contentView) {
             makeKey()
             _ = makeFirstResponder(textView)
+            if selectAll {
+                textView.selectAll(nil)
+            }
             return
         }
         pendingSourceInputFocus = true

@@ -1,47 +1,17 @@
 import AppKit
-import Defaults
-import SwiftUI
 
+/// Pure AppKit entry point so MoePeekPlus owns a single native `NSStatusItem` via
+/// `StatusBarController` (no duplicate SwiftUI `MenuBarExtra` and no SwiftUI `Settings`
+/// scene resetting `NSApp` activation policy).
 @main
-struct MoePeekPlusApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-
-    @Default(.menuBarIconStyle) private var menuBarIconStyle
-    @Default(.menuBarCustomIconSource) private var customIconSource
-    @Default(.menuBarCustomSymbolName) private var customSymbolName
-    @Default(.menuBarCustomIconIsTemplate) private var customIconIsTemplate
-    @Default(.menuBarCustomIconRevision) private var customIconRevision
-
-    var body: some Scene {
-        MenuBarExtra {
-            MenuItemView(appDelegate: appDelegate)
-        } label: {
-            menuBarLabel
-                // `.id` forces the label to rebuild when the user replaces the custom icon file.
-                .id(customIconRevision)
-        }
-    }
-
-    @ViewBuilder
-    private var menuBarLabel: some View {
-        switch menuBarIconStyle {
-        case .filled:
-            Image(systemName: MenuBarIconCatalog.defaultSymbol)
-        case .custom:
-            switch customIconSource {
-            case .symbol:
-                if NSImage(systemSymbolName: customSymbolName, accessibilityDescription: nil) != nil {
-                    Image(systemName: customSymbolName)
-                } else {
-                    Image(systemName: MenuBarIconCatalog.defaultSymbol)
-                }
-            case .image:
-                if let nsImage = MenuBarIconStore.loadCustomIcon(isTemplate: customIconIsTemplate) {
-                    Image(nsImage: nsImage)
-                } else {
-                    Image(systemName: MenuBarIconCatalog.defaultSymbol)
-                }
-            }
+enum MoePeekPlusApp {
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) {
+            app.run()
         }
     }
 }

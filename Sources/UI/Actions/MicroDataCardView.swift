@@ -49,6 +49,7 @@ struct MicroDataCardView: View {
                 .frame(maxWidth: 220, alignment: .leading)
 
             Button {
+                ClipboardWriteCoordinator.suppressNextChange(matching: item.copyValue)
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.copyValue, forType: .string)
                 onCopy(item.copyValue)

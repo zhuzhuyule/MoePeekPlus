@@ -1,0 +1,389 @@
+import AppKit
+import Defaults
+import KeyboardShortcuts
+
+/// Pure, testable descriptor for the native `NSStatusItem` left-click menu structure
+/// (strictly 3 groups, ≤ 8 top-level clickable items, shortcut hints, and 6pt clipboard status dot).
+enum StatusBarMenuSpec {
+    static let dotDiameter: CGFloat = 6
+    static let dotOffHex = "#94A3B8"
+    static let dotOnHex = "#059669"
+
+    static let dotOffColor = NSColor(
+        red: 0x94 / 255.0,
+        green: 0xA3 / 255.0,
+        blue: 0xB8 / 255.0,
+        alpha: 1.0
+    )
+    static let dotOnColor = NSColor(
+        red: 0x05 / 255.0,
+        green: 0x96 / 255.0,
+        blue: 0x69 / 255.0,
+        alpha: 1.0
+    )
+
+    static func dotHex(isEnabled: Bool) -> String {
+        isEnabled ? dotOnHex : dotOffHex
+    }
+
+    static func statusDotImage(isEnabled: Bool) -> NSImage {
+        let canvasSize = NSSize(width: 14, height: 14)
+        let color = isEnabled ? dotOnColor : dotOffColor
+        let image = NSImage(size: canvasSize, flipped: false) { rect in
+            let dotRect = NSRect(
+                x: (rect.width - dotDiameter) / 2,
+                y: (rect.height - dotDiameter) / 2,
+                width: dotDiameter,
+                height: dotDiameter
+            )
+            color.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    /// Maps a `KeyboardShortcuts.Shortcut` to `(keyEquivalent, modifierMask)` for `NSMenuItem`.
+    static func menuShortcut(for name: KeyboardShortcuts.Name) -> (keyEquivalent: String, modifiers: NSEvent.ModifierFlags)? {
+        guard let shortcut = KeyboardShortcuts.getShortcut(for: name),
+              let keyChar = keyEquivalentCharacter(for: shortcut.key)
+        else { return nil }
+        return (keyChar, shortcut.modifiers)
+    }
+
+    private static func keyEquivalentCharacter(for key: KeyboardShortcuts.Key?) -> String? {
+        guard let key else { return nil }
+        switch key {
+        case .a: return "a"
+        case .b: return "b"
+        case .c: return "c"
+        case .d: return "d"
+        case .e: return "e"
+        case .f: return "f"
+        case .g: return "g"
+        case .h: return "h"
+        case .i: return "i"
+        case .j: return "j"
+        case .k: return "k"
+        case .l: return "l"
+        case .m: return "m"
+        case .n: return "n"
+        case .o: return "o"
+        case .p: return "p"
+        case .q: return "q"
+        case .r: return "r"
+        case .s: return "s"
+        case .t: return "t"
+        case .u: return "u"
+        case .v: return "v"
+        case .w: return "w"
+        case .x: return "x"
+        case .y: return "y"
+        case .z: return "z"
+        case .zero: return "0"
+        case .one: return "1"
+        case .two: return "2"
+        case .three: return "3"
+        case .four: return "4"
+        case .five: return "5"
+        case .six: return "6"
+        case .seven: return "7"
+        case .eight: return "8"
+        case .nine: return "9"
+        default: return nil
+        }
+    }
+}
+
+/// Native macOS `NSStatusItem` controller replacing SwiftUI `MenuBarExtra`.
+/// - Left-click opens a strictly 3-group, 7-item (≤ 8) Aqua light menu with shortcut hints and
+///   a 6pt clipboard-monitor status dot (`#94A3B8` off / `#059669` on).
+/// - Right-click dispatches immediately with zero menu flash to `openSettings` (default) or `openLookup`.
+/// - Automatically syncs custom menu bar icon preferences (`menuBarIconStyle` / `menuBarCustomIcon*`).
+@MainActor
+final class StatusBarController: NSObject, NSMenuDelegate {
+    struct Actions {
+        var onScreenshotOCR: @MainActor () -> Void
+        var onOpenLookup: @MainActor () -> Void
+        var onTranslateClipboardOnce: @MainActor () -> Void
+        var onToggleClipboardMonitor: @MainActor () -> Void
+        var onOpenHistory: @MainActor () -> Void
+        var onOpenSettings: @MainActor () -> Void
+        var onQuit: @MainActor () -> Void
+    }
+
+    private var statusItem: NSStatusItem?
+    private let actions: Actions
+    private let isClipboardMonitorEnabled: @MainActor () -> Bool
+    private let rightClickActionProvider: @MainActor () -> MenuBarRightClickAction
+    private var iconObservationTask: Task<Void, Never>?
+
+    init(
+        installStatusItem: Bool = true,
+        isClipboardMonitorEnabled: @escaping @MainActor () -> Bool = { Defaults[.clipboardMonitorEnabled] },
+        rightClickActionProvider: @escaping @MainActor () -> MenuBarRightClickAction = { Defaults[.menuBarRightClickAction] },
+        actions: Actions
+    ) {
+        self.actions = actions
+        self.isClipboardMonitorEnabled = isClipboardMonitorEnabled
+        self.rightClickActionProvider = rightClickActionProvider
+        super.init()
+
+        if installStatusItem {
+            setupStatusItem()
+            observeIconChanges()
+        }
+    }
+
+    deinit {
+        iconObservationTask?.cancel()
+    }
+
+    func tearDown() {
+        iconObservationTask?.cancel()
+        iconObservationTask = nil
+        if let statusItem {
+            NSStatusBar.system.removeStatusItem(statusItem)
+            self.statusItem = nil
+        }
+    }
+
+    // MARK: - Status Item Setup & Icon Sync
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.appearance = NSAppearance(named: .aqua)
+            button.target = self
+            button.action = #selector(handleStatusItemButtonClick(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.toolTip = AppIdentity.displayName
+        }
+        statusItem = item
+        refreshStatusBarIcon()
+    }
+
+    private func observeIconChanges() {
+        iconObservationTask?.cancel()
+        iconObservationTask = Task { @MainActor [weak self] in
+            for await _ in Defaults.updates(
+                .menuBarIconStyle,
+                .menuBarCustomIconSource,
+                .menuBarCustomSymbolName,
+                .menuBarCustomIconIsTemplate,
+                .menuBarCustomIconRevision
+            ) {
+                guard !Task.isCancelled else { break }
+                self?.refreshStatusBarIcon()
+            }
+        }
+    }
+
+    func refreshStatusBarIcon() {
+        guard let button = statusItem?.button else { return }
+        button.appearance = NSAppearance(named: .aqua)
+        button.image = Self.resolveStatusBarImage()
+    }
+
+    static func resolveStatusBarImage(
+        style: MenuBarIconStyle = Defaults[.menuBarIconStyle],
+        customSource: MenuBarCustomIconSource = Defaults[.menuBarCustomIconSource],
+        customSymbolName: String = Defaults[.menuBarCustomSymbolName],
+        customIconIsTemplate: Bool = Defaults[.menuBarCustomIconIsTemplate]
+    ) -> NSImage? {
+        switch style {
+        case .filled:
+            return symbolImage(named: MenuBarIconCatalog.defaultSymbol)
+        case .custom:
+            switch customSource {
+            case .symbol:
+                if let custom = symbolImage(named: customSymbolName) {
+                    return custom
+                }
+                return symbolImage(named: MenuBarIconCatalog.defaultSymbol)
+            case .image:
+                if let customImage = MenuBarIconStore.loadCustomIcon(isTemplate: customIconIsTemplate) {
+                    return customImage
+                }
+                return symbolImage(named: MenuBarIconCatalog.defaultSymbol)
+            }
+        }
+    }
+
+    private static func symbolImage(named name: String) -> NSImage? {
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: AppIdentity.displayName) else {
+            return nil
+        }
+        img.isTemplate = true
+        return img
+    }
+
+    // MARK: - Click Dispatch (Left Menu / Right Direct Action)
+
+    @objc private func handleStatusItemButtonClick(_ sender: Any?) {
+        let currentEvent = NSApp.currentEvent
+        let isRightClick: Bool
+        if let event = currentEvent {
+            isRightClick = event.type == .rightMouseUp
+                || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
+        } else {
+            isRightClick = false
+        }
+        handleClick(isRightClick: isRightClick)
+    }
+
+    /// Deterministic click entrypoint (directly unit-testable without status bar UI).
+    /// Returns `true` if a right-click direct action executed (no menu shown),
+    /// or `false` if left-click menu path was taken.
+    @discardableResult
+    func handleClick(isRightClick: Bool) -> Bool {
+        if isRightClick {
+            performRightClickAction()
+            return true
+        }
+        presentLeftClickMenu()
+        return false
+    }
+
+    /// Execute the configured right-click action immediately with zero menu flash.
+    func performRightClickAction(_ overrideAction: MenuBarRightClickAction? = nil) {
+        let action = overrideAction ?? rightClickActionProvider()
+        switch action {
+        case .openSettings:
+            actions.onOpenSettings()
+        case .openLookup:
+            actions.onOpenLookup()
+        }
+    }
+
+    private func presentLeftClickMenu() {
+        guard let statusItem, let button = statusItem.button else { return }
+        let menu = buildMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+        button.performClick(nil)
+    }
+
+    nonisolated func menuDidClose(_ menu: NSMenu) {
+        let closedID = ObjectIdentifier(menu)
+        MainActor.assumeIsolated {
+            if let currentMenu = self.statusItem?.menu, ObjectIdentifier(currentMenu) == closedID {
+                self.statusItem?.menu = nil
+            }
+        }
+    }
+
+    // MARK: - Left-Click Menu Construction (3 Groups, 7 Top-Level Items ≤ 8)
+
+    func buildMenu() -> NSMenu {
+        let menu = NSMenu(title: AppIdentity.displayName)
+        menu.appearance = NSAppearance(named: .aqua)
+        menu.autoenablesItems = false
+
+        // Group 1: 动作区 (4 items)
+        let ocrItem = makeItem(
+            title: String(localized: "截图 OCR"),
+            action: #selector(triggerScreenshotOCR),
+            shortcutName: .ocrScreenshot
+        )
+        let lookupItem = makeItem(
+            title: String(localized: "输入查词"),
+            action: #selector(triggerOpenLookup),
+            shortcutName: .inputTranslation
+        )
+        let clipboardOnceItem = makeItem(
+            title: String(localized: "单次翻译剪贴板"),
+            action: #selector(triggerTranslateClipboardOnce),
+            shortcutName: .clipboardTranslation
+        )
+
+        let monitorEnabled = isClipboardMonitorEnabled()
+        let monitorTitle = monitorEnabled
+            ? String(localized: "监听剪贴板（已开启）")
+            : String(localized: "监听剪贴板（已关闭）")
+        let monitorItem = NSMenuItem(
+            title: monitorTitle,
+            action: #selector(triggerToggleClipboardMonitor),
+            keyEquivalent: ""
+        )
+        monitorItem.target = self
+        monitorItem.isEnabled = true
+        monitorItem.image = StatusBarMenuSpec.statusDotImage(isEnabled: monitorEnabled)
+        monitorItem.state = monitorEnabled ? .on : .off
+        monitorItem.representedObject = StatusBarMenuSpec.dotHex(isEnabled: monitorEnabled)
+
+        menu.addItem(ocrItem)
+        menu.addItem(lookupItem)
+        menu.addItem(clipboardOnceItem)
+        menu.addItem(monitorItem)
+
+        // Divider 1
+        menu.addItem(.separator())
+
+        // Group 2: 回顾区 (1 item)
+        let historyItem = NSMenuItem(
+            title: String(localized: "最近历史"),
+            action: #selector(triggerOpenHistory),
+            keyEquivalent: ""
+        )
+        historyItem.target = self
+        historyItem.isEnabled = true
+        menu.addItem(historyItem)
+
+        // Divider 2
+        menu.addItem(.separator())
+
+        // Group 3: 系统区 (2 items)
+        let settingsItem = NSMenuItem(
+            title: String(localized: "偏好设置…"),
+            action: #selector(triggerOpenSettings),
+            keyEquivalent: ","
+        )
+        settingsItem.keyEquivalentModifierMask = [.command]
+        settingsItem.target = self
+        settingsItem.isEnabled = true
+        menu.addItem(settingsItem)
+
+        let quitItem = NSMenuItem(
+            title: String(localized: "退出 MoePeekPlus"),
+            action: #selector(triggerQuit),
+            keyEquivalent: "q"
+        )
+        quitItem.keyEquivalentModifierMask = [.command]
+        quitItem.target = self
+        quitItem.isEnabled = true
+        menu.addItem(quitItem)
+
+        return menu
+    }
+
+    private func makeItem(
+        title: String,
+        action: Selector,
+        shortcutName: KeyboardShortcuts.Name
+    ) -> NSMenuItem {
+        let shortcut = StatusBarMenuSpec.menuShortcut(for: shortcutName)
+        let item = NSMenuItem(
+            title: title,
+            action: action,
+            keyEquivalent: shortcut?.keyEquivalent ?? ""
+        )
+        if let modifiers = shortcut?.modifiers {
+            item.keyEquivalentModifierMask = modifiers
+        }
+        item.target = self
+        item.isEnabled = true
+        return item
+    }
+
+    // MARK: - Selectors
+
+    @objc private func triggerScreenshotOCR() { actions.onScreenshotOCR() }
+    @objc private func triggerOpenLookup() { actions.onOpenLookup() }
+    @objc private func triggerTranslateClipboardOnce() { actions.onTranslateClipboardOnce() }
+    @objc private func triggerToggleClipboardMonitor() { actions.onToggleClipboardMonitor() }
+    @objc private func triggerOpenHistory() { actions.onOpenHistory() }
+    @objc private func triggerOpenSettings() { actions.onOpenSettings() }
+    @objc private func triggerQuit() { actions.onQuit() }
+}

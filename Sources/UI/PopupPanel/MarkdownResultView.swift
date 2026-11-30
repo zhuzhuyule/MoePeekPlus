@@ -44,6 +44,7 @@ struct MarkdownResultView: View {
             }
         } else {
             Button {
+                ClipboardWriteCoordinator.suppressNextChange(matching: placeholder.url.absoluteString)
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(placeholder.url.absoluteString, forType: .string)
             } label: {

@@ -9,7 +9,7 @@ struct P0IsolationAndLightThemeTests {
     @Test func appIdentityAndNamespacesAreIsolatedFromUpstreamMoePeek() {
         #expect(AppIdentity.bundleIdentifier == "com.zac.MoePeekPlus")
         #expect(AppIdentity.displayName == "MoePeekPlus")
-        #expect(AppIdentity.urlScheme == "mopeekplus")
+        #expect(AppIdentity.urlScheme == "moepeekplus")
         #expect(AppIdentity.keychainService == "com.zac.MoePeekPlus")
         #expect(AppIdentity.applicationSupportFolderName == "MoePeekPlus")
         #expect(AppIdentity.ocrTempFilePrefix == "moepeekplus_ocr_")
@@ -17,7 +17,7 @@ struct P0IsolationAndLightThemeTests {
         #expect(KeychainHelper.service == "com.zac.MoePeekPlus")
         #expect(MenuBarIconStore.storageFolderName == "MoePeekPlus")
         #expect(ScreenCaptureOCR.tempFilePrefix == "moepeekplus_ocr_")
-        #expect(AppDelegate.urlScheme == "mopeekplus")
+        #expect(AppDelegate.urlScheme == "moepeekplus")
         #expect(SwapLanguagesShortcut.didChangeNotification.rawValue == "com.zac.MoePeekPlus.SwapLanguagesShortcutDidChange")
     }
 
@@ -31,7 +31,7 @@ struct P0IsolationAndLightThemeTests {
         let urlTypes = try #require(info["CFBundleURLTypes"] as? [[String: Any]])
         let schemes = urlTypes.flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }
         let names = urlTypes.compactMap { $0["CFBundleURLName"] as? String }
-        #expect(schemes == ["mopeekplus"])
+        #expect(schemes == ["moepeekplus", "mopeekplus"])
         #expect(names == ["com.zac.MoePeekPlus"])
 
         let ats = try #require(info["NSAppTransportSecurity"] as? [String: Any])
