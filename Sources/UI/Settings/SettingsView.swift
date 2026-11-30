@@ -14,6 +14,7 @@ struct SettingsView: View {
         case .general: return 840
         case .excludedApps: return 480
         case .services: return 580
+        case .modelRouting: return 540
         case .providerOrder: return 520
         case .audio: return 520
         case .about: return 420
@@ -39,6 +40,12 @@ struct SettingsView: View {
                     Label("Services", systemImage: "globe")
                 }
                 .tag(SettingsTab.services)
+
+            ModelRoutingSettingsView(registry: registry)
+                .tabItem {
+                    Label("模型路由", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                .tag(SettingsTab.modelRouting)
 
             ProviderOrderSettingsView(registry: registry)
                 .tabItem {

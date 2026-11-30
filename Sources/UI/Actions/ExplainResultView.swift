@@ -34,6 +34,10 @@ struct ExplainResultView: View {
 
                     Spacer()
 
+                    ModelTierToggleView(activeTier: coordinator.explainTier) { tier in
+                        coordinator.switchExplainTier(tier)
+                    }
+
                     if coordinator.explainState.isStreaming {
                         Button {
                             coordinator.stopActionStreaming()
@@ -77,6 +81,21 @@ struct ExplainResultView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
+
+                if let notice = coordinator.tierFallbackNotice, !notice.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 10))
+                        Text(notice)
+                            .font(.system(size: 10.5))
+                            .lineLimit(2)
+                    }
+                    .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(LightThemeTokens.fallbackBannerBackground)
+                }
 
                 Divider()
                     .padding(.horizontal, 10)

@@ -292,6 +292,24 @@ struct PopupView: View {
         // Provider results
         ScrollView {
             VStack(spacing: 6) {
+                if let notice = coordinator.tierFallbackNotice, !notice.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 10))
+                        Text(notice)
+                            .font(.system(size: 10.5))
+                    }
+                    .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(LightThemeTokens.fallbackBannerBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(LightThemeTokens.fallbackBannerBorder, lineWidth: 1)
+                    )
+                }
+
                 ForEach(coordinator.activeSlots, id: \.id) { provider in
                     if let state = coordinator.providerStates[provider.id] {
                         ProviderResultCard(
@@ -313,6 +331,18 @@ struct PopupView: View {
                             attachments: coordinator.sourceAttachments
                         )
                     }
+                }
+
+                if !coordinator.comparisonCandidates.isEmpty {
+                    ComparisonTranslateBarView(
+                        candidates: coordinator.comparisonCandidates,
+                        activeComparisonIDs: coordinator.comparisonProviderIDs,
+                        onToggleProvider: { provider in
+                            expandedProviders.insert(provider.id)
+                            coordinator.toggleComparisonProvider(provider)
+                        }
+                    )
+                    .padding(.top, 2)
                 }
             }
             .padding(.horizontal, contentHorizontalPadding)

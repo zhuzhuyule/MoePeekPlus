@@ -227,6 +227,10 @@ struct AskResultView: View {
 
                 Spacer()
 
+                ModelTierToggleView(activeTier: coordinator.askTier) { tier in
+                    coordinator.switchAskTier(tier)
+                }
+
                 if !coordinator.askSummaryState.isStreaming {
                     Button {
                         coordinator.startAskSummary(forceRefresh: true)
@@ -253,6 +257,21 @@ struct AskResultView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
+
+            if let notice = coordinator.tierFallbackNotice, !notice.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 10))
+                    Text(notice)
+                        .font(.system(size: 10.5))
+                        .lineLimit(2)
+                }
+                .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(LightThemeTokens.fallbackBannerBackground)
+            }
 
             Divider()
                 .padding(.horizontal, 10)

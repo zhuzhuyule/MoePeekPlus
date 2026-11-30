@@ -140,6 +140,11 @@ final class TranslationCoordinator {
     private(set) var smartDecision: SmartIntentDecision?
     private(set) var activePromptStyle: SmartPromptStyle = .standard
     private(set) var microDataItems: [LocalMicroDataItem] = []
+    private(set) var explainTier: ModelTier = .fast
+    private(set) var askTier: ModelTier = .fast
+    private(set) var tierFallbackNotice: String?
+    private(set) var comparisonProviderIDs: Set<String> = []
+    private var primarySlotIDs: Set<String> = []
 
     /// Tracks whether any Explain or Ask LLM stream is currently in-flight.
     var isActionStreaming: Bool {
@@ -161,6 +166,7 @@ final class TranslationCoordinator {
     private let metadataService: ModelMetadataService
     private let frontmostBundleIDProvider: @MainActor () -> String?
     private let historyStore: ActionHistoryStore?
+    private let modelTierConfigProvider: @MainActor () -> ModelTierConfig
     private var currentSourceKind: HistorySourceKind = .selection
     private var recordedHistoryGeneration: Int = -1
 
@@ -185,7 +191,8 @@ final class TranslationCoordinator {
         frontmostBundleIDProvider: @escaping @MainActor () -> String? = {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         },
-        historyStore: ActionHistoryStore? = nil
+        historyStore: ActionHistoryStore? = nil,
+        modelTierConfigProvider: @escaping @MainActor () -> ModelTierConfig = { ModelTierConfig.fromDefaults() }
     ) {
         self.permissionManager = permissionManager
         self.registry = registry
@@ -198,6 +205,7 @@ final class TranslationCoordinator {
         self.metadataService = metadataService
         self.frontmostBundleIDProvider = frontmostBundleIDProvider
         self.historyStore = historyStore
+        self.modelTierConfigProvider = modelTierConfigProvider
     }
 
     // MARK: - Public Actions (Legacy + Phase 1)
@@ -839,7 +847,9 @@ final class TranslationCoordinator {
             return
         }
 
-        guard let provider = resolveActionLLMProvider(allowAskOverride: false) else {
+        let resolution = resolveActionLLMResolution(tier: explainTier, allowAskOverride: false)
+        tierFallbackNotice = resolution.fallbackNotice
+        guard let provider = resolution.provider else {
             explainModelName = ""
             explainState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
             return
@@ -892,7 +902,9 @@ final class TranslationCoordinator {
     }
 
     func startAskSummary(forceRefresh: Bool = false) {
-        guard let provider = resolveActionLLMProvider(allowAskOverride: true) else {
+        let resolution = resolveActionLLMResolution(tier: askTier, allowAskOverride: true)
+        tierFallbackNotice = resolution.fallbackNotice
+        guard let provider = resolution.provider else {
             askModelName = ""
             visionGuardState = nil
             askSummaryState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
@@ -1009,7 +1021,9 @@ final class TranslationCoordinator {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
 
-        guard let provider = resolveActionLLMProvider(allowAskOverride: true) else {
+        let resolution = resolveActionLLMResolution(tier: askTier, allowAskOverride: true)
+        tierFallbackNotice = resolution.fallbackNotice
+        guard let provider = resolution.provider else {
             askTurns.append(AskTurn(
                 question: question,
                 answer: .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务。"))
@@ -1158,7 +1172,23 @@ final class TranslationCoordinator {
         targetLanguage = resolveTargetLanguage(detected: detectedLanguage)
         phase = .active
 
-        let providers = registry.enabledSlots
+        comparisonProviderIDs = []
+        let tierConfig = modelTierConfigProvider()
+        let translationResolution = ModelTierRouter.resolve(
+            tier: .translation,
+            config: tierConfig,
+            in: registry,
+            requireLLM: false
+        )
+        tierFallbackNotice = translationResolution.fallbackNotice
+
+        let providers: [any TranslationProvider]
+        if let dedicated = translationResolution.provider, !translationResolution.didFallback {
+            providers = [dedicated]
+        } else {
+            providers = registry.enabledSlots
+        }
+        primarySlotIDs = Set(providers.map(\.id))
         activeSlots = providers
         translationGeneration += 1
         guard !providers.isEmpty else {
@@ -1313,19 +1343,71 @@ final class TranslationCoordinator {
 
     // MARK: - Private Action Streaming Helpers
 
-    func resolveActionLLMProvider(allowAskOverride: Bool) -> (any TranslationProvider)? {
+    func switchExplainTier(_ tier: ModelTier) {
+        guard tier == .fast || tier == .advanced else { return }
+        explainTier = tier
+        if activeAction == .explain, !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            startExplain(forceRefresh: false)
+        }
+    }
+
+    func switchAskTier(_ tier: ModelTier) {
+        guard tier == .fast || tier == .advanced else { return }
+        askTier = tier
+        askProviderOverrideID = nil
+        if activeAction == .ask {
+            startAskSummary(forceRefresh: false)
+        }
+    }
+
+    /// Candidates for concurrent one-click「+ 对比翻译」in the Translate slot.
+    var comparisonCandidates: [any TranslationProvider] {
+        ModelTierRouter.comparisonCandidates(in: registry, primarySlotIDs: primarySlotIDs)
+    }
+
+    /// Concurrently appends or removes a comparison translation provider without restarting primary slots.
+    func toggleComparisonProvider(_ provider: any TranslationProvider) {
+        guard phase == .active, activeAction == .translate else { return }
+        let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if comparisonProviderIDs.contains(provider.id) {
+            activeTasks[provider.id]?.cancel()
+            activeTasks.removeValue(forKey: provider.id)
+            comparisonProviderIDs.remove(provider.id)
+            activeSlots.removeAll { $0.id == provider.id }
+            providerStates.removeValue(forKey: provider.id)
+            return
+        }
+
+        comparisonProviderIDs.insert(provider.id)
+        if !activeSlots.contains(where: { $0.id == provider.id }) {
+            activeSlots.append(provider)
+        }
+        providerStates[provider.id] = .waiting
+        launchProvider(provider, text: trimmed, from: detectedLanguage, to: targetLanguage)
+    }
+
+    func resolveActionLLMResolution(tier: ModelTier, allowAskOverride: Bool) -> ModelTierResolution {
         if allowAskOverride, let overrideID = askProviderOverrideID {
             if let slot = registry.enabledSlots.first(where: { $0.id == overrideID && $0.isConfigured }) {
-                return slot
+                return ModelTierResolution(provider: slot, resolvedTier: tier, didFallback: false, fallbackNotice: nil)
             }
             if let direct = registry.providers.first(where: { $0.id == overrideID && $0.isConfigured }) {
-                return direct
+                return ModelTierResolution(provider: direct, resolvedTier: tier, didFallback: false, fallbackNotice: nil)
             }
         }
-        if let enabledLLM = registry.enabledSlots.first(where: { $0.acceptsMarkdownInput && $0.isConfigured }) {
-            return enabledLLM
-        }
-        return registry.providers.first(where: { $0.acceptsMarkdownInput && $0.isConfigured })
+        return ModelTierRouter.resolve(
+            tier: tier,
+            config: modelTierConfigProvider(),
+            in: registry,
+            requireLLM: true
+        )
+    }
+
+    func resolveActionLLMProvider(allowAskOverride: Bool) -> (any TranslationProvider)? {
+        let tier = allowAskOverride ? askTier : explainTier
+        return resolveActionLLMResolution(tier: tier, allowAskOverride: allowAskOverride).provider
     }
 
     private func streamIntoExplain(

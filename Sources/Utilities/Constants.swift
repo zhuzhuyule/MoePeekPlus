@@ -163,6 +163,7 @@ enum SettingsTab: String, Defaults.Serializable {
     case general
     case excludedApps
     case services
+    case modelRouting
     case providerOrder
     case audio
     case about
@@ -380,6 +381,11 @@ extension Defaults.Keys {
     // Local Action History (Phase 1.5 FIFO)
     static let historyMaxCount = Key<Int>("historyMaxCount", default: 50)
     static let historyPaused = Key<Bool>("historyPaused", default: false)
+
+    // 3-Tier Model Routing (Phase 1.5 Module D)
+    static let modelRouteFast = Key<ModelRouteTarget?>("modelRouteFast", default: nil)
+    static let modelRouteAdvanced = Key<ModelRouteTarget?>("modelRouteAdvanced", default: nil)
+    static let modelRouteTranslation = Key<ModelRouteTarget?>("modelRouteTranslation", default: nil)
 
     // Popup panel last dragged position (used when popupRememberPosition is enabled).
     // We persist the top-left corner so the visual position stays anchored even when the
