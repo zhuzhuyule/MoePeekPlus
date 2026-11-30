@@ -192,6 +192,141 @@ final class GatewayOCRAndKeychainTests: XCTestCase {
         XCTAssertEqual(store.secret(forKey: "provider_openai_apiKey"), "")
     }
 
+    func testOpenAIAndAnthropicSettingsViewsPreserveKeychainSecretsOnMount() {
+        let testProviderID = "openai_regression_\(UUID().uuidString.prefix(8))"
+        let openAI = OpenAICompatibleProvider(
+            id: testProviderID,
+            displayName: "OpenAI Regression",
+            defaultBaseURL: "https://api.openai.com/v1",
+            defaultModel: "gpt-4o-mini"
+        )
+        let anthropic = AnthropicProvider()
+        let previousAnthropicKey = anthropic.rawAPIKey
+
+        defer {
+            openAI.setAPIKey("")
+            OpenAICompatibleProvider.cleanupDefaults(for: testProviderID)
+            anthropic.setAPIKey(previousAnthropicKey)
+        }
+
+        let expectedOpenAIKey = "sk-openai-keychain-preserved-123"
+        let expectedAnthropicKey = "sk-ant-keychain-preserved-456"
+        openAI.setAPIKey(expectedOpenAIKey)
+        anthropic.setAPIKey(expectedAnthropicKey)
+
+        // Confirm plaintext keys are absent from UserDefaults persistent domain (Defaults.Key only
+        // registers "" in the volatile registration domain, which previously caused
+        // Defaults.publisher(provider.apiKeyKey) to emit "" on mount and wipe Keychain).
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let persistent = UserDefaults.standard.persistentDomain(forName: bundleID) ?? [:]
+            XCTAssertNil(persistent["provider_\(testProviderID)_apiKey"])
+            XCTAssertNil(persistent["provider_anthropic_apiKey"])
+        }
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "provider_\(testProviderID)_apiKey") ?? "", "")
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "provider_anthropic_apiKey") ?? "", "")
+
+        let views: [AnyView] = [
+            AnyView(OpenAIConfigFields(provider: openAI, compact: false)),
+            AnyView(OpenAIConfigFields(provider: openAI, compact: true)),
+            AnyView(AnthropicSettingsView())
+        ]
+
+        // Mount offscreen without ordering any window on screen (zero desktop interference).
+        var offscreenWindows: [NSWindow] = []
+        for view in views {
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: 520, height: 420)
+            let window = NSWindow(
+                contentRect: NSRect(x: -10000, y: -10000, width: 520, height: 420),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: true
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = hosting
+            hosting.layoutSubtreeIfNeeded()
+            offscreenWindows.append(window)
+        }
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        for window in offscreenWindows {
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        offscreenWindows.removeAll()
+
+        XCTAssertEqual(openAI.rawAPIKey, expectedOpenAIKey, "OpenAIConfigFields must not wipe Keychain API key on mount")
+        XCTAssertEqual(anthropic.rawAPIKey, expectedAnthropicKey, "AnthropicSettingsView must not wipe Keychain API key on mount")
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let persistent = UserDefaults.standard.persistentDomain(forName: bundleID) ?? [:]
+            XCTAssertNil(persistent["provider_\(testProviderID)_apiKey"])
+            XCTAssertNil(persistent["provider_anthropic_apiKey"])
+        }
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "provider_\(testProviderID)_apiKey") ?? "", "")
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "provider_anthropic_apiKey") ?? "", "")
+    }
+
+    func testTraditionalProviderSettingsViewsPreserveKeychainSecretsOnMount() {
+        let deepL = DeepLProvider()
+        let deepLX = DeepLXProvider()
+        let baidu = BaiduTranslateProvider()
+        let caiyun = CaiyunProvider()
+        let niuTrans = NiuTransProvider()
+
+        let previousDeepL = deepL.rawAPIKey
+        let previousDeepLX = deepLX.rawAuthToken
+        let previousBaidu = baidu.rawSecretKey
+        let previousCaiyun = caiyun.rawToken
+        let previousNiuTrans = niuTrans.rawAPIKey
+
+        defer {
+            deepL.setAPIKey(previousDeepL)
+            deepLX.setAuthToken(previousDeepLX)
+            baidu.setSecretKey(previousBaidu)
+            caiyun.setToken(previousCaiyun)
+            niuTrans.setAPIKey(previousNiuTrans)
+        }
+
+        deepL.setAPIKey("deepl-secret:fx")
+        deepLX.setAuthToken("deeplx-bearer-token")
+        baidu.setSecretKey("baidu-secret-key")
+        caiyun.setToken("caiyun-secret-token")
+        niuTrans.setAPIKey("niutrans-secret-key")
+
+        let views: [AnyView] = [
+            deepL.makeSettingsView(),
+            deepLX.makeSettingsView(),
+            baidu.makeSettingsView(),
+            caiyun.makeSettingsView(),
+            niuTrans.makeSettingsView()
+        ]
+
+        var offscreenWindows: [NSWindow] = []
+        for view in views {
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: 520, height: 360)
+            let window = NSWindow(
+                contentRect: NSRect(x: -10000, y: -10000, width: 520, height: 360),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: true
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = hosting
+            hosting.layoutSubtreeIfNeeded()
+            offscreenWindows.append(window)
+        }
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        offscreenWindows.removeAll()
+
+        XCTAssertEqual(deepL.rawAPIKey, "deepl-secret:fx")
+        XCTAssertEqual(deepLX.rawAuthToken, "deeplx-bearer-token")
+        XCTAssertEqual(baidu.rawSecretKey, "baidu-secret-key")
+        XCTAssertEqual(caiyun.rawToken, "caiyun-secret-token")
+        XCTAssertEqual(niuTrans.rawAPIKey, "niutrans-secret-key")
+    }
+
     // MARK: - P2-01 Local VLM Detection & Multimodal Requests
 
     func testLocalVLMHeuristicWithOllamaTags() {

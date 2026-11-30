@@ -102,15 +102,16 @@ private struct DeepLResponse: Decodable {
 
 private struct DeepLSettingsView: View {
     let provider: DeepLProvider
+    @State private var apiKeyText: String
 
-    private var apiKey: Binding<String> {
-        Binding(get: { provider.rawAPIKey }, set: { provider.setAPIKey($0) })
+    init(provider: DeepLProvider) {
+        self.provider = provider
+        self._apiKeyText = State(initialValue: provider.rawAPIKey)
     }
 
     private var planLabel: String {
-        let key = apiKey.wrappedValue
-        if key.isEmpty { return "" }
-        return key.hasSuffix(":fx") ? "Free" : "Pro"
+        if apiKeyText.isEmpty { return "" }
+        return apiKeyText.hasSuffix(":fx") ? "Free" : "Pro"
     }
 
     var body: some View {
@@ -120,14 +121,17 @@ private struct DeepLSettingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("API Key")
                             .font(.subheadline.bold())
-                        SecureField("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx", text: apiKey)
+                        SecureField("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx", text: $apiKeyText)
                             .textFieldStyle(.roundedBorder)
+                            .onChange(of: apiKeyText) { _, newValue in
+                                provider.setAPIKey(newValue)
+                            }
                     }
 
                     if !planLabel.isEmpty {
                         Label("Plan: \(planLabel)", systemImage: "checkmark.seal.fill")
                             .font(.callout)
-                            .foregroundStyle(apiKey.wrappedValue.hasSuffix(":fx") ? .blue : .purple)
+                            .foregroundStyle(apiKeyText.hasSuffix(":fx") ? .blue : .purple)
                     }
                 }
             }

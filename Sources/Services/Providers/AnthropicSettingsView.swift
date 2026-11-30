@@ -75,14 +75,17 @@ struct AnthropicSettingsView: View {
             connectionManager.clearModels()
         }
         .onChange(of: apiKeyText) { _, newValue in
-            provider.setAPIKey(newValue)
+            if newValue != provider.rawAPIKey {
+                provider.setAPIKey(newValue)
+            }
             connectionManager.clearModels()
+        }
+        .onChange(of: provider.id) { _, _ in
+            let storedKey = provider.rawAPIKey
+            if apiKeyText != storedKey { apiKeyText = storedKey }
         }
         .onReceive(Defaults.publisher(provider.baseURLKey).map(\.newValue)) { newValue in
             if baseURLText != newValue { baseURLText = newValue }
-        }
-        .onReceive(Defaults.publisher(provider.apiKeyKey).map(\.newValue)) { newValue in
-            if apiKeyText != newValue { apiKeyText = newValue }
         }
         .onReceive(Defaults.publisher(provider.modelKey).map(\.newValue)) { newValue in
             if modelText != newValue { modelText = newValue }

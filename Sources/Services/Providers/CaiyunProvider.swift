@@ -108,9 +108,11 @@ private struct CaiyunResponse: Decodable {
 
 private struct CaiyunSettingsView: View {
     let provider: CaiyunProvider
+    @State private var tokenText: String
 
-    private var token: Binding<String> {
-        Binding(get: { provider.rawToken }, set: { provider.setToken($0) })
+    init(provider: CaiyunProvider) {
+        self.provider = provider
+        self._tokenText = State(initialValue: provider.rawToken)
     }
 
     var body: some View {
@@ -120,8 +122,11 @@ private struct CaiyunSettingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Token")
                             .font(.subheadline.bold())
-                        SecureField("Enter Caiyun Token", text: token)
+                        SecureField("Enter Caiyun Token", text: $tokenText)
                             .textFieldStyle(.roundedBorder)
+                            .onChange(of: tokenText) { _, newValue in
+                                provider.setToken(newValue)
+                            }
                     }
                 }
             }

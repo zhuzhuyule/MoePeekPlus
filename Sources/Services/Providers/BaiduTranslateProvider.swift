@@ -124,11 +124,14 @@ private struct BaiduResponse: Decodable {
 
 private struct BaiduSettingsView: View {
     let provider: BaiduTranslateProvider
+    @State private var secretKeyText: String
+
+    init(provider: BaiduTranslateProvider) {
+        self.provider = provider
+        self._secretKeyText = State(initialValue: provider.rawSecretKey)
+    }
 
     private var appId: Binding<String> { Defaults.binding(provider.appIdKey) }
-    private var secretKey: Binding<String> {
-        Binding(get: { provider.rawSecretKey }, set: { provider.setSecretKey($0) })
-    }
 
     var body: some View {
         Form {
@@ -144,8 +147,11 @@ private struct BaiduSettingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Secret Key")
                             .font(.subheadline.bold())
-                        SecureField("Enter Baidu Secret Key", text: secretKey)
+                        SecureField("Enter Baidu Secret Key", text: $secretKeyText)
                             .textFieldStyle(.roundedBorder)
+                            .onChange(of: secretKeyText) { _, newValue in
+                                provider.setSecretKey(newValue)
+                            }
                     }
                 }
             }

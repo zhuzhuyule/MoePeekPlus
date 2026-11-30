@@ -102,9 +102,11 @@ private struct NiuTransResponse: Decodable {
 
 private struct NiuTransSettingsView: View {
     let provider: NiuTransProvider
+    @State private var apiKeyText: String
 
-    private var apiKey: Binding<String> {
-        Binding(get: { provider.rawAPIKey }, set: { provider.setAPIKey($0) })
+    init(provider: NiuTransProvider) {
+        self.provider = provider
+        self._apiKeyText = State(initialValue: provider.rawAPIKey)
     }
 
     var body: some View {
@@ -114,8 +116,11 @@ private struct NiuTransSettingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("API Key")
                             .font(.subheadline.bold())
-                        SecureField("Enter NiuTrans API Key", text: apiKey)
+                        SecureField("Enter NiuTrans API Key", text: $apiKeyText)
                             .textFieldStyle(.roundedBorder)
+                            .onChange(of: apiKeyText) { _, newValue in
+                                provider.setAPIKey(newValue)
+                            }
                     }
                 }
             }

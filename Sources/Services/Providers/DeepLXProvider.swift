@@ -140,11 +140,14 @@ private struct DeepLXResponse: Decodable {
 
 private struct DeepLXSettingsView: View {
     let provider: DeepLXProvider
+    @State private var authTokenText: String
+
+    init(provider: DeepLXProvider) {
+        self.provider = provider
+        self._authTokenText = State(initialValue: provider.rawAuthToken)
+    }
 
     private var baseURL: Binding<String> { Defaults.binding(provider.baseURLKey) }
-    private var authToken: Binding<String> {
-        Binding(get: { provider.rawAuthToken }, set: { provider.setAuthToken($0) })
-    }
     private var endpoint: Binding<DeepLXProvider.Endpoint> {
         Binding(
             get: { Defaults[provider.endpointKey] },
@@ -198,8 +201,11 @@ private struct DeepLXSettingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Access Token")
                             .font(.subheadline.bold())
-                        SecureField("Optional", text: authToken)
+                        SecureField("Optional", text: $authTokenText)
                             .textFieldStyle(.roundedBorder)
+                            .onChange(of: authTokenText) { _, newValue in
+                                provider.setAuthToken(newValue)
+                            }
                         Text("Protects your self-hosted DeepLX server. Set via `--token` flag or `TOKEN` environment variable.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
