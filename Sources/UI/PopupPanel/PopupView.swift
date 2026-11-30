@@ -375,21 +375,25 @@ struct PopupView: View {
         )
     }
 
-    // MARK: - Pure OCR Slot (Full view upgraded in P1-4)
+    // MARK: - Pure OCR Slot (Dedicated Light Popup)
 
     @ViewBuilder
     private var pureOCRSlotContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(coordinator.sourceText.isEmpty ? String(localized: "使用 ⌥S 截取屏幕区域进行本地 Vision 文字识别。") : coordinator.sourceText)
-                .font(.popup(name: fontName, size: CGFloat(fontSize)))
-                .foregroundStyle(LightThemeTokens.textPrimary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .lightCardSurface(cornerRadius: 8)
-            Spacer(minLength: 0)
-        }
-        .padding(12)
+        PureOCRView(
+            coordinator: coordinator,
+            onShowCopyToast: { message in
+                onShowCopyToast?(message)
+            },
+            onRecaptureOCR: {
+                Task { @MainActor in
+                    let outcome = await coordinator.performPureOCR()
+                    if case let .silentCopied(count) = outcome {
+                        onShowCopyToast?(String(localized: "已复制 \(count) 字"))
+                        onDismiss?()
+                    }
+                }
+            }
+        )
     }
 
     private var compactSourceStrip: some View {

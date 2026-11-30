@@ -16,6 +16,7 @@ struct GeneralSettingsView: View {
     @Default(.popupFontName) private var popupFontName
     @Default(.renderMarkdownResults) private var renderMarkdownResults
     @Default(.captureRichText) private var captureRichText
+    @Default(.pureOCRSilentCopy) private var pureOCRSilentCopy
     @Default(.popupRememberPosition) private var popupRememberPosition
     @Default(.sourceLanguage) private var sourceLanguage
     @Default(.detectionConfidenceThreshold) private var confidenceThreshold
@@ -153,6 +154,11 @@ struct GeneralSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
+
+                Toggle("纯 OCR 静默复制不弹窗", isOn: $pureOCRSilentCopy)
+                Text("开启后，使用 ⌥S 或胶囊「纯OCR」识别到文字时将直接复制到剪贴板并弹出轻提示；若截图无文字，仍会弹出轻引导卡片供一键 VLM 直识原图。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Language Detection") {
