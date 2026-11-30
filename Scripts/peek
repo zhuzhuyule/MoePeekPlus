@@ -1,0 +1,123 @@
+#!/bin/zsh
+# Lightweight zero-dependency CLI entrypoint for MoePeekPlus URL lookup.
+# Encodes UTF-8 bytes strictly per RFC 3986 using pure zsh builtins.
+
+emulate -L zsh
+setopt errexit nounset pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: peek [-m|--mode <lookup|translate|explain|ask>] [--dry-run] [--] <word or phrase>
+
+Options:
+  -m, --mode <mode>   Lookup mode: lookup (default), translate, explain, ask
+      --dry-run       Print the encoded moepeekplus://lookup URL without opening GUI
+  -h, --help          Show this help message
+USAGE
+}
+
+percent_encode_utf8() {
+  emulate -L zsh
+  setopt localoptions NO_MULTIBYTE
+  local LC_ALL=C
+  local input="$1"
+  local i len ch hex
+  local output=""
+  len=${#input}
+
+  for (( i = 1; i <= len; i++ )); do
+    ch="${input[i]}"
+    case "$ch" in
+      [A-Za-z0-9._~-])
+        output+="$ch"
+        ;;
+      *)
+        printf -v hex '%%%02X' $(( #ch ))
+        output+="$hex"
+        ;;
+    esac
+  done
+
+  printf '%s' "$output"
+}
+
+validate_mode() {
+  local raw="${1:l}"
+  case "$raw" in
+    lookup|translate|explain|ask)
+      printf '%s' "$raw"
+      return 0
+      ;;
+    *)
+      printf 'peek: invalid mode "%s" (expected: lookup, translate, explain, ask)\n' "$1" >&2
+      return 2
+      ;;
+  esac
+}
+
+mode="lookup"
+dry_run=0
+typeset -a words
+words=()
+
+while (( $# > 0 )); do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --dry-run)
+      dry_run=1
+      shift
+      ;;
+    -m|--mode)
+      if (( $# < 2 )); then
+        printf 'peek: option %s requires a mode argument\n' "$1" >&2
+        exit 2
+      fi
+      mode="$(validate_mode "$2")"
+      shift 2
+      ;;
+    --mode=*)
+      mode="$(validate_mode "${1#--mode=}")"
+      shift
+      ;;
+    --)
+      shift
+      while (( $# > 0 )); do
+        words+=("$1")
+        shift
+      done
+      ;;
+    -*)
+      printf 'peek: unknown option "%s"\n' "$1" >&2
+      exit 2
+      ;;
+    *)
+      words+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if (( ${#words[@]} == 0 )); then
+  printf 'peek: missing query text\n' >&2
+  usage >&2
+  exit 1
+fi
+
+query="${(j: :)words}"
+if [[ -z "${query//[[:space:]]/}" ]]; then
+  printf 'peek: query text must not be blank\n' >&2
+  exit 1
+fi
+
+encoded_query="$(percent_encode_utf8 "$query")"
+url="moepeekplus://lookup?q=${encoded_query}&mode=${mode}"
+
+if (( dry_run == 1 )); then
+  printf '%s\n' "$url"
+  exit 0
+fi
+
+exec /usr/bin/open "$url"
