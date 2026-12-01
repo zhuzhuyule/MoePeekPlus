@@ -270,10 +270,10 @@ struct PopupView: View {
                 ForEach(Self.lookupModes) { slot in
                     let isSelected = coordinator.activeAction == slot
                     Button {
-                        if !editableText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                           editableText != coordinator.sourceText
-                        {
-                            coordinator.submitLookupQuery(editableText, slot: slot)
+                        let trimmedEditable = editableText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedSource = coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmedEditable.isEmpty, trimmedEditable != trimmedSource {
+                            coordinator.submitLookupQuery(trimmedEditable, slot: slot)
                         } else {
                             coordinator.selectAction(slot)
                         }
@@ -338,6 +338,7 @@ struct PopupView: View {
             .help(String(localized: "偏好设置"))
             .background { InteractiveMarker() }
         }
+        .focusEffectDisabled()
     }
 
     private var lookupEmptyStateView: some View {
@@ -1147,6 +1148,16 @@ private struct DraggableDividerView: View {
 
 final class InteractiveMarkerView: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        focusRingType = .none
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        focusRingType = .none
+    }
 }
 
 struct InteractiveMarker: NSViewRepresentable {

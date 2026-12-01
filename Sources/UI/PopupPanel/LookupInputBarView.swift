@@ -98,6 +98,7 @@ struct LookupInputBarView: View {
                         .foregroundStyle(LightThemeTokens.textTertiary)
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .help(String(localized: "清空输入"))
                 .background { InteractiveMarker() }
             }

@@ -175,6 +175,9 @@ final class PopupPanel: NSPanel {
             suppressNextMoveSave = 0
             resetResizeCursorIfNeeded()
         }
+        if firstResponder !== self, !(firstResponder is NSTextView) {
+            makeFirstResponder(nil)
+        }
         super.resignKey()
     }
 

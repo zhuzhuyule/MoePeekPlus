@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Fixed 30pt single-row 4-slot action bar for the top of the main popup:
@@ -43,6 +44,7 @@ struct ActionSlotBarView: View {
         self.onOpenSettings = onOpenSettings
     }
 
+    @Environment(\.popupPanel) private var panel
     @State private var hoveredSlot: PopupActionSlot?
     @State private var isCopyHovered = false
     @State private var isRecaptureHovered = false
@@ -136,6 +138,31 @@ struct ActionSlotBarView: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 30)
+        .focusEffectDisabled()
+        .onChange(of: activeSlot) { _, _ in
+            clearTransientHoverStates()
+        }
+        .onChange(of: canCopy) { _, newValue in
+            if !newValue {
+                isCopyHovered = false
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
+            guard let panel,
+                  let resignedWindow = notification.object as? NSWindow,
+                  resignedWindow === panel
+            else { return }
+            clearTransientHoverStates()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            clearTransientHoverStates()
+        }
+    }
+
+    private func clearTransientHoverStates() {
+        hoveredSlot = nil
+        isCopyHovered = false
+        isRecaptureHovered = false
     }
 
     private func slotButton(for slot: PopupActionSlot) -> some View {

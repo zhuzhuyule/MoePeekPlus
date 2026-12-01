@@ -103,6 +103,7 @@ struct AskResultView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
+        .focusEffectDisabled()
     }
 
     private func modeSegmentButton(
@@ -264,6 +265,7 @@ struct AskResultView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
+            .focusEffectDisabled()
 
             if let notice = coordinator.tierFallbackNotice, !notice.isEmpty {
                 HStack(spacing: 5) {
@@ -466,9 +468,9 @@ struct AskResultView: View {
             }
             .background { InteractiveMarker() }
 
-            if coordinator.isActionStreaming {
+            if coordinator.isAskStreaming {
                 Button {
-                    coordinator.stopActionStreaming()
+                    coordinator.stopActionStreaming(for: .ask)
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "stop.fill")
@@ -486,6 +488,7 @@ struct AskResultView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .background { InteractiveMarker() }
             } else {
                 Button {
@@ -500,6 +503,7 @@ struct AskResultView: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .disabled(followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .help(String(localized: "发送追问 (Enter)"))
                 .background { InteractiveMarker() }
@@ -510,6 +514,7 @@ struct AskResultView: View {
     }
 
     private func submitFollowUp() {
+        guard !coordinator.isAskStreaming else { return }
         let q = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         followUpText = ""

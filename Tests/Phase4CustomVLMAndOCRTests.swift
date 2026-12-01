@@ -2103,4 +2103,483 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
             XCTAssertLessThan(elapsedMs, 20.0, "ReDoS budget exceeded on escaped JSON adversarial input (\(elapsedMs)ms)")
         }
     }
+
+    // MARK: - Phase 4.2 Background API Persistence Across Tab Switches & Unfocused Top-Bar Focus Fix
+
+    @MainActor
+    func testTabSwitchingPreservesInFlightTranslateExplainAndAskInBackground() async throws {
+        let translateProvider = Phase4DelayedStreamProvider(
+            id: "bg_tab_translate",
+            displayName: "BG Translate",
+            modelID: "t-bg-1",
+            delayMilliseconds: 120,
+            chunks: ["TRANSLATED_BG"]
+        )
+        let explainAndAskProvider = Phase4DelayedStreamProvider(
+            id: "bg_tab_llm",
+            displayName: "BG LLM",
+            modelID: "llm-bg-1",
+            delayMilliseconds: 140,
+            chunks: ["LLM_BG_DONE"]
+        )
+        let registry = TranslationProviderRegistry(
+            providers: [translateProvider, explainAndAskProvider],
+            enabledProviderIDs: { [translateProvider.id] },
+            providerOrder: { [translateProvider.id, explainAndAskProvider.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry,
+            modelTierConfigProvider: {
+                ModelTierConfig(
+                    fast: ModelRouteTarget(providerID: explainAndAskProvider.id),
+                    advanced: ModelRouteTarget(providerID: explainAndAskProvider.id),
+                    translation: ModelRouteTarget(providerID: translateProvider.id)
+                )
+            }
+        )
+
+        // 1. Start Translate, immediately switch to Explain, then Ask, then back to Translate while all 3 are in-flight
+        coordinator.translate("Background concurrent test text")
+        coordinator.selectAction(.explain)
+        coordinator.selectAction(.ask)
+        coordinator.selectAction(.translate)
+
+        // None of the three tabs should be cancelled by switching tabs
+        XCTAssertEqual(translateProvider.cancelledCount, 0)
+        XCTAssertEqual(explainAndAskProvider.cancelledCount, 0)
+
+        // Switch back to Explain & Ask mid-flight: must NOT cancel or restart in-flight streams
+        coordinator.selectAction(.explain)
+        coordinator.selectAction(.ask)
+        coordinator.selectAction(.translate)
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            let translateDone = coordinator.providerStates[translateProvider.id] == .completed(text: "TRANSLATED_BG")
+            let explainDone = coordinator.explainState == .completed(text: "LLM_BG_DONE")
+            let askDone = coordinator.askSummaryState == .completed(text: "LLM_BG_DONE")
+            if translateDone && explainDone && askDone { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(coordinator.providerStates[translateProvider.id], .completed(text: "TRANSLATED_BG"))
+        XCTAssertEqual(coordinator.explainState, .completed(text: "LLM_BG_DONE"))
+        XCTAssertEqual(coordinator.askSummaryState, .completed(text: "LLM_BG_DONE"))
+        XCTAssertEqual(translateProvider.callCount, 1, "Translate must run exactly once across tab switches")
+        XCTAssertEqual(explainAndAskProvider.callCount, 2, "Explain + Ask must each run exactly once without cancellation/restart")
+        XCTAssertEqual(translateProvider.cancelledCount, 0)
+        XCTAssertEqual(explainAndAskProvider.cancelledCount, 0)
+
+        // Returning to Explain & Ask must hit completed results immediately with 0 extra API calls
+        coordinator.selectAction(.explain)
+        XCTAssertEqual(coordinator.explainState, .completed(text: "LLM_BG_DONE"))
+        coordinator.selectAction(.ask)
+        XCTAssertEqual(coordinator.askSummaryState, .completed(text: "LLM_BG_DONE"))
+        XCTAssertEqual(explainAndAskProvider.callCount, 2)
+    }
+
+    @MainActor
+    func testTabSwitchFromExplainToTranslateFirstTimeDoesNotInterruptExplain() async throws {
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x33, 0xFF, 0xD9]), pixelWidth: 600, pixelHeight: 400)
+        let translateProvider = Phase4DelayedStreamProvider(
+            id: "bg_first_translate",
+            displayName: "First Translate",
+            modelID: "t-first",
+            delayMilliseconds: 100,
+            chunks: ["FIRST_TRANS"]
+        )
+        let explainProvider = Phase4DelayedStreamProvider(
+            id: "bg_first_explain",
+            displayName: "First Explain",
+            modelID: "e-first",
+            delayMilliseconds: 150,
+            chunks: ["FIRST_EXPLAIN"]
+        )
+        let registry = TranslationProviderRegistry(
+            providers: [translateProvider, explainProvider],
+            enabledProviderIDs: { [translateProvider.id] },
+            providerOrder: { [translateProvider.id, explainProvider.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry,
+            captureScreenshot: { screenshot },
+            ocrProvider: Phase4StubOCRProvider(
+                engineKind: .appleVision,
+                result: OCRResult(text: "OCR paragraph text", engine: .appleVision, durationMs: 20)
+            ),
+            modelTierConfigProvider: {
+                ModelTierConfig(
+                    fast: ModelRouteTarget(providerID: explainProvider.id),
+                    translation: ModelRouteTarget(providerID: translateProvider.id)
+                )
+            }
+        )
+
+        let outcome = await coordinator.performPureOCR(silentCopyPreferred: false)
+        XCTAssertEqual(outcome, .presentPopup)
+
+        // Start Explain first (providerStates is empty!), then immediately switch to Translate
+        coordinator.selectAction(.explain)
+        coordinator.selectAction(.translate)
+        // Switch back to Explain while both are running
+        coordinator.selectAction(.explain)
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            if coordinator.explainState == .completed(text: "FIRST_EXPLAIN")
+                && coordinator.providerStates[translateProvider.id] == .completed(text: "FIRST_TRANS")
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(coordinator.explainState, .completed(text: "FIRST_EXPLAIN"))
+        XCTAssertEqual(coordinator.providerStates[translateProvider.id], .completed(text: "FIRST_TRANS"))
+        XCTAssertEqual(explainProvider.cancelledCount, 0, "First-time Translate start on same text must NOT cancel Explain")
+        XCTAssertEqual(translateProvider.cancelledCount, 0)
+        XCTAssertEqual(explainProvider.callCount, 1)
+        XCTAssertEqual(translateProvider.callCount, 1)
+    }
+
+    @MainActor
+    func testTrailingNewlineOCRTextDoesNotCancelExplainWhenSwitchingToTranslate() async throws {
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x34, 0xFF, 0xD9]), pixelWidth: 600, pixelHeight: 400)
+        let translateProvider = Phase4DelayedStreamProvider(
+            id: "bg_nl_translate",
+            displayName: "NL Translate",
+            modelID: "t-nl",
+            delayMilliseconds: 80,
+            chunks: ["NL_TRANS"]
+        )
+        let explainProvider = Phase4DelayedStreamProvider(
+            id: "bg_nl_explain",
+            displayName: "NL Explain",
+            modelID: "e-nl",
+            delayMilliseconds: 150,
+            chunks: ["NL_EXPLAIN"]
+        )
+        let registry = TranslationProviderRegistry(
+            providers: [translateProvider, explainProvider],
+            enabledProviderIDs: { [translateProvider.id] },
+            providerOrder: { [translateProvider.id, explainProvider.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry,
+            captureScreenshot: { screenshot },
+            ocrProvider: Phase4StubOCRProvider(
+                engineKind: .appleVision,
+                result: OCRResult(text: "  OCR text with trailing newline\n\n", engine: .appleVision, durationMs: 18)
+            ),
+            modelTierConfigProvider: {
+                ModelTierConfig(
+                    fast: ModelRouteTarget(providerID: explainProvider.id),
+                    translation: ModelRouteTarget(providerID: translateProvider.id)
+                )
+            }
+        )
+
+        let outcome = await coordinator.performPureOCR(silentCopyPreferred: false)
+        XCTAssertEqual(outcome, .presentPopup)
+
+        // Start Explain, immediately switch to Translate (trimmed != raw OCR text with trailing \n)
+        coordinator.selectAction(.explain)
+        coordinator.selectAction(.translate)
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            if coordinator.explainState == .completed(text: "NL_EXPLAIN")
+                && coordinator.providerStates[translateProvider.id] == .completed(text: "NL_TRANS")
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(coordinator.explainState, .completed(text: "NL_EXPLAIN"))
+        XCTAssertEqual(coordinator.providerStates[translateProvider.id], .completed(text: "NL_TRANS"))
+        XCTAssertEqual(explainProvider.cancelledCount, 0, "Trimmed whitespace mismatch must NOT cancel in-flight Explain")
+        XCTAssertEqual(explainProvider.callCount, 1)
+    }
+
+    @MainActor
+    func testCancelAskSettlesInFlightFollowUpTurnAndSameTierSelectionIsNoOp() async throws {
+        let fastProvider = Phase4DelayedStreamProvider(
+            id: "bg_settle_fast",
+            displayName: "Settle Fast",
+            modelID: "s-fast",
+            delayMilliseconds: 250,
+            chunks: ["FAST_OUT"]
+        )
+        let advProvider = Phase4DelayedStreamProvider(
+            id: "bg_settle_adv",
+            displayName: "Settle Adv",
+            modelID: "s-adv",
+            delayMilliseconds: 100,
+            chunks: ["ADV_OUT"]
+        )
+        let registry = TranslationProviderRegistry(
+            providers: [fastProvider, advProvider],
+            enabledProviderIDs: { [fastProvider.id] },
+            providerOrder: { [fastProvider.id, advProvider.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry,
+            modelTierConfigProvider: {
+                ModelTierConfig(
+                    fast: ModelRouteTarget(providerID: fastProvider.id),
+                    advanced: ModelRouteTarget(providerID: advProvider.id)
+                )
+            }
+        )
+
+        coordinator.translate("Settle state test")
+        coordinator.selectAction(.ask)
+
+        // Wait until both Translate and Ask tasks have entered fastProvider, then click already-active .fast tier
+        let startDeadline = Date().addingTimeInterval(2.0)
+        while Date() < startDeadline && fastProvider.callCount < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(fastProvider.callCount, 2) // 1 translate + 1 ask
+
+        // Clicking already-active .fast tier must be a no-op (no cancel or duplicate call)
+        coordinator.switchAskTier(.fast)
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(fastProvider.cancelledCount, 0)
+        XCTAssertEqual(fastProvider.callCount, 2)
+
+        // Wait for summary, then start slow follow-up and interrupt via tier switch
+        let sumDeadline = Date().addingTimeInterval(2.0)
+        while Date() < sumDeadline && coordinator.askSummaryState != .completed(text: "FAST_OUT") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        coordinator.submitAskFollowUp("Follow-up to interrupt")
+        XCTAssertTrue(coordinator.isAskStreaming)
+
+        // Switching tier while follow-up is loading must settle the interrupted turn so isAskStreaming never sticks
+        coordinator.switchAskTier(.advanced)
+        XCTAssertFalse(coordinator.askTurns[0].answer.isStreaming, "Interrupted follow-up turn must be settled out of .loading/.streaming")
+
+        let advDeadline = Date().addingTimeInterval(2.0)
+        while Date() < advDeadline && coordinator.askSummaryState != .completed(text: "ADV_OUT") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(coordinator.askSummaryState, .completed(text: "ADV_OUT"))
+        XCTAssertFalse(coordinator.isAskStreaming, "isAskStreaming must become false after new summary completes")
+    }
+
+    @MainActor
+    func testAskFollowUpContinuesInBackgroundAcrossTabSwitchesAndScopedStop() async throws {
+        let explainProvider = Phase4DelayedStreamProvider(
+            id: "bg_scoped_explain",
+            displayName: "Scoped Explain",
+            modelID: "e-scoped",
+            delayMilliseconds: 400,
+            chunks: ["EXPLAIN_SLOW"]
+        )
+        let askProvider = Phase4DelayedStreamProvider(
+            id: "bg_scoped_ask",
+            displayName: "Scoped Ask",
+            modelID: "a-scoped",
+            delayMilliseconds: 140,
+            chunks: ["ASK_ANSWER"]
+        )
+        let registry = TranslationProviderRegistry(
+            providers: [explainProvider, askProvider],
+            enabledProviderIDs: { [explainProvider.id] },
+            providerOrder: { [explainProvider.id, askProvider.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry,
+            modelTierConfigProvider: {
+                ModelTierConfig(
+                    fast: ModelRouteTarget(providerID: explainProvider.id),
+                    advanced: ModelRouteTarget(providerID: askProvider.id)
+                )
+            }
+        )
+
+        coordinator.translate("Follow up background test")
+        coordinator.switchAskTier(.advanced)
+        coordinator.selectAction(.ask)
+
+        let summaryDeadline = Date().addingTimeInterval(2.0)
+        while Date() < summaryDeadline && coordinator.askSummaryState != .completed(text: "ASK_ANSWER") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(coordinator.askSummaryState, .completed(text: "ASK_ANSWER"))
+
+        // Submit follow-up, then switch to Explain (starts slow Explain stream), stop ONLY Explain, switch back to Ask
+        coordinator.submitAskFollowUp("Can you give an example?")
+        coordinator.selectAction(.explain)
+        XCTAssertTrue(coordinator.explainState.isStreaming)
+        coordinator.stopActionStreaming(for: .explain)
+        XCTAssertFalse(coordinator.explainState.isStreaming)
+        XCTAssertTrue(coordinator.isAskStreaming, "Stopping Explain must NOT stop Ask follow-up")
+
+        coordinator.selectAction(.ask)
+        let turnDeadline = Date().addingTimeInterval(3.0)
+        while Date() < turnDeadline {
+            if coordinator.askTurns.first?.answer == .completed(text: "ASK_ANSWER") {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(coordinator.askTurns.count, 1)
+        XCTAssertEqual(coordinator.askTurns[0].answer, .completed(text: "ASK_ANSWER"))
+        XCTAssertEqual(askProvider.cancelledCount, 0, "Ask follow-up must complete without interruption across tab switches")
+        XCTAssertGreaterThanOrEqual(explainProvider.cancelledCount, 1, "Scoped stop must cancel Explain")
+    }
+
+    @MainActor
+    func testBackgroundErrorResultPreservedOnTabSwitchAndManualRefreshRecovers() async throws {
+        let counter = OSAllocatedUnfairLock(initialState: 0)
+        let flakyProvider = Phase4FlakyOnceProvider(
+            id: "bg_flaky_explain",
+            displayName: "Flaky Explain",
+            modelID: "flaky-1",
+            attemptCounter: counter
+        )
+        let registry = TranslationProviderRegistry(
+            providers: [flakyProvider],
+            enabledProviderIDs: { [flakyProvider.id] },
+            providerOrder: { [flakyProvider.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry,
+            modelTierConfigProvider: {
+                ModelTierConfig(fast: ModelRouteTarget(providerID: flakyProvider.id))
+            }
+        )
+
+        coordinator.translate("Flaky text")
+        try await Task.sleep(for: .milliseconds(60))
+        // Reset counter after translate so we track Explain attempts cleanly
+        counter.withLock { $0 = 0 }
+
+        coordinator.selectAction(.explain)
+        coordinator.selectAction(.translate)
+
+        let errDeadline = Date().addingTimeInterval(2.0)
+        while Date() < errDeadline {
+            if case .error = coordinator.explainState { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        guard case .error = coordinator.explainState else {
+            return XCTFail("Expected Explain background failure to record .error state")
+        }
+
+        // Switching back to Explain must preserve the background error instead of silently spamming retries
+        coordinator.selectAction(.explain)
+        guard case .error = coordinator.explainState else {
+            return XCTFail("Expected .error state to remain visible when returning to Explain tab")
+        }
+        XCTAssertEqual(counter.withLock { $0 }, 1, "Returning to errored tab must not auto-retry without user action")
+
+        // Explicit manual refresh recovers cleanly
+        coordinator.startExplain(forceRefresh: true)
+        let okDeadline = Date().addingTimeInterval(2.0)
+        while Date() < okDeadline && coordinator.explainState != .completed(text: "RECOVERED_OK") {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(coordinator.explainState, .completed(text: "RECOVERED_OK"))
+        XCTAssertEqual(counter.withLock { $0 }, 2)
+    }
+
+    @MainActor
+    func testPopupPanelResignKeyClearsNonTextFirstResponderAndPreservesTextView() {
+        let panel = PopupPanel(contentRect: NSRect(x: 100, y: 100, width: 420, height: 320))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+        let topLeftButton = NSButton(title: "翻译", target: nil, action: nil)
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        container.addSubview(topLeftButton)
+        container.addSubview(textView)
+        panel.contentView = container
+
+        // 1. When a non-text control (e.g. top-left toolbar button) holds firstResponder, resignKey clears it
+        XCTAssertTrue(panel.makeFirstResponder(topLeftButton))
+        XCTAssertTrue(panel.firstResponder === topLeftButton)
+        panel.resignKey()
+        XCTAssertTrue(
+            panel.firstResponder === panel,
+            "resignKey() must clear non-text firstResponder so top-left button never keeps stale focus ring"
+        )
+
+        // 2. When an NSTextView holds firstResponder, resignKey preserves it cleanly while resetting resize flags
+        XCTAssertTrue(panel.makeFirstResponder(textView))
+        panel.isUserResizing = true
+        panel.suppressNextMoveSave = 2
+        panel.resignKey()
+        XCTAssertTrue(panel.firstResponder === textView)
+        XCTAssertFalse(panel.isUserResizing)
+        XCTAssertEqual(panel.suppressNextMoveSave, 0)
+    }
+}
+
+private final class Phase4FlakyOnceProvider: ParallelModelProvider, @unchecked Sendable {
+    let id: String
+    let displayName: String
+    let iconSystemName: String = "sparkles"
+    let category: ProviderCategory = .llm
+    let supportsStreaming: Bool = true
+    let isAvailable: Bool = true
+    let supportsVisionImageInput: Bool = false
+    let modelID: String
+    let modelKey: Defaults.Key<String>
+    let enabledModelsKey: Defaults.Key<Set<String>>
+    let attemptCounter: OSAllocatedUnfairLock<Int>
+
+    @MainActor var isConfigured: Bool { true }
+
+    init(id: String, displayName: String, modelID: String, attemptCounter: OSAllocatedUnfairLock<Int>) {
+        self.id = id
+        self.displayName = displayName
+        self.modelID = modelID
+        self.modelKey = Defaults.Key<String>("test_phase42_flaky_\(id)_model", default: modelID)
+        self.enabledModelsKey = Defaults.Key<Set<String>>("test_phase42_flaky_\(id)_enabled", default: [])
+        self.attemptCounter = attemptCounter
+        Defaults[self.modelKey] = modelID
+    }
+
+    func translateStream(_ text: String, from sourceLang: String?, to targetLang: String) -> AsyncThrowingStream<String, Error> {
+        translateStream(text, from: sourceLang, to: targetLang, model: modelID)
+    }
+
+    func translateStream(_ text: String, from sourceLang: String?, to targetLang: String, model: String) -> AsyncThrowingStream<String, Error> {
+        let counter = attemptCounter
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                try? await Task.sleep(for: .milliseconds(30))
+                let attempt = counter.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if attempt == 1 {
+                    continuation.finish(throwing: TranslationError.apiError(statusCode: 503, message: "Transient 503"))
+                } else {
+                    continuation.yield("RECOVERED_OK")
+                    continuation.finish()
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    @MainActor func makeSettingsView() -> AnyView {
+        AnyView(EmptyView())
+    }
 }

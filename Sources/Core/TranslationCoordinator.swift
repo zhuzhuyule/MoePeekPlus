@@ -144,15 +144,29 @@ final class TranslationCoordinator {
     private(set) var askTier: ModelTier = .fast
     private(set) var isLookupMode: Bool = false
     private(set) var lookupTier: ModelTier = .fast
-    private(set) var tierFallbackNotice: String?
+    private var translateFallbackNotice: String?
+    private var explainFallbackNotice: String?
+    private var askFallbackNotice: String?
+    var tierFallbackNotice: String? {
+        switch activeAction {
+        case .translate: translateFallbackNotice
+        case .explain: explainFallbackNotice
+        case .ask: askFallbackNotice
+        case .pureOCR: nil
+        }
+    }
     private(set) var comparisonProviderIDs: Set<String> = []
     private var primarySlotIDs: Set<String> = []
 
+    /// Tracks whether any Ask summary or follow-up stream is currently in-flight.
+    var isAskStreaming: Bool {
+        askSummaryState.isStreaming
+            || askTurns.contains(where: { $0.answer.isStreaming })
+    }
+
     /// Tracks whether any Explain or Ask LLM stream is currently in-flight.
     var isActionStreaming: Bool {
-        explainState.isStreaming
-            || askSummaryState.isStreaming
-            || askTurns.contains(where: { $0.answer.isStreaming })
+        explainState.isStreaming || isAskStreaming
     }
 
     // MARK: - Dependencies
@@ -178,7 +192,14 @@ final class TranslationCoordinator {
     private var explainTask: Task<Void, Never>?
     private var askTask: Task<Void, Never>?
     private var copyFeedbackTask: Task<Void, Never>?
-    private var actionGeneration = 0
+    /// Independent per-slot generation counters so Explain and Ask can stream concurrently in background.
+    private var explainGeneration = 0
+    private var askGeneration = 0
+    private var inFlightExplainKey: SessionResultCache.Key?
+    private var lastExplainKey: SessionResultCache.Key?
+    private var inFlightAskSummaryKey: SessionResultCache.Key?
+    private var lastAskSummaryKey: SessionResultCache.Key?
+    private var inFlightAskTurnID: UUID?
 
     init(
         permissionManager: any PermissionChecking,
@@ -474,10 +495,7 @@ final class TranslationCoordinator {
             sourceAttachments = [:]
             providerStates = [:]
             activeSlots = []
-            explainState = .idle
-            askSummaryState = .idle
-            askTurns = []
-            visionGuardState = nil
+            resetActionSlotStates()
             pureOCRSelectedText = ""
             isSourceCollapsed = false
 
@@ -584,10 +602,7 @@ final class TranslationCoordinator {
             sourceAttachments = [:]
             providerStates = [:]
             activeSlots = []
-            explainState = .idle
-            askSummaryState = .idle
-            askTurns = []
-            visionGuardState = nil
+            resetActionSlotStates()
             pureOCRSelectedText = ""
             isSourceCollapsed = false
 
@@ -714,10 +729,7 @@ final class TranslationCoordinator {
         providerStates = [:]
         detectionResult = nil
         activeSlots = []
-        explainState = .idle
-        askSummaryState = .idle
-        askTurns = []
-        visionGuardState = nil
+        resetActionSlotStates()
         activeAction = .translate
         isSourceCollapsed = false
         isLookupMode = false
@@ -795,10 +807,7 @@ final class TranslationCoordinator {
         detectedLanguage = nil
         providerStates = [:]
         activeSlots = []
-        explainState = .idle
-        askSummaryState = .idle
-        askTurns = []
-        visionGuardState = nil
+        resetActionSlotStates()
         globalError = nil
         microDataItems = []
         isLookupMode = true
@@ -824,10 +833,19 @@ final class TranslationCoordinator {
     /// Switch Fast / Advanced model tier inside Lookup mode.
     func switchLookupTier(_ tier: ModelTier) {
         guard tier == .fast || tier == .advanced else { return }
+        let explainChanged = explainTier != tier
+        let askChanged = askTier != tier || askProviderOverrideID != nil
         lookupTier = tier
         explainTier = tier
         askTier = tier
         askProviderOverrideID = nil
+
+        if explainChanged {
+            cancelExplainTask()
+        }
+        if askChanged {
+            cancelAskTask()
+        }
 
         let hasQuery = !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard hasQuery else { return }
@@ -850,9 +868,7 @@ final class TranslationCoordinator {
         sourceText = newText
         sessionCache.removeAll()
         providerStates = [:]
-        explainState = .idle
-        askSummaryState = .idle
-        askTurns = []
+        resetActionSlotStates()
     }
 
     /// Applies selection-prioritized Pure OCR text handoff (if `pureOCRSelectedText` is non-empty)
@@ -861,16 +877,14 @@ final class TranslationCoordinator {
         let selectedTrimmed = pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !selectedTrimmed.isEmpty else { return }
 
-        if selectedTrimmed != sourceText {
+        if selectedTrimmed != sourceText.trimmingCharacters(in: .whitespacesAndNewlines) {
             cancelAll()
             cancelActionTasks()
             translationGeneration += 1
             sourceText = selectedTrimmed
             sessionCache.removeAll()
             providerStates = [:]
-            explainState = .idle
-            askSummaryState = .idle
-            askTurns = []
+            resetActionSlotStates()
         }
         pureOCRSelectedText = ""
     }
@@ -890,16 +904,15 @@ final class TranslationCoordinator {
     }
 
     /// Switches the active slot in the 4-slot popup top bar (`⌘1` ~ `⌘4`).
-    /// When leaving `.pureOCR` with a non-empty selection, automatically hands off the selected text
+    /// In-flight API tasks on other tabs keep running in the background and update their state/cache
+    /// so returning to a tab immediately shows live progress or completed results.
+    /// When leaving `.pureOCR` with a non-empty selection that differs from `sourceText`,
+    /// automatically hands off the selected text (resetting stale tasks for the old text)
     /// while retaining `capturedScreenshot` in memory.
-    /// Hits `SessionResultCache` in 0ms when already computed for the current content & model.
     func selectAction(_ slot: PopupActionSlot) {
         guard phase == .active else { return }
         if activeAction == .pureOCR && slot != .pureOCR {
             applyPureOCRSelectionHandoffIfNeeded()
-        }
-        if activeAction != slot {
-            cancelActionTasks()
         }
         activeAction = slot
         globalError = nil
@@ -908,7 +921,12 @@ final class TranslationCoordinator {
         case .translate:
             let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
             if providerStates.isEmpty, !trimmed.isEmpty {
-                startTranslation(trimmed, attachments: sourceAttachments, preserveScreenshot: true)
+                startTranslation(
+                    trimmed,
+                    attachments: sourceAttachments,
+                    preserveScreenshot: true,
+                    cancelOtherActionTasks: false
+                )
             }
 
         case .explain:
@@ -918,7 +936,14 @@ final class TranslationCoordinator {
             if capturedScreenshot == nil {
                 askInputMode = .ocrToLLM
             }
-            if smartDecision?.suggestVLMDirect == true, capturedScreenshot != nil, askInputMode != .vlmDirect {
+            if smartDecision?.suggestVLMDirect == true,
+               capturedScreenshot != nil,
+               askInputMode != .vlmDirect,
+               askTask == nil,
+               askSummaryState == .idle,
+               askTurns.isEmpty
+            {
+                // Keep waiting for explicit user VLM confirmation until they opt in or start Ask.
                 askSummaryState = .idle
             } else {
                 startAskSummary()
@@ -940,6 +965,8 @@ final class TranslationCoordinator {
         visionGuardState = nil
         askTurns = []
         askSummaryState = .idle
+        lastAskSummaryKey = nil
+        askFallbackNotice = nil
         startAskSummary()
     }
 
@@ -951,28 +978,23 @@ final class TranslationCoordinator {
         askInputMode = .vlmDirect
         askTurns = []
         askSummaryState = .idle
+        lastAskSummaryKey = nil
+        askFallbackNotice = nil
         startAskSummary(forceRefresh: true)
     }
 
-    /// Stops any active Explain or Ask streaming task without writing partial output into `sessionCache`.
-    func stopActionStreaming() {
-        cancelActionTasks()
-        if case let .streaming(partial) = explainState {
-            explainState = partial.isEmpty ? .idle : .completed(text: partial)
-        } else if case .loading = explainState {
-            explainState = .idle
+    /// Stops active Explain and/or Ask streaming task(s) without writing partial output into `sessionCache`.
+    /// Passing `slot` stops only that tab's stream without disrupting background work on other tabs.
+    func stopActionStreaming(for slot: PopupActionSlot? = nil) {
+        let shouldStopExplain = (slot == nil || slot == .explain)
+        let shouldStopAsk = (slot == nil || slot == .ask)
+
+        if shouldStopExplain {
+            cancelExplainTask(settleState: true)
         }
-        if case let .streaming(partial) = askSummaryState {
-            askSummaryState = partial.isEmpty ? .idle : .completed(text: partial)
-        } else if case .loading = askSummaryState {
-            askSummaryState = .idle
-        }
-        for idx in askTurns.indices {
-            if case let .streaming(partial) = askTurns[idx].answer {
-                askTurns[idx].answer = partial.isEmpty ? .idle : .completed(text: partial)
-            } else if case .loading = askTurns[idx].answer {
-                askTurns[idx].answer = .idle
-            }
+
+        if shouldStopAsk {
+            cancelAskTask(settleState: true)
         }
     }
 
@@ -983,19 +1005,19 @@ final class TranslationCoordinator {
     // MARK: - Explain & Ask Streaming
 
     func startExplain(forceRefresh: Bool = false) {
-        cancelExplainTask()
-        actionGeneration &+= 1
-        let gen = actionGeneration
-
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            cancelExplainTask()
+            lastExplainKey = nil
             explainState = .error(message: String(localized: "暂无可解释的文本内容"))
             return
         }
 
         let resolution = resolveActionLLMResolution(tier: explainTier, allowAskOverride: false)
-        tierFallbackNotice = resolution.fallbackNotice
+        explainFallbackNotice = resolution.fallbackNotice
         guard let provider = resolution.provider else {
+            cancelExplainTask()
+            lastExplainKey = nil
             explainModelName = ""
             explainState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
             return
@@ -1011,11 +1033,31 @@ final class TranslationCoordinator {
             modelID: modelID
         )
 
-        if !forceRefresh, let cached = sessionCache.value(for: cacheKey) {
-            explainState = .completed(text: cached)
-            return
+        if !forceRefresh {
+            if explainTask != nil, inFlightExplainKey == cacheKey {
+                return
+            }
+            if let cached = sessionCache.value(for: cacheKey) {
+                cancelExplainTask()
+                lastExplainKey = cacheKey
+                explainState = .completed(text: cached)
+                return
+            }
+            if explainTask == nil, lastExplainKey == cacheKey {
+                switch explainState {
+                case .completed, .error:
+                    return
+                case .idle, .loading, .streaming:
+                    break
+                }
+            }
         }
 
+        cancelExplainTask()
+        explainGeneration &+= 1
+        let gen = explainGeneration
+        inFlightExplainKey = cacheKey
+        lastExplainKey = cacheKey
         explainState = .loading
 
         let systemPrompt: String
@@ -1045,10 +1087,6 @@ final class TranslationCoordinator {
     }
 
     func startAskSummary(forceRefresh: Bool = false) {
-        cancelAskTask()
-        actionGeneration &+= 1
-        let gen = actionGeneration
-
         if askInputMode == .vlmDirect {
             guard let screenshot = capturedScreenshot else {
                 askInputMode = .ocrToLLM
@@ -1057,9 +1095,11 @@ final class TranslationCoordinator {
             }
 
             let resolution = resolveAskVisionResolution()
-            tierFallbackNotice = resolution.fallbackNotice
+            askFallbackNotice = resolution.fallbackNotice
 
             guard let provider = resolution.provider else {
+                cancelAskTask()
+                lastAskSummaryKey = nil
                 let textFallback = resolveActionLLMResolution(tier: askTier, allowAskOverride: false).provider
                 let fallbackModelID = textFallback.map { VisionCapabilityChecker.modelID(for: $0) } ?? ""
                 askModelName = textFallback.map { Self.formattedAskModelName(provider: $0, modelID: fallbackModelID) } ?? ""
@@ -1078,6 +1118,8 @@ final class TranslationCoordinator {
 
             // Pre-flight non-vision guard: 0 network requests / 0 subprocess spawns when provider or model lacks vision support!
             if !VisionCapabilityChecker.supportsVision(provider: provider, modelID: modelID, metadataService: metadataService) {
+                cancelAskTask()
+                lastAskSummaryKey = nil
                 let visionProviders = VisionCapabilityChecker.configuredVisionProviders(
                     in: registry,
                     metadataService: metadataService
@@ -1106,11 +1148,35 @@ final class TranslationCoordinator {
                 modeOrLangPair: "ask:vlm-direct",
                 modelID: modelID
             )
-            if !forceRefresh, let cached = sessionCache.value(for: cacheKey) {
-                askSummaryState = .completed(text: cached)
-                return
+            if !forceRefresh {
+                if askTask != nil {
+                    if inFlightAskSummaryKey == cacheKey
+                        || (inFlightAskTurnID != nil && (lastAskSummaryKey == nil || lastAskSummaryKey == cacheKey))
+                    {
+                        return
+                    }
+                }
+                if let cached = sessionCache.value(for: cacheKey) {
+                    cancelAskTask()
+                    lastAskSummaryKey = cacheKey
+                    askSummaryState = .completed(text: cached)
+                    return
+                }
+                if askTask == nil, lastAskSummaryKey == cacheKey {
+                    switch askSummaryState {
+                    case .completed, .error:
+                        return
+                    case .idle, .loading, .streaming:
+                        break
+                    }
+                }
             }
 
+            cancelAskTask()
+            askGeneration &+= 1
+            let gen = askGeneration
+            inFlightAskSummaryKey = cacheKey
+            lastAskSummaryKey = cacheKey
             askSummaryState = .loading
 
             askTask = Task { [weak self] in
@@ -1129,8 +1195,10 @@ final class TranslationCoordinator {
 
         // OCR -> LLM text mode
         let resolution = resolveActionLLMResolution(tier: askTier, allowAskOverride: true)
-        tierFallbackNotice = resolution.fallbackNotice
+        askFallbackNotice = resolution.fallbackNotice
         guard let provider = resolution.provider else {
+            cancelAskTask()
+            lastAskSummaryKey = nil
             askModelName = ""
             visionGuardState = nil
             askSummaryState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
@@ -1143,6 +1211,8 @@ final class TranslationCoordinator {
         visionGuardState = nil
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            cancelAskTask()
+            lastAskSummaryKey = nil
             if capturedScreenshot != nil {
                 askSummaryState = .error(message: String(localized: "未识别到文字，可切换至「👁 VLM 直识原图」分析截图内容。"))
             } else {
@@ -1157,11 +1227,35 @@ final class TranslationCoordinator {
             modeOrLangPair: "ask:ocr-llm",
             modelID: modelID
         )
-        if !forceRefresh, let cached = sessionCache.value(for: cacheKey) {
-            askSummaryState = .completed(text: cached)
-            return
+        if !forceRefresh {
+            if askTask != nil {
+                if inFlightAskSummaryKey == cacheKey
+                    || (inFlightAskTurnID != nil && (lastAskSummaryKey == nil || lastAskSummaryKey == cacheKey))
+                {
+                    return
+                }
+            }
+            if let cached = sessionCache.value(for: cacheKey) {
+                cancelAskTask()
+                lastAskSummaryKey = cacheKey
+                askSummaryState = .completed(text: cached)
+                return
+            }
+            if askTask == nil, lastAskSummaryKey == cacheKey {
+                switch askSummaryState {
+                case .completed, .error:
+                    return
+                case .idle, .loading, .streaming:
+                    break
+                }
+            }
         }
 
+        cancelAskTask()
+        askGeneration &+= 1
+        let gen = askGeneration
+        inFlightAskSummaryKey = cacheKey
+        lastAskSummaryKey = cacheKey
         askSummaryState = .loading
 
         askTask = Task { [weak self] in
@@ -1185,7 +1279,7 @@ final class TranslationCoordinator {
         let resolution = isVLMDirect
             ? resolveAskVisionResolution()
             : resolveActionLLMResolution(tier: askTier, allowAskOverride: true)
-        tierFallbackNotice = resolution.fallbackNotice
+        askFallbackNotice = resolution.fallbackNotice
         guard let provider = resolution.provider else {
             if isVLMDirect {
                 startAskSummary()
@@ -1217,6 +1311,14 @@ final class TranslationCoordinator {
             imagePayload = screenshot.jpegData
             systemPrompt = ActionPromptTemplates.vlmSystemPrompt
             userPrompt = ActionPromptTemplates.vlmFollowUpUserPrompt(history: history, question: question)
+            if lastAskSummaryKey == nil {
+                lastAskSummaryKey = SessionResultCache.Key(
+                    contentHash: screenshot.imageHash,
+                    action: .ask,
+                    modeOrLangPair: "ask:vlm-direct",
+                    modelID: modelID
+                )
+            }
         } else {
             imagePayload = nil
             systemPrompt = ActionPromptTemplates.askFollowUpSystemPrompt
@@ -1225,6 +1327,17 @@ final class TranslationCoordinator {
                 history: history,
                 question: question
             )
+            if lastAskSummaryKey == nil {
+                let trimmedSource = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedSource.isEmpty {
+                    lastAskSummaryKey = SessionResultCache.Key(
+                        contentHash: SessionResultCache.contentHash(for: trimmedSource),
+                        action: .ask,
+                        modeOrLangPair: "ask:ocr-llm",
+                        modelID: modelID
+                    )
+                }
+            }
         }
 
         cancelAskTask()
@@ -1232,8 +1345,9 @@ final class TranslationCoordinator {
         askTurns.append(turn)
         let turnID = turn.id
 
-        actionGeneration &+= 1
-        let gen = actionGeneration
+        askGeneration &+= 1
+        let gen = askGeneration
+        inFlightAskTurnID = turnID
 
         askTask = Task { [weak self] in
             guard let self else { return }
@@ -1263,20 +1377,19 @@ final class TranslationCoordinator {
 
     private func prepareActionSession(with text: String, slot: PopupActionSlot) {
         invalidatePendingAction()
-        cancelAll()
-        cancelActionTasks()
         clearCopyFeedback()
         globalError = nil
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed != sourceText {
+        let textChanged = trimmed != sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if textChanged {
+            cancelAll()
+            cancelActionTasks()
             sessionCache.removeAll()
             providerStates = [:]
             activeSlots = []
-            explainState = .idle
-            askSummaryState = .idle
-            askTurns = []
+            resetActionSlotStates()
+            sourceText = trimmed
         }
-        sourceText = trimmed
         microDataItems = LocalMicroDataDetector.detect(in: trimmed)
         sourceAttachments = [:]
         activeAction = slot
@@ -1288,7 +1401,8 @@ final class TranslationCoordinator {
         _ text: String,
         attachments: [String: SourceImageAttachment],
         preserveScreenshot: Bool,
-        promptStyle: SmartPromptStyle = .standard
+        promptStyle: SmartPromptStyle = .standard,
+        cancelOtherActionTasks: Bool = false
     ) {
         invalidatePendingAction()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1300,23 +1414,34 @@ final class TranslationCoordinator {
             return
         }
 
+        let existingTrimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let textChanged = trimmed != existingTrimmed
+        let releasingScreenshot = !preserveScreenshot && capturedScreenshot != nil
+        let wasVLMDirect = askInputMode == .vlmDirect
+
         cancelAll()
-        cancelActionTasks()
+        if textChanged || cancelOtherActionTasks {
+            cancelActionTasks()
+        } else if releasingScreenshot && wasVLMDirect {
+            cancelAskTask(settleState: false)
+            askSummaryState = .idle
+            askTurns = []
+            lastAskSummaryKey = nil
+            askFallbackNotice = nil
+            visionGuardState = nil
+        }
         clearCopyFeedback()
         globalError = nil
 
         if !preserveScreenshot {
             releaseScreenshotContext()
         }
-        if trimmed != sourceText {
+        if textChanged {
             sessionCache.removeAll()
-            explainState = .idle
-            askSummaryState = .idle
-            askTurns = []
-            visionGuardState = nil
+            resetActionSlotStates()
+            sourceText = trimmed
         }
 
-        sourceText = trimmed
         microDataItems = LocalMicroDataDetector.detect(in: trimmed)
         activePromptStyle = promptStyle
         sourceAttachments = attachments
@@ -1347,7 +1472,7 @@ final class TranslationCoordinator {
             in: registry,
             requireLLM: false
         )
-        tierFallbackNotice = translationResolution.fallbackNotice
+        translateFallbackNotice = translationResolution.fallbackNotice
 
         let providers: [any TranslationProvider]
         if let dedicated = translationResolution.provider, !translationResolution.didFallback {
@@ -1478,14 +1603,11 @@ final class TranslationCoordinator {
         globalError = nil
         detectionResult = nil
         activeSlots = []
-        explainState = .idle
+        resetActionSlotStates()
         explainModelName = ""
         askInputMode = .ocrToLLM
-        askSummaryState = .idle
-        askTurns = []
         askModelName = ""
         askProviderOverrideID = nil
-        visionGuardState = nil
         pureOCRSelectedText = ""
         smartDecision = nil
         activePromptStyle = .standard
@@ -1516,7 +1638,8 @@ final class TranslationCoordinator {
     // MARK: - Private Action Streaming Helpers
 
     func switchExplainTier(_ tier: ModelTier) {
-        guard tier == .fast || tier == .advanced else { return }
+        guard tier == .fast || tier == .advanced, explainTier != tier else { return }
+        cancelExplainTask(settleState: true)
         explainTier = tier
         if activeAction == .explain, !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             startExplain(forceRefresh: false)
@@ -1524,14 +1647,12 @@ final class TranslationCoordinator {
     }
 
     func switchAskTier(_ tier: ModelTier) {
-        guard tier == .fast || tier == .advanced else { return }
-        cancelAskTask()
+        guard tier == .fast || tier == .advanced, askTier != tier || askProviderOverrideID != nil else { return }
+        cancelAskTask(settleState: true)
         askTier = tier
         askProviderOverrideID = nil
         if activeAction == .ask {
             startAskSummary(forceRefresh: false)
-        } else {
-            actionGeneration &+= 1
         }
     }
 
@@ -1621,8 +1742,9 @@ final class TranslationCoordinator {
         generation: Int
     ) async {
         defer {
-            if actionGeneration == generation {
+            if explainGeneration == generation {
                 explainTask = nil
+                inFlightExplainKey = nil
             }
         }
         do {
@@ -1632,10 +1754,10 @@ final class TranslationCoordinator {
                 userPrompt: userPrompt,
                 imagePayload: nil
             ) { [weak self] partial in
-                guard let self, !Task.isCancelled, self.actionGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.explainGeneration == generation else { return }
                 self.explainState = .streaming(partial: partial)
             }
-            guard !Task.isCancelled, actionGeneration == generation else { return }
+            guard !Task.isCancelled, explainGeneration == generation else { return }
             if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 explainState = .error(message: String(localized: "模型返回内容为空"))
             } else {
@@ -1649,7 +1771,7 @@ final class TranslationCoordinator {
                 )
             }
         } catch {
-            guard !Task.isCancelled, actionGeneration == generation else { return }
+            guard !Task.isCancelled, explainGeneration == generation else { return }
             explainState = .error(message: error.localizedDescription)
         }
     }
@@ -1663,8 +1785,9 @@ final class TranslationCoordinator {
         generation: Int
     ) async {
         defer {
-            if actionGeneration == generation {
+            if askGeneration == generation {
                 askTask = nil
+                inFlightAskSummaryKey = nil
             }
         }
         do {
@@ -1674,10 +1797,10 @@ final class TranslationCoordinator {
                 userPrompt: userPrompt,
                 imagePayload: imagePayload
             ) { [weak self] partial in
-                guard let self, !Task.isCancelled, self.actionGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.askGeneration == generation else { return }
                 self.askSummaryState = .streaming(partial: partial)
             }
-            guard !Task.isCancelled, actionGeneration == generation else { return }
+            guard !Task.isCancelled, askGeneration == generation else { return }
             if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 askSummaryState = .error(message: String(localized: "模型返回内容为空"))
             } else {
@@ -1691,7 +1814,7 @@ final class TranslationCoordinator {
                 )
             }
         } catch {
-            guard !Task.isCancelled, actionGeneration == generation else { return }
+            guard !Task.isCancelled, askGeneration == generation else { return }
             askSummaryState = .error(message: error.localizedDescription)
         }
     }
@@ -1705,8 +1828,9 @@ final class TranslationCoordinator {
         generation: Int
     ) async {
         defer {
-            if actionGeneration == generation {
+            if askGeneration == generation {
                 askTask = nil
+                inFlightAskTurnID = nil
             }
         }
         do {
@@ -1716,12 +1840,12 @@ final class TranslationCoordinator {
                 userPrompt: userPrompt,
                 imagePayload: imagePayload
             ) { [weak self] partial in
-                guard let self, !Task.isCancelled, self.actionGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.askGeneration == generation else { return }
                 if let idx = self.askTurns.firstIndex(where: { $0.id == turnID }) {
                     self.askTurns[idx].answer = .streaming(partial: partial)
                 }
             }
-            guard !Task.isCancelled, actionGeneration == generation else { return }
+            guard !Task.isCancelled, askGeneration == generation else { return }
             if let idx = askTurns.firstIndex(where: { $0.id == turnID }) {
                 if result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     askTurns[idx].answer = .error(message: String(localized: "模型返回内容为空"))
@@ -1736,7 +1860,7 @@ final class TranslationCoordinator {
                 }
             }
         } catch {
-            guard !Task.isCancelled, actionGeneration == generation else { return }
+            guard !Task.isCancelled, askGeneration == generation else { return }
             if let idx = askTurns.firstIndex(where: { $0.id == turnID }) {
                 askTurns[idx].answer = .error(message: error.localizedDescription)
             }
@@ -1777,19 +1901,75 @@ final class TranslationCoordinator {
         visionGuardState = nil
     }
 
-    private func cancelExplainTask() {
-        explainTask?.cancel()
-        explainTask = nil
+    private func resetActionSlotStates() {
+        explainState = .idle
+        askSummaryState = .idle
+        askTurns = []
+        visionGuardState = nil
+        inFlightExplainKey = nil
+        lastExplainKey = nil
+        inFlightAskSummaryKey = nil
+        lastAskSummaryKey = nil
+        inFlightAskTurnID = nil
+        translateFallbackNotice = nil
+        explainFallbackNotice = nil
+        askFallbackNotice = nil
     }
 
-    private func cancelAskTask() {
+    private func settleInterruptedExplainState() {
+        if case let .streaming(partial) = explainState {
+            let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+            explainState = trimmed.isEmpty ? .idle : .completed(text: partial)
+            if trimmed.isEmpty { lastExplainKey = nil }
+        } else if case .loading = explainState {
+            explainState = .idle
+            lastExplainKey = nil
+        }
+    }
+
+    private func settleInterruptedAskState() {
+        if case let .streaming(partial) = askSummaryState {
+            let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+            askSummaryState = trimmed.isEmpty ? .idle : .completed(text: partial)
+            if trimmed.isEmpty { lastAskSummaryKey = nil }
+        } else if case .loading = askSummaryState {
+            askSummaryState = .idle
+            lastAskSummaryKey = nil
+        }
+        for idx in askTurns.indices {
+            if case let .streaming(partial) = askTurns[idx].answer {
+                let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+                askTurns[idx].answer = trimmed.isEmpty ? .idle : .completed(text: partial)
+            } else if case .loading = askTurns[idx].answer {
+                askTurns[idx].answer = .idle
+            }
+        }
+    }
+
+    private func cancelExplainTask(settleState: Bool = true) {
+        explainGeneration &+= 1
+        explainTask?.cancel()
+        explainTask = nil
+        inFlightExplainKey = nil
+        if settleState {
+            settleInterruptedExplainState()
+        }
+    }
+
+    private func cancelAskTask(settleState: Bool = true) {
+        askGeneration &+= 1
         askTask?.cancel()
         askTask = nil
+        inFlightAskSummaryKey = nil
+        inFlightAskTurnID = nil
+        if settleState {
+            settleInterruptedAskState()
+        }
     }
 
     private func cancelActionTasks() {
-        cancelExplainTask()
-        cancelAskTask()
+        cancelExplainTask(settleState: true)
+        cancelAskTask(settleState: true)
     }
 
     // MARK: - Private Translate Helpers
@@ -1844,7 +2024,7 @@ final class TranslationCoordinator {
         generation: Int
     ) async {
         defer {
-            if !Task.isCancelled {
+            if !Task.isCancelled, generation == translationGeneration {
                 activeTasks.removeValue(forKey: provider.id)
             }
         }
@@ -1986,10 +2166,11 @@ final class TranslationCoordinator {
         sourceAttachments = [:]
         providerStates = [:]
         activeSlots = []
-        explainState = .idle
-        askSummaryState = .idle
-        askTurns = []
-        visionGuardState = nil
+        resetActionSlotStates()
+        explainModelName = ""
+        askModelName = ""
+        askProviderOverrideID = nil
+        isLookupMode = false
         pureOCRSelectedText = ""
         isSourceCollapsed = false
 
@@ -2006,6 +2187,7 @@ final class TranslationCoordinator {
         phase = .active
         translationGeneration += 1
 
+        let trimmedSource = record.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         switch record.action {
         case .translate:
             let slotID = "history_restore"
@@ -2014,9 +2196,31 @@ final class TranslationCoordinator {
             providerStates[slotID] = .completed(text: record.resultText)
         case .explain:
             explainState = .completed(text: record.resultText)
+            if !trimmedSource.isEmpty,
+               let provider = resolveActionLLMResolution(tier: explainTier, allowAskOverride: false).provider
+            {
+                let modelID = VisionCapabilityChecker.modelID(for: provider)
+                lastExplainKey = SessionResultCache.Key(
+                    contentHash: SessionResultCache.contentHash(for: trimmedSource),
+                    action: .explain,
+                    modeOrLangPair: "explain:\(activePromptStyle.rawValue)",
+                    modelID: modelID
+                )
+            }
         case .ask:
             askInputMode = .ocrToLLM
             askSummaryState = .completed(text: record.resultText)
+            if !trimmedSource.isEmpty,
+               let provider = resolveActionLLMResolution(tier: askTier, allowAskOverride: true).provider
+            {
+                let modelID = VisionCapabilityChecker.modelID(for: provider)
+                lastAskSummaryKey = SessionResultCache.Key(
+                    contentHash: SessionResultCache.contentHash(for: trimmedSource),
+                    action: .ask,
+                    modeOrLangPair: "ask:ocr-llm",
+                    modelID: modelID
+                )
+            }
         case .pureOCR:
             ocrResult = OCRResult(
                 text: record.resultText,

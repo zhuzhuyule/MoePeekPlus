@@ -366,6 +366,7 @@ struct PureOCRView: View {
         .padding(.leading, PureOCRDisplayPolicy.footerLeadingInset)
         .padding(.trailing, PureOCRDisplayPolicy.footerTrailingInset)
         .frame(height: PureOCRDisplayPolicy.footerHeight)
+        .focusEffectDisabled()
         .accessibilityIdentifier(PureOCRViewIdentifier.footerBar)
         .background {
             LayoutFrameProbe(identifier: PureOCRViewIdentifier.footerBar)
@@ -553,6 +554,7 @@ struct PureOCRView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .help(String(localized: "复制截图到剪贴板"))
 
                 Text("Esc 关闭预览")

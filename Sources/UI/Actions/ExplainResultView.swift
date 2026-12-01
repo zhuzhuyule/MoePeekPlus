@@ -39,7 +39,7 @@ struct ExplainResultView: View {
 
                     if coordinator.explainState.isStreaming {
                         Button {
-                            coordinator.stopActionStreaming()
+                            coordinator.stopActionStreaming(for: .explain)
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: "stop.fill")
@@ -80,6 +80,7 @@ struct ExplainResultView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
+                .focusEffectDisabled()
 
                 if let notice = coordinator.tierFallbackNotice, !notice.isEmpty {
                     HStack(spacing: 5) {
