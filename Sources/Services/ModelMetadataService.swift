@@ -41,7 +41,12 @@ final class ModelMetadataService {
         }
 
         guard let url = URL(string: "https://models.dev/api.json") else { return }
-        guard let (data, response) = try? await translationURLSession.data(from: url),
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        let finalRequest = request
+        guard let (data, response) = try? await runWithHardTimeout(.seconds(10), operation: {
+            try await connectionCheckURLSession.data(for: finalRequest)
+        }),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return }
 
         // Parse and build indexes off the main thread to avoid blocking UI.

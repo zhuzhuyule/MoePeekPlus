@@ -119,35 +119,51 @@ private struct GoogleTranslateSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section("Status") {
+        SettingsLightCanvas {
+            SettingsLightSection("状态") {
                 Label("Free, no API key needed.", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(LightThemeTokens.toastCheckmark)
                     .font(.callout)
                 Text("Uses unofficial Google Translate API, may be rate-limited.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
             }
-            Section("HTTP Proxy") {
+
+            SettingsLightSection("HTTP 代理") {
                 Toggle("Use a custom HTTP proxy", isOn: $proxyEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 if proxyEnabled {
-                    TextField("Proxy Host", text: $proxyHost)
-                    TextField("Proxy Port", text: $proxyPort)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Proxy Host")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        TextField("127.0.0.1", text: $proxyHost)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Proxy Port")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        TextField("7890", text: $proxyPort)
+                            .textFieldStyle(.roundedBorder)
+                    }
                     Text("For a local proxy, use 127.0.0.1 and its HTTP or mixed port. Authentication is not supported.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
                     if let proxyError {
                         Label(proxyError, systemImage: "exclamationmark.circle")
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(LightThemeTokens.errorText)
                     }
                 }
                 Text("Applies only to Google Translate. When disabled, existing system and per-app proxy routing is used.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
             }
-            Section {
-                HStack {
+
+            SettingsLightSection("连接测试") {
+                HStack(spacing: 8) {
                     Button {
                         testMessage = nil
                         testID = UUID()
@@ -157,30 +173,43 @@ private struct GoogleTranslateSettingsView: View {
                     .disabled(testID != nil || proxyError != nil)
                     if testID != nil {
                         ProgressView().controlSize(.small)
+                        Button {
+                            resetTest()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(LightThemeTokens.textSecondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(String(localized: "取消测试"))
                     }
                 }
                 if let testMessage {
                     Label(testMessage, systemImage: testSucceeded ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundStyle(testSucceeded ? .green : .red)
+                        .foregroundStyle(testSucceeded ? LightThemeTokens.toastCheckmark : LightThemeTokens.errorText)
                         .font(.caption)
                         .textSelection(.enabled)
                 }
             }
         }
-        .formStyle(.grouped)
         .task(id: testID) {
             guard let currentTestID = testID else { return }
             do {
-                _ = try await GoogleTranslateProvider().translate("Hello", from: "en", to: "zh-Hans")
+                _ = try await runWithHardTimeout(.seconds(15)) {
+                    try await GoogleTranslateProvider().translate("Hello", from: "en", to: "zh-Hans")
+                }
                 guard !Task.isCancelled, testID == currentTestID else { return }
                 testSucceeded = true
                 testMessage = String(localized: "Connection successful")
+            } catch is CancellationError {
+                return
             } catch {
                 guard !Task.isCancelled, testID == currentTestID else { return }
                 testSucceeded = false
                 testMessage = error.localizedDescription
             }
-            testID = nil
+            if testID == currentTestID {
+                testID = nil
+            }
         }
         .onChange(of: proxyEnabled) { resetTest() }
         .onChange(of: proxyHost) { resetTest() }

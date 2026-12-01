@@ -110,28 +110,29 @@ private struct NiuTransSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section("API Configuration") {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("API Key")
-                            .font(.subheadline.bold())
-                        SecureField("Enter NiuTrans API Key", text: $apiKeyText)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: apiKeyText) { _, newValue in
-                                provider.setAPIKey(newValue)
-                            }
-                    }
+        SettingsLightCanvas {
+            SettingsLightSection("API 配置") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("API Key")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    SecureField("Enter NiuTrans API Key", text: $apiKeyText)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: apiKeyText) { _, newValue in
+                            provider.setAPIKey(newValue)
+                        }
                 }
             }
 
-            Section {
-                Link(destination: URL(string: "https://niutrans.com/cloud")!) {
-                    Label("Get an API key at niutrans.com", systemImage: "arrow.up.right.square")
+            if let url = URL(string: "https://niutrans.com/cloud") {
+                SettingsLightCard(padding: 12) {
+                    Link(destination: url) {
+                        Label("Get an API key at niutrans.com", systemImage: "arrow.up.right.square")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(LightThemeTokens.activePillText)
                 }
-                .font(.caption)
             }
         }
-        .formStyle(.grouped)
     }
 }

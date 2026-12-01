@@ -115,34 +115,35 @@ private struct DeepLSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section("API Configuration") {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("API Key")
-                            .font(.subheadline.bold())
-                        SecureField("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx", text: $apiKeyText)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: apiKeyText) { _, newValue in
-                                provider.setAPIKey(newValue)
-                            }
-                    }
+        SettingsLightCanvas {
+            SettingsLightSection("API 配置") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("API Key")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    SecureField("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx", text: $apiKeyText)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: apiKeyText) { _, newValue in
+                            provider.setAPIKey(newValue)
+                        }
+                }
 
-                    if !planLabel.isEmpty {
-                        Label("Plan: \(planLabel)", systemImage: "checkmark.seal.fill")
-                            .font(.callout)
-                            .foregroundStyle(apiKeyText.hasSuffix(":fx") ? .blue : .purple)
-                    }
+                if !planLabel.isEmpty {
+                    Label("Plan: \(planLabel)", systemImage: "checkmark.seal.fill")
+                        .font(.callout)
+                        .foregroundStyle(apiKeyText.hasSuffix(":fx") ? LightThemeTokens.activePillText : LightThemeTokens.indraBadgeText)
                 }
             }
 
-            Section {
-                Link(destination: URL(string: "https://www.deepl.com/pro-api")!) {
-                    Label("Get a free API key at deepl.com", systemImage: "arrow.up.right.square")
+            if let url = URL(string: "https://www.deepl.com/pro-api") {
+                SettingsLightCard(padding: 12) {
+                    Link(destination: url) {
+                        Label("Get a free API key at deepl.com", systemImage: "arrow.up.right.square")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(LightThemeTokens.activePillText)
                 }
-                .font(.caption)
             }
         }
-        .formStyle(.grouped)
     }
 }

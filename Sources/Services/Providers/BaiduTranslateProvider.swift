@@ -134,35 +134,37 @@ private struct BaiduSettingsView: View {
     private var appId: Binding<String> { Defaults.binding(provider.appIdKey) }
 
     var body: some View {
-        Form {
-            Section("API Configuration") {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("App ID")
-                            .font(.subheadline.bold())
-                        TextField("Enter Baidu App ID", text: appId)
-                            .textFieldStyle(.roundedBorder)
-                    }
+        SettingsLightCanvas {
+            SettingsLightSection("API 配置") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("App ID")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    TextField("Enter Baidu App ID", text: appId)
+                        .textFieldStyle(.roundedBorder)
+                }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Secret Key")
-                            .font(.subheadline.bold())
-                        SecureField("Enter Baidu Secret Key", text: $secretKeyText)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: secretKeyText) { _, newValue in
-                                provider.setSecretKey(newValue)
-                            }
-                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Secret Key")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    SecureField("Enter Baidu Secret Key", text: $secretKeyText)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: secretKeyText) { _, newValue in
+                            provider.setSecretKey(newValue)
+                        }
                 }
             }
 
-            Section {
-                Link(destination: URL(string: "https://api.fanyi.baidu.com")!) {
-                    Label("Get credentials at api.fanyi.baidu.com", systemImage: "arrow.up.right.square")
+            if let url = URL(string: "https://api.fanyi.baidu.com") {
+                SettingsLightCard(padding: 12) {
+                    Link(destination: url) {
+                        Label("Get credentials at api.fanyi.baidu.com", systemImage: "arrow.up.right.square")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(LightThemeTokens.activePillText)
                 }
-                .font(.caption)
             }
         }
-        .formStyle(.grouped)
     }
 }

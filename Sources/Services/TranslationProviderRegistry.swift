@@ -70,6 +70,60 @@ final class TranslationProviderRegistry {
 
     /// Expand a single provider into its model slots and append to the result array.
     private func appendSlots(for provider: any TranslationProvider, to result: inout [any TranslationProvider]) {
+        if let parallelProvider = provider as? any ParallelModelProvider {
+            let entries = parallelProvider.resolvedParallelEntries().filter { !$0.trimmedModelID.isEmpty }
+            if entries.isEmpty {
+                result.append(provider)
+                return
+            }
+
+            var addedSlots: [any TranslationProvider] = []
+            let defaultModel = Defaults[parallelProvider.modelKey].trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasInheritedDefault = entries.contains { $0.inheritPrimaryAPI && $0.trimmedModelID == defaultModel }
+            if !defaultModel.isEmpty, !hasInheritedDefault {
+                addedSlots.append(ModelSlotProvider(inner: provider, modelOverride: defaultModel))
+            }
+
+            var seenInheritedModels = Set<String>()
+            if !defaultModel.isEmpty {
+                seenInheritedModels.insert(defaultModel)
+            }
+
+            for entry in entries {
+                if addedSlots.count >= maxParallelModels { break }
+                let modelID = entry.trimmedModelID
+                if entry.inheritPrimaryAPI {
+                    if !hasInheritedDefault, seenInheritedModels.contains(modelID) {
+                        continue
+                    }
+                    seenInheritedModels.insert(modelID)
+                    addedSlots.append(ModelSlotProvider(inner: provider, modelOverride: modelID))
+                } else {
+                    let override = ParallelEndpointOverride(
+                        entryID: entry.id,
+                        baseURL: entry.overrideBaseURL,
+                        apiKeyAccount: entry.apiKeyAccount(for: provider.id),
+                        providerKind: entry.providerKind,
+                        displayName: entry.trimmedDisplayName
+                    )
+                    addedSlots.append(
+                        ModelSlotProvider(
+                            inner: provider,
+                            modelOverride: modelID,
+                            endpointOverride: override
+                        )
+                    )
+                }
+            }
+
+            if addedSlots.isEmpty {
+                result.append(provider)
+            } else {
+                result.append(contentsOf: addedSlots)
+            }
+            return
+        }
+
         let models = provider.activeModels
         if models.isEmpty {
             result.append(provider)

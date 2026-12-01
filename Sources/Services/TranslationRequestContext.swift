@@ -35,7 +35,10 @@ extension TranslationProvider {
         if let override = TranslationRequestContext.systemPromptOverride {
             return override
         }
-        var prompt = template.replacingOccurrences(
+        let effectiveTemplate = template.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ActionPromptTemplates.defaultTranslationSystemPrompt
+            : template
+        var prompt = effectiveTemplate.replacingOccurrences(
             of: "{targetLang}",
             with: SupportedLanguages.englishName(for: targetLang)
         )

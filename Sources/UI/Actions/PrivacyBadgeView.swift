@@ -88,6 +88,12 @@ enum PrivacyBadgeKind: Equatable, Sendable {
 
     @MainActor
     static func forProvider(_ provider: (any TranslationProvider)?, isVLMDirect: Bool = false) -> PrivacyBadgeKind {
+        if let slot = provider as? ModelSlotProvider,
+           let effectiveURL = slot.effectiveBaseURL
+        {
+            return forEndpointURL(effectiveURL, isVLMDirect: isVLMDirect)
+        }
+
         let baseProvider: (any TranslationProvider)?
         if let slot = provider as? ModelSlotProvider {
             baseProvider = slot.inner

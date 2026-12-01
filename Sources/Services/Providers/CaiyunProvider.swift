@@ -116,28 +116,29 @@ private struct CaiyunSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section("API Configuration") {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Token")
-                            .font(.subheadline.bold())
-                        SecureField("Enter Caiyun Token", text: $tokenText)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: tokenText) { _, newValue in
-                                provider.setToken(newValue)
-                            }
-                    }
+        SettingsLightCanvas {
+            SettingsLightSection("API 配置") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Token")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    SecureField("Enter Caiyun Token", text: $tokenText)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: tokenText) { _, newValue in
+                            provider.setToken(newValue)
+                        }
                 }
             }
 
-            Section {
-                Link(destination: URL(string: "https://platform.caiyunapp.com")!) {
-                    Label("Get a token at platform.caiyunapp.com", systemImage: "arrow.up.right.square")
+            if let url = URL(string: "https://platform.caiyunapp.com") {
+                SettingsLightCard(padding: 12) {
+                    Link(destination: url) {
+                        Label("Get a token at platform.caiyunapp.com", systemImage: "arrow.up.right.square")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(LightThemeTokens.activePillText)
                 }
-                .font(.caption)
             }
         }
-        .formStyle(.grouped)
     }
 }

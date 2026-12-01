@@ -18,19 +18,44 @@ struct AddCustomProviderSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("Add Custom Provider")
-                .font(.headline)
-                .padding(.top, 20)
-                .padding(.bottom, 4)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(LightThemeTokens.textPrimary)
 
-            Form {
-                TextField("Name:", text: $name, prompt: Text(verbatim: "My API"))
-                TextField("Base URL:", text: $baseURL, prompt: Text(verbatim: "https://api.example.com/v1"))
-                TextField("Default Model:", text: $defaultModel, prompt: Text(verbatim: "gpt-4o-mini"))
-                SecureField("API Key:", text: $apiKey, prompt: Text(verbatim: "sk-... (Optional)"))
+            SettingsLightCard(spacing: 10, padding: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Name")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    TextField("My API", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Base URL")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    TextField("https://api.example.com/v1", text: $baseURL)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Default Model")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    TextField("gpt-4o-mini", text: $defaultModel)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("API Key")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    SecureField("sk-... (Optional)", text: $apiKey)
+                        .textFieldStyle(.roundedBorder)
+                }
             }
-            .formStyle(.grouped)
 
             HStack {
                 Spacer()
@@ -40,10 +65,11 @@ struct AddCustomProviderSheet: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(!isValid)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 16)
         }
-        .frame(width: 380)
+        .padding(20)
+        .frame(width: 400)
+        .background(LightThemeTokens.subtleSurface)
+        .preferredColorScheme(.light)
     }
 
     private func addProvider() {
@@ -56,7 +82,8 @@ struct AddCustomProviderSheet: View {
         )
         registry.addCustomProvider(def)
         if let trimmedKey = ProviderEndpointURL.normalizedAPIKey(apiKey),
-           let oai = registry.provider(withID: def.id) as? OpenAICompatibleProvider {
+           let oai = registry.provider(withID: def.id) as? OpenAICompatibleProvider
+        {
             oai.setAPIKey(trimmedKey)
         }
         selectedProviderID = def.id

@@ -16,9 +16,10 @@ struct LMStudioProvider: ParallelModelProvider {
     let baseURLKey = Defaults.Key<String>("provider_lmstudio_baseURL", default: "http://localhost:1234/v1")
     let modelKey = Defaults.Key<String>("provider_lmstudio_model", default: "")
     let enabledModelsKey = Defaults.Key<Set<String>>("provider_lmstudio_enabledModels", default: [])
+    let parallelEntriesKey = Defaults.Key<[ParallelModelEntry]>("provider_lmstudio_parallelEntries", default: [])
     let systemPromptKey = Defaults.Key<String>(
         "provider_lmstudio_systemPrompt",
-        default: "Translate the following text to {targetLang}. Only output the translation, nothing else."
+        default: ActionPromptTemplates.defaultTranslationSystemPrompt
     )
 
     var resolvedBaseURL: String {
@@ -134,11 +135,13 @@ struct LMStudioProvider: ParallelModelProvider {
                 downloadURL: "https://lmstudio.ai",
                 downloadLabel: "Download LM Studio"
             ),
+            providerID: id,
             baseURLKey: baseURLKey,
             modelKey: modelKey,
             enabledModelsKey: enabledModelsKey,
+            parallelEntriesKey: parallelEntriesKey,
             systemPromptKey: systemPromptKey,
-            fetchModels: fetchModels
+            fetchModels: { try await self.fetchModels() }
         ))
     }
 
@@ -151,7 +154,7 @@ struct LMStudioProvider: ParallelModelProvider {
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
 
-        let (data, response) = try await translationURLSession.data(for: request)
+        let (data, response) = try await connectionCheckURLSession.data(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw TranslationError.invalidResponse

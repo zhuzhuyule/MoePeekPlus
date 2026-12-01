@@ -1,7 +1,7 @@
 import Defaults
 import SwiftUI
 
-/// Settings view for translation providers — left-right split layout.
+/// Settings view for translation providers — unified light-theme left-right split layout.
 struct ServiceSettingsView: View {
     let registry: TranslationProviderRegistry
 
@@ -15,12 +15,14 @@ struct ServiceSettingsView: View {
         HSplitView {
             // Left: Provider list
             providerList
-                .frame(minWidth: 180, idealWidth: 200, maxWidth: 220)
+                .frame(minWidth: 190, idealWidth: 210, maxWidth: 230)
 
             // Right: Selected provider settings
             providerDetail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(LightThemeTokens.subtleSurface)
+        .preferredColorScheme(.light)
         .onAppear {
             if selectedProviderID == nil {
                 selectedProviderID = registry.providers.first?.id
@@ -51,24 +53,30 @@ struct ServiceSettingsView: View {
     private var providerList: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Providers")
-                .font(.headline)
-                .padding(.horizontal, 12)
-                .padding(.top, 12)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
                 .padding(.bottom, 8)
 
             List(selection: $selectedProviderID) {
                 ForEach(registry.groupedProviders, id: \.category) { group in
-                    Section(group.category.displayName) {
+                    Section {
                         ForEach(group.providers, id: \.id) { provider in
                             providerRow(provider)
                         }
+                    } header: {
+                        Text(group.category.displayName)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
                     }
                 }
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            .background(LightThemeTokens.subtleSurface)
 
-            Divider()
+            SettingsLightDivider()
 
             HStack {
                 Button {
@@ -97,7 +105,9 @@ struct ServiceSettingsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            .background(LightThemeTokens.cardBackground)
         }
+        .background(LightThemeTokens.subtleSurface)
     }
 
     @ViewBuilder
@@ -111,7 +121,8 @@ struct ServiceSettingsView: View {
             ProviderIconView(provider: provider, size: 16)
 
             Text(provider.displayName)
-                .font(.callout)
+                .font(.system(size: 12.5))
+                .foregroundStyle(LightThemeTokens.textPrimary)
 
             Spacer()
         }
@@ -134,36 +145,44 @@ struct ServiceSettingsView: View {
            let provider = registry.provider(withID: id)
         {
             VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Translate automatically")
-                            .font(.headline)
-                        Text("Starts this provider automatically for every new request. Turn it off to translate only from the result card.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                SettingsLightCard(spacing: 0, padding: 14, cornerRadius: 10) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Translate automatically")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Text("Starts this provider automatically for every new request. Turn it off to translate only from the result card.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LightThemeTokens.textSecondary)
+                        }
+
+                        Spacer()
+
+                        Toggle("Translate automatically", isOn: providerAutoTranslateBinding(for: id))
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
                     }
-
-                    Spacer()
-
-                    Toggle("Translate automatically", isOn: providerAutoTranslateBinding(for: id))
-                        .labelsHidden()
                 }
-                .padding(16)
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 4)
 
-                Divider()
-
-                ScrollView {
-                    provider.makeSettingsView()
-                        .id(id)
-                }
-                .scrollContentBackground(.hidden)
+                provider.makeSettingsView()
+                    .id(id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .background(LightThemeTokens.subtleSurface)
         } else {
-            ContentUnavailableView(
-                "Select a provider",
-                systemImage: "globe",
-                description: Text("Choose a provider from the list to configure it.")
-            )
+            VStack {
+                ContentUnavailableView(
+                    "Select a provider",
+                    systemImage: "globe",
+                    description: Text("Choose a provider from the list to configure it.")
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(LightThemeTokens.subtleSurface)
         }
     }
 

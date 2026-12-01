@@ -1,206 +1,481 @@
 import SwiftUI
 
-/// Reusable parallel model selection list with search, toggle, and custom model input.
-/// Shared between OpenAIConfigFields and AnthropicSettingsView.
-///
-/// Layout: Selected section (default model locked + user-picked models) above
-/// the full All Models list where checked items remain visible for comparison.
+/// Reusable parallel model configuration panel with default primary-API inheritance,
+/// per-entry toggleable Base URL / API Key / protocol override (Keychain-isolated),
+/// quick picking from fetched models, and adding custom models or independent providers.
 struct ParallelModelsList: View {
-    /// All fetched model IDs (already sorted/filtered by caller).
+    let providerID: String
+    let primaryBaseURL: String
+    let defaultProviderKind: ParallelModelProviderKind
     let fetchedModels: [String]
-    /// Binding to the set of user-enabled model IDs (excludes default model).
-    @Binding var enabledModels: Set<String>
+    @Binding var entries: [ParallelModelEntry]
     let metaService: ModelMetadataService
-    /// Current default model ID — always shown as checked & locked.
     let defaultModel: String
 
     @State private var modelSearchQuery = ""
     @State private var customModelInput = ""
 
-    /// Whether the default model appears in the available list.
-    private var defaultModelInList: Bool {
-        let trimmed = defaultModel.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return false }
-        return fetchedModels.contains(trimmed) || enabledModels.contains(trimmed)
+    private var trimmedDefaultModel: String {
+        defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// All model IDs to display: fetched models + enabled but not in fetch list.
-    private var displayModels: [String] {
-        let fetched = Set(fetchedModels)
-        let unknown = enabledModels.subtracting(fetched).sorted()
-        return fetchedModels + unknown
+    private var inheritedModelIDs: Set<String> {
+        Set(entries.filter(\.inheritPrimaryAPI).map(\.trimmedModelID))
+    }
+
+    private var candidateFetchedModels: [String] {
+        fetchedModels.filter { $0 != trimmedDefaultModel }
     }
 
     private var searchFilteredModels: [String] {
-        let query = modelSearchQuery.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !query.isEmpty else { return displayModels }
-        return displayModels.filter { $0.lowercased().contains(query) }
+        let query = modelSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return candidateFetchedModels }
+        return candidateFetchedModels.filter { $0.localizedCaseInsensitiveContains(query) }
     }
 
-    /// Models explicitly selected by the user (excluding the default model).
-    private var selectedModels: [String] {
-        enabledModels.subtracting([defaultModel]).sorted()
-    }
-
-    /// Whether the "Selected" section should be visible.
-    private var hasSelectedSection: Bool {
-        defaultModelInList || !selectedModels.isEmpty
+    private var totalActiveCount: Int {
+        let validEntries = entries.filter { !$0.trimmedModelID.isEmpty }.count
+        let defaultCount = trimmedDefaultModel.isEmpty ? 0 : 1
+        return validEntries > 0 ? validEntries + defaultCount : 0
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             // Header
-            HStack {
-                Text("Select models to run in parallel during translation.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !enabledModels.isEmpty {
-                    Button("Clear All") {
-                        enabledModels = []
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("并行模型默认继承上方主配置 API；关闭「继承主配置 API」可单独填写差异化 Base URL、API Key 与协议。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if !entries.isEmpty {
+                    Button("全部清空") {
+                        clearAllEntries()
                     }
-                    .font(.caption)
+                    .font(.system(size: 11, weight: .medium))
                     .buttonStyle(.borderless)
+                    .foregroundStyle(LightThemeTokens.errorText)
                 }
             }
 
-            // MARK: - Selected Section
-            if hasSelectedSection {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Selected")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 4)
-
-                    if defaultModelInList {
-                        ModelCheckboxRow(
-                            modelID: defaultModel,
-                            isEnabled: true,
-                            isUnknown: false,
-                            isDisabled: false,
-                            isDefault: true,
-                            metaMatch: metaService.meta(for: defaultModel),
-                            onToggle: {}
-                        )
-                    }
-
-                    ForEach(selectedModels, id: \.self) { modelID in
-                        ModelCheckboxRow(
-                            modelID: modelID,
-                            isEnabled: true,
-                            isUnknown: !fetchedModels.contains(modelID),
-                            isDisabled: false,
-                            metaMatch: metaService.meta(for: modelID),
-                            onToggle: { toggleModel(modelID) }
-                        )
-                    }
-                }
-
-                Divider()
+            // Implicit Primary Default Model Row
+            if !trimmedDefaultModel.isEmpty {
+                defaultPrimaryModelRow
             }
 
-            // MARK: - All Models Section
-            if displayModels.isEmpty {
-                Text("Click the refresh button above to fetch available models, or add a custom model below.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
-            } else {
-                if hasSelectedSection {
-                    Text("All Models")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
+            // Configured Parallel Entries
+            if !entries.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("已添加并行模型（\(entries.count)/\(maxParallelModels)）")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+
+                    ForEach($entries) { $entry in
+                        ParallelModelEntryRow(
+                            providerID: providerID,
+                            primaryBaseURL: primaryBaseURL,
+                            entry: $entry,
+                            metaMatch: metaService.meta(for: entry.trimmedModelID),
+                            onDelete: { deleteEntry(entry) }
+                        )
+                    }
                 }
+            }
 
-                TextField("Search models…", text: $modelSearchQuery)
-                    .textFieldStyle(.roundedBorder)
+            SettingsLightDivider()
 
-                if searchFilteredModels.isEmpty && !modelSearchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Text("No models match your search.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 8)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(searchFilteredModels, id: \.self) { modelID in
-                                let isDefaultRow = modelID == defaultModel && defaultModelInList
-                                ModelCheckboxRow(
-                                    modelID: modelID,
-                                    isEnabled: enabledModels.contains(modelID) || isDefaultRow,
-                                    isUnknown: !fetchedModels.contains(modelID) && !isDefaultRow,
-                                    isDisabled: !enabledModels.contains(modelID) && !isDefaultRow && enabledModels.count >= maxParallelModels,
-                                    isDefault: isDefaultRow,
-                                    metaMatch: metaService.meta(for: modelID),
-                                    onToggle: { if !isDefaultRow { toggleModel(modelID) } }
-                                )
+            // Quick add custom model (inherited) + Add independent model/provider
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    TextField(String(localized: "输入模型 ID（默认继承主配置 API）…"), text: $customModelInput)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { addCustomInheritedModel() }
+
+                    Button {
+                        addCustomInheritedModel()
+                    } label: {
+                        Label("添加", systemImage: "plus.circle")
+                            .font(.system(size: 12))
+                    }
+                    .controlSize(.small)
+                    .disabled(
+                        customModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || entries.count >= maxParallelModels
+                    )
+
+                    Button {
+                        addIndependentProviderEntry()
+                    } label: {
+                        Label("独立配置", systemImage: "server.rack")
+                            .font(.system(size: 12))
+                    }
+                    .controlSize(.small)
+                    .disabled(entries.count >= maxParallelModels)
+                    .help(String(localized: "新增独立 Base URL 与 API Key 的并行模型或 Provider"))
+                }
+            }
+
+            // Quick Pick from Fetched Models
+            if !candidateFetchedModels.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("从已拉取模型中快速勾选（默认继承主配置 API）")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+
+                    TextField("Search models…", text: $modelSearchQuery)
+                        .textFieldStyle(.roundedBorder)
+
+                    if searchFilteredModels.isEmpty && !modelSearchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Text("No models match your search.")
+                            .font(.caption)
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .padding(.vertical, 6)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(searchFilteredModels, id: \.self) { modelID in
+                                    let isSelected = inheritedModelIDs.contains(modelID)
+                                    ModelCheckboxRow(
+                                        modelID: modelID,
+                                        isEnabled: isSelected,
+                                        isUnknown: false,
+                                        isDisabled: !isSelected && entries.count >= maxParallelModels,
+                                        isDefault: false,
+                                        metaMatch: metaService.meta(for: modelID),
+                                        onToggle: { toggleFetchedModel(modelID) }
+                                    )
+                                }
                             }
                         }
+                        .frame(maxHeight: 150)
+                        .padding(6)
+                        .background(LightThemeTokens.subtleSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(LightThemeTokens.cardBorder, lineWidth: 1)
+                        )
                     }
-                    .frame(maxHeight: 160)
                 }
+            } else if entries.isEmpty {
+                Text("点击上方刷新按钮拉取模型列表，或直接输入模型 ID / 点击「独立配置」添加其他模型。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
             }
 
-            // Add custom model
-            HStack(spacing: 4) {
-                TextField(String(localized: "Add custom model…"), text: $customModelInput)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { addCustomModel() }
-
-                Button {
-                    addCustomModel()
-                } label: {
-                    Image(systemName: "plus.circle")
-                }
-                .buttonStyle(.borderless)
-                .disabled(customModelInput.trimmingCharacters(in: .whitespaces).isEmpty || enabledModels.count >= maxParallelModels)
-            }
-
-            let totalCount = enabledModels.subtracting([defaultModel]).count + (defaultModelInList ? 1 : 0)
-            if totalCount > 0 {
-                Text("\(totalCount) model(s) enabled — will run in parallel during translation.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if totalActiveCount > 0 {
+                Text("当前已启用 \(totalActiveCount) 个并发槽位（含默认主模型），翻译时将并行输出对比结果。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
             }
 
             if metaService.hasFetched, let modelsDevURL = URL(string: "https://models.dev") {
                 HStack(spacing: 4) {
                     Text("Capability data from")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(LightThemeTokens.textTertiary)
                     Link("Models.dev", destination: modelsDevURL)
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(LightThemeTokens.activePillText)
                 }
             }
         }
-        .onAppear {
-            // Clean up: remove default model from enabledModels if present (it's implicit now)
-            if enabledModels.contains(defaultModel) {
-                enabledModels.remove(defaultModel)
-            }
-        }
-        .onChange(of: defaultModel) { _, newDefault in
-            if enabledModels.contains(newDefault) {
-                enabledModels.remove(newDefault)
-            }
-        }
     }
 
-    private func toggleModel(_ modelID: String) {
-        guard modelID != defaultModel else { return }
-        if enabledModels.contains(modelID) {
-            enabledModels.remove(modelID)
+    // MARK: - Default Primary Model Row
+
+    private var defaultPrimaryModelRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(LightThemeTokens.activePillText)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(trimmedDefaultModel)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                        .lineLimit(1)
+
+                    Text("默认主模型")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(LightThemeTokens.activePillBackground, in: Capsule())
+                }
+
+                Text("默认继承上方主配置 Base URL 与 API Key")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+            }
+
+            Spacer(minLength: 8)
+
+            if ProviderEndpointURL.normalizeBaseURL(primaryBaseURL) != nil {
+                PrivacyBadgeView(kind: PrivacyBadgeKind.forEndpointURL(primaryBaseURL))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(LightThemeTokens.subtleSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(LightThemeTokens.cardBorder, lineWidth: 1)
+        )
+    }
+
+    // MARK: - Actions
+
+    private func toggleFetchedModel(_ modelID: String) {
+        if let index = entries.firstIndex(where: { $0.inheritPrimaryAPI && $0.trimmedModelID == modelID }) {
+            let removed = entries.remove(at: index)
+            removed.deleteOverrideAPIKey(providerID: providerID)
         } else {
-            guard enabledModels.count < maxParallelModels else { return }
-            enabledModels.insert(modelID)
+            guard entries.count < maxParallelModels else { return }
+            entries.append(
+                ParallelModelEntry(
+                    modelID: modelID,
+                    inheritPrimaryAPI: true,
+                    providerKind: defaultProviderKind
+                )
+            )
         }
     }
 
-    private func addCustomModel() {
-        let trimmed = customModelInput.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed != defaultModel, enabledModels.count < maxParallelModels else { return }
-        enabledModels.insert(trimmed)
+    private func addCustomInheritedModel() {
+        let trimmed = customModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, entries.count < maxParallelModels else { return }
+        if entries.contains(where: { $0.inheritPrimaryAPI && $0.trimmedModelID == trimmed }) {
+            customModelInput = ""
+            return
+        }
+        entries.append(
+            ParallelModelEntry(
+                modelID: trimmed,
+                inheritPrimaryAPI: true,
+                providerKind: defaultProviderKind
+            )
+        )
         customModelInput = ""
+    }
+
+    private func addIndependentProviderEntry() {
+        guard entries.count < maxParallelModels else { return }
+        withAnimation(.easeInOut(duration: 0.16)) {
+            entries.append(
+                ParallelModelEntry(
+                    modelID: "",
+                    displayName: nil,
+                    inheritPrimaryAPI: false,
+                    providerKind: defaultProviderKind,
+                    overrideBaseURL: ""
+                )
+            )
+        }
+    }
+
+    private func deleteEntry(_ entry: ParallelModelEntry) {
+        entry.deleteOverrideAPIKey(providerID: providerID)
+        entries.removeAll { $0.id == entry.id }
+    }
+
+    private func clearAllEntries() {
+        for entry in entries {
+            entry.deleteOverrideAPIKey(providerID: providerID)
+        }
+        entries.removeAll()
+    }
+}
+
+// MARK: - Per-Entry Card Row
+
+private struct ParallelModelEntryRow: View {
+    let providerID: String
+    let primaryBaseURL: String
+    @Binding var entry: ParallelModelEntry
+    let metaMatch: ModelMetadataService.MetaMatch?
+    let onDelete: () -> Void
+
+    @State private var overrideAPIKeyText: String = ""
+    @State private var lastPersistedAPIKey: String = ""
+    @State private var hasLoadedSecret = false
+
+    private var effectiveURLForBadge: String {
+        entry.effectiveBaseURL(primaryBaseURL: primaryBaseURL)
+    }
+
+    private var displayNameBinding: Binding<String> {
+        Binding(
+            get: { entry.displayName ?? "" },
+            set: { newValue in
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                entry.displayName = trimmed.isEmpty ? nil : newValue
+            }
+        )
+    }
+
+    private var inheritBinding: Binding<Bool> {
+        Binding(
+            get: { entry.inheritPrimaryAPI },
+            set: { newValue in
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    entry.inheritPrimaryAPI = newValue
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(entry.trimmedDisplayName ?? (entry.trimmedModelID.isEmpty ? String(localized: "新建独立模型") : entry.trimmedModelID))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                            .lineLimit(1)
+
+                        if !entry.inheritPrimaryAPI {
+                            Text(entry.providerKind.displayName)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(LightThemeTokens.indraBadgeText)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(LightThemeTokens.indraBadgeBackground, in: Capsule())
+                        }
+                    }
+
+                    if entry.inheritPrimaryAPI {
+                        Text("继承主配置 Base URL 与 API Key")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                    } else if let normalized = ProviderEndpointURL.normalizeBaseURL(entry.overrideBaseURL) {
+                        Text(normalized)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("请填写独立 Base URL 与模型 ID")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if ProviderEndpointURL.normalizeBaseURL(effectiveURLForBadge) != nil {
+                    PrivacyBadgeView(kind: PrivacyBadgeKind.forEndpointURL(effectiveURLForBadge))
+                }
+
+                Toggle("继承主配置 API", isOn: inheritBinding)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                }
+                .buttonStyle(.borderless)
+                .help(String(localized: "移除此并行模型"))
+            }
+
+            if !entry.inheritPrimaryAPI {
+                SettingsLightDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Text("协议类型")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .frame(width: 68, alignment: .leading)
+
+                        Picker("协议类型", selection: $entry.providerKind) {
+                            ForEach(ParallelModelProviderKind.allCases, id: \.self) { kind in
+                                Text(kind.displayName).tag(kind)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("模型 ID")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .frame(width: 68, alignment: .leading)
+
+                        TextField("gpt-4o / claude-sonnet-4-5-20250929", text: $entry.modelID)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("显示名称")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .frame(width: 68, alignment: .leading)
+
+                        TextField("可选别名（留空显示模型 ID）", text: displayNameBinding)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("Base URL")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .frame(width: 68, alignment: .leading)
+
+                        TextField(entry.providerKind.defaultBaseURLPlaceholder, text: $entry.overrideBaseURL)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("API Key")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .frame(width: 68, alignment: .leading)
+
+                        SecureField(entry.providerKind.apiKeyPlaceholder, text: $overrideAPIKeyText)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    Text("独立 API Key 仅存储于本机 Keychain（ThisDeviceOnly），不会写入配置文件或 UserDefaults。")
+                        .font(.system(size: 10))
+                        .foregroundStyle(LightThemeTokens.textTertiary)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(10)
+        .background(LightThemeTokens.subtleSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(LightThemeTokens.cardBorder, lineWidth: 1)
+        )
+        .onAppear {
+            loadSecretIfNeeded()
+        }
+        .onChange(of: entry.id) { _, _ in
+            hasLoadedSecret = false
+            loadSecretIfNeeded()
+        }
+        .onChange(of: overrideAPIKeyText) { _, newValue in
+            guard hasLoadedSecret, newValue != lastPersistedAPIKey else { return }
+            lastPersistedAPIKey = newValue
+            entry.setOverrideAPIKey(newValue, providerID: providerID)
+        }
+    }
+
+    private func loadSecretIfNeeded() {
+        guard !hasLoadedSecret else { return }
+        let stored = entry.overrideAPIKey(providerID: providerID)
+        lastPersistedAPIKey = stored
+        overrideAPIKeyText = stored
+        hasLoadedSecret = true
     }
 }

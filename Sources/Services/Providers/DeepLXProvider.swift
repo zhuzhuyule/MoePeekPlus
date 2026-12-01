@@ -156,70 +156,73 @@ private struct DeepLXSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section("API Configuration") {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Server URL")
-                            .font(.subheadline.bold())
-                        TextField("https://api.deeplx.org/your-api-key", text: baseURL)
-                            .textFieldStyle(.roundedBorder)
-                        Text("For api.deeplx.org, include your API key in the URL.\nFor self-hosted: `http://localhost:1188`\nDo not include /translate path suffix.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+        SettingsLightCanvas {
+            SettingsLightSection("API 配置") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Server URL")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    TextField("https://api.deeplx.org/your-api-key", text: baseURL)
+                        .textFieldStyle(.roundedBorder)
+                    Text("For api.deeplx.org, include your API key in the URL.\nFor self-hosted: `http://localhost:1188`\nDo not include /translate path suffix.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Endpoint")
-                            .font(.subheadline.bold())
-                        Picker("Endpoint", selection: endpoint) {
-                            ForEach(DeepLXProvider.Endpoint.allCases, id: \.self) { ep in
-                                Text(ep.displayName).tag(ep)
-                            }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Endpoint")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Picker("Endpoint", selection: endpoint) {
+                        ForEach(DeepLXProvider.Endpoint.allCases, id: \.self) { ep in
+                            Text(ep.displayName).tag(ep)
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
 
-                        Text(endpoint.wrappedValue.path)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.tertiary)
+                    Text(endpoint.wrappedValue.path)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(LightThemeTokens.textTertiary)
 
-                        Group {
-                            switch endpoint.wrappedValue {
-                            case .free:
-                                Text("Simulates DeepL iOS client. No authentication required. Rate limits (HTTP 429) may apply.")
-                            case .pro:
-                                Text("Uses DeepL Pro session. Requires `dl_session` cookie configured on the DeepLX server.")
-                            case .official:
-                                Text("Uses DeepL official API (`/v2`). Requires `authKey` configured on the DeepLX server.")
-                            }
+                    Group {
+                        switch endpoint.wrappedValue {
+                        case .free:
+                            Text("Simulates DeepL iOS client. No authentication required. Rate limits (HTTP 429) may apply.")
+                        case .pro:
+                            Text("Uses DeepL Pro session. Requires `dl_session` cookie configured on the DeepLX server.")
+                        case .official:
+                            Text("Uses DeepL official API (`/v2`). Requires `authKey` configured on the DeepLX server.")
                         }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                     }
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+                }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Access Token")
-                            .font(.subheadline.bold())
-                        SecureField("Optional", text: $authTokenText)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: authTokenText) { _, newValue in
-                                provider.setAuthToken(newValue)
-                            }
-                        Text("Protects your self-hosted DeepLX server. Set via `--token` flag or `TOKEN` environment variable.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Access Token")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    SecureField("Optional", text: $authTokenText)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: authTokenText) { _, newValue in
+                            provider.setAuthToken(newValue)
+                        }
+                    Text("Protects your self-hosted DeepLX server. Set via `--token` flag or `TOKEN` environment variable.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
                 }
             }
 
-            Section {
-                Link(destination: URL(string: "https://github.com/OwO-Network/DeepLX")!) {
-                    Label("Learn more about DeepLX", systemImage: "arrow.up.right.square")
+            if let url = URL(string: "https://github.com/OwO-Network/DeepLX") {
+                SettingsLightCard(padding: 12) {
+                    Link(destination: url) {
+                        Label("Learn more about DeepLX", systemImage: "arrow.up.right.square")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(LightThemeTokens.activePillText)
                 }
-                .font(.caption)
             }
         }
-        .formStyle(.grouped)
     }
 }

@@ -20,119 +20,176 @@ struct TTSSettingsView: View {
     @State private var testLanguage = "en"
 
     var body: some View {
-        Form {
+        SettingsLightCanvas {
             // MARK: - Service Selection
 
-            Section {
-                Picker("TTS Service", selection: $selectedProviderID) {
-                    ForEach(registry.providers, id: \.id) { provider in
-                        HStack(spacing: 6) {
-                            Image(systemName: provider.iconSystemName)
-                                .frame(width: 16)
-                            Text(provider.displayName)
+            SettingsLightSection(String(localized: "Service")) {
+                HStack(spacing: 12) {
+                    Text("TTS Service")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("TTS Service", selection: $selectedProviderID) {
+                        ForEach(registry.providers, id: \.id) { provider in
+                            HStack(spacing: 6) {
+                                Image(systemName: provider.iconSystemName)
+                                    .frame(width: 16)
+                                Text(provider.displayName)
+                            }
+                            .tag(provider.id)
                         }
-                        .tag(provider.id)
                     }
+                    .labelsHidden()
+                    .frame(width: 200)
                 }
 
                 registry.activeProvider.makeSettingsView()
-            } header: {
-                Text("Service")
             }
 
             // MARK: - Preferences
 
-            Section {
-                Picker("English Accent", selection: $accent) {
-                    ForEach(TTSAccent.allCases, id: \.self) { accent in
-                        Text(accent.displayName).tag(accent)
+            SettingsLightSection(String(localized: "Preferences")) {
+                HStack(spacing: 12) {
+                    Text("English Accent")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("English Accent", selection: $accent) {
+                        ForEach(TTSAccent.allCases, id: \.self) { accent in
+                            Text(accent.displayName).tag(accent)
+                        }
                     }
+                    .labelsHidden()
+                    .frame(width: 180)
                 }
 
-                HStack {
+                SettingsLightDivider()
+
+                HStack(spacing: 10) {
                     Text("Default Speech Rate")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
                     Slider(value: $speechRate, in: 0.1 ... 2.0, step: 0.05) {
                         Text("Default Speech Rate")
                     }
                     .labelsHidden()
                     HStack(spacing: 1) {
                         TextField("", value: $speechRate, format: .number.precision(.fractionLength(0...2)))
+                            .textFieldStyle(.roundedBorder)
                             .monospacedDigit()
-                            .frame(width: 48)
+                            .frame(width: 52)
                             .multilineTextAlignment(.trailing)
                         Text("x")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(LightThemeTokens.textSecondary)
                     }
                 }
 
+                SettingsLightDivider()
+
                 Toggle("Auto-play source text", isOn: $autoPlaySource)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                     .onChange(of: autoPlaySource) { _, on in
                         if on { autoPlayTarget = false }
                     }
+
                 Toggle("Auto-play translation result", isOn: $autoPlayTarget)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                     .onChange(of: autoPlayTarget) { _, on in
                         if on { autoPlaySource = false }
                     }
+
                 if autoPlayTarget {
-                    Picker("Auto-play provider", selection: $autoPlayTargetProvider) {
-                        Text("First completed").tag("first")
-                        ForEach(translationRegistry.providers, id: \.id) { provider in
-                            Text(provider.displayName).tag(provider.id)
+                    HStack(spacing: 12) {
+                        Text("Auto-play provider")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        Spacer()
+                        Picker("Auto-play provider", selection: $autoPlayTargetProvider) {
+                            Text("First completed").tag("first")
+                            ForEach(translationRegistry.providers, id: \.id) { provider in
+                                Text(provider.displayName).tag(provider.id)
+                            }
                         }
+                        .labelsHidden()
+                        .frame(width: 200)
                     }
                 }
 
+                SettingsLightDivider()
+
                 DisclosureGroup(isExpanded: $isLanguageRatesExpanded) {
-                    ForEach(SupportedLanguages.all, id: \.code) { lang in
-                        let hasOverride = languageRates[lang.code] != nil
-                        HStack {
-                            Text(lang.name)
-                                .frame(width: 80, alignment: .leading)
-                            Slider(
-                                value: languageRateBinding(for: lang.code),
-                                in: 0.1 ... 2.0,
-                                step: 0.05
-                            )
-                            HStack(spacing: 1) {
-                                TextField("", value: languageRateBinding(for: lang.code), format: .number.precision(.fractionLength(0...2)))
-                                    .monospacedDigit()
-                                    .frame(width: 48)
-                                    .multilineTextAlignment(.trailing)
-                                Text("x")
-                                    .foregroundStyle(.secondary)
-                            }
-                            if hasOverride {
-                                Button {
-                                    languageRates.removeValue(forKey: lang.code)
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(.secondary)
+                    VStack(spacing: 8) {
+                        ForEach(SupportedLanguages.all, id: \.code) { lang in
+                            let hasOverride = languageRates[lang.code] != nil
+                            HStack(spacing: 8) {
+                                Text(lang.name)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(LightThemeTokens.textPrimary)
+                                    .frame(width: 84, alignment: .leading)
+                                Slider(
+                                    value: languageRateBinding(for: lang.code),
+                                    in: 0.1 ... 2.0,
+                                    step: 0.05
+                                )
+                                HStack(spacing: 1) {
+                                    TextField("", value: languageRateBinding(for: lang.code), format: .number.precision(.fractionLength(0...2)))
+                                        .textFieldStyle(.roundedBorder)
+                                        .monospacedDigit()
+                                        .frame(width: 52)
+                                        .multilineTextAlignment(.trailing)
+                                    Text("x")
+                                        .foregroundStyle(LightThemeTokens.textSecondary)
                                 }
-                                .buttonStyle(.plain)
-                                .help("Reset to default rate")
+                                if hasOverride {
+                                    Button {
+                                        languageRates.removeValue(forKey: lang.code)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(LightThemeTokens.textSecondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Reset to default rate")
+                                }
                             }
                         }
                     }
+                    .padding(.top, 8)
                 } label: {
                     Text("Per-Language Rate")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                         .onTapGesture { isLanguageRatesExpanded.toggle() }
                 }
-            } header: {
-                Text("Preferences")
             }
 
             // MARK: - Test
 
-            Section {
-                TextField("Test text", text: $testText, axis: .vertical)
-                    .lineLimit(1 ... 3)
+            SettingsLightSection(String(localized: "Test")) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Test text")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    TextField("Test text", text: $testText, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1 ... 3)
+                }
 
-                Picker("Language", selection: $testLanguage) {
-                    ForEach(SupportedLanguages.all, id: \.code) { lang in
-                        Text(lang.name).tag(lang.code)
+                HStack(spacing: 12) {
+                    Text("Language")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("Language", selection: $testLanguage) {
+                        ForEach(SupportedLanguages.all, id: \.code) { lang in
+                            Text(lang.name).tag(lang.code)
+                        }
                     }
+                    .labelsHidden()
+                    .frame(width: 200)
                 }
 
                 HStack(spacing: 12) {
@@ -159,15 +216,12 @@ struct TTSSettingsView: View {
                     if case let .error(message) = coordinator.playbackState {
                         Text(message)
                             .font(.callout)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(LightThemeTokens.errorText)
                             .lineLimit(2)
                     }
                 }
-            } header: {
-                Text("Test")
             }
         }
-        .formStyle(.grouped)
     }
 
     private func languageRateBinding(for code: String) -> Binding<Double> {

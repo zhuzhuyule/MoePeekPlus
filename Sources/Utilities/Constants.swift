@@ -405,6 +405,9 @@ extension Defaults.Keys {
     static let modelRouteAdvanced = Key<ModelRouteTarget?>("modelRouteAdvanced", default: nil)
     static let modelRouteTranslation = Key<ModelRouteTarget?>("modelRouteTranslation", default: nil)
 
+    // Customizable built-in action system prompts (empty / missing falls back to built-in defaults)
+    static let customActionSystemPrompts = Key<[String: String]>("customActionSystemPrompts", default: [:])
+
     // Phase 2.5 Clipboard Monitor, Menu Bar, Search Engine & Capsule Customization
     static let clipboardMonitorEnabled = Key<Bool>("clipboardMonitorEnabled", default: false)
     static let menuBarRightClickAction = Key<MenuBarRightClickAction>("menuBarRightClickAction", default: .openSettings)

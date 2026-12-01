@@ -9,55 +9,94 @@ struct ExcludedAppsSettingsView: View {
     @State private var selectedBundleID: String?
 
     var body: some View {
-        VStack(spacing: 12) {
-            Text("Apps in the blocklist will not trigger automatic text selection detection.")
-                .padding(.top)
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsLightSectionHeader(
+                String(localized: "Excluded Apps"),
+                subtitle: String(localized: "Apps in the blocklist will not trigger automatic text selection detection.")
+            )
 
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(resolvedExcludedApps, id: \.bundleID) { app in
-                        HStack(spacing: 10) {
-                            Image(nsImage: app.icon)
-                                .resizable()
-                                .frame(width: 32, height: 32)
-                            Text(app.name)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(selectedBundleID == app.bundleID ? Color.accentColor.opacity(0.3) : Color.clear)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            selectedBundleID = app.bundleID
+            VStack(spacing: 0) {
+                if resolvedExcludedApps.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "app.badge.checkmark")
+                            .font(.system(size: 24))
+                            .foregroundStyle(LightThemeTokens.textTertiary)
+                        Text("No excluded apps yet")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                        Text("Click + below to add applications.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(LightThemeTokens.textTertiary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(resolvedExcludedApps, id: \.bundleID) { app in
+                                HStack(spacing: 10) {
+                                    Image(nsImage: app.icon)
+                                        .resizable()
+                                        .frame(width: 28, height: 28)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(app.name)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(LightThemeTokens.textPrimary)
+                                        Text(app.bundleID)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(LightThemeTokens.textTertiary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    selectedBundleID == app.bundleID
+                                        ? LightThemeTokens.activePillBackground
+                                        : Color.clear
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    selectedBundleID = app.bundleID
+                                }
+
+                                SettingsLightDivider()
+                            }
                         }
                     }
                 }
-            }
-            .background(.background.secondary)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
 
-            HStack(spacing: 0) {
-                Button(action: addApp) {
-                    Image(systemName: "plus")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                SettingsLightDivider()
+
+                HStack(spacing: 0) {
+                    Button(action: addApp) {
+                        Image(systemName: "plus")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(width: 34, height: 28)
+                    .help(String(localized: "Add"))
+
+                    Divider().frame(height: 16)
+
+                    Button(action: removeSelected) {
+                        Image(systemName: "minus")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(width: 34, height: 28)
+                    .disabled(selectedBundleID == nil)
+                    .help(String(localized: "Remove"))
+
+                    Spacer()
                 }
-                .frame(width: 32, height: 24)
-
-                Divider().frame(height: 16)
-
-                Button(action: removeSelected) {
-                    Image(systemName: "minus")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .frame(width: 32, height: 24)
-                .disabled(selectedBundleID == nil)
-
-                Spacer()
+                .buttonStyle(.borderless)
+                .padding(.horizontal, 4)
+                .background(LightThemeTokens.subtleSurface)
             }
-            .buttonStyle(.borderless)
+            .lightCardSurface(cornerRadius: 10)
         }
-        .padding()
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(LightThemeTokens.subtleSurface)
+        .preferredColorScheme(.light)
         .onChange(of: excludedAppBundleIDs, initial: true) { _, newValue in
             resolvedExcludedApps = newValue.sorted().map { AppInfo.resolve($0) }
             if let id = selectedBundleID, !newValue.contains(id) {
@@ -77,7 +116,8 @@ struct ExcludedAppsSettingsView: View {
 
         for url in panel.urls {
             if let bundle = Bundle(url: url),
-               let bundleID = bundle.bundleIdentifier {
+               let bundleID = bundle.bundleIdentifier
+            {
                 excludedAppBundleIDs.insert(bundleID)
             }
         }

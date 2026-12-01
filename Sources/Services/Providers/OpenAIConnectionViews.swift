@@ -10,8 +10,18 @@ struct ModelFetchAccessory: View {
 
     var body: some View {
         if connectionManager.isFetchingModels {
-            ProgressView()
-                .controlSize(.small)
+            HStack(spacing: 4) {
+                ProgressView()
+                    .controlSize(.small)
+                Button {
+                    connectionManager.cancelInFlight()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                }
+                .buttonStyle(.borderless)
+                .help(String(localized: "取消拉取"))
+            }
         } else if !connectionManager.fetchedModels.isEmpty {
             HStack(spacing: 2) {
                 Menu {
@@ -65,17 +75,25 @@ struct ConnectionTestView: View {
             if connectionManager.isTestingConnection {
                 ProgressView()
                     .controlSize(.small)
+                Button {
+                    connectionManager.cancelInFlight()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                }
+                .buttonStyle(.borderless)
+                .help(String(localized: "取消测试"))
             }
 
             if let result = connectionManager.testResult {
                 switch result {
-                case .success(let latencyMs):
+                case let .success(latencyMs):
                     Label("Connection successful (\(latencyMs)ms)", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(LightThemeTokens.toastCheckmark)
                         .font(.caption)
-                case .failure(let message):
+                case let .failure(message):
                     Label(message, systemImage: "xmark.circle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(LightThemeTokens.errorText)
                         .font(.caption)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)

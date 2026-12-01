@@ -15,74 +15,88 @@ struct TargetLanguageSettingsView: View {
     }
 
     var body: some View {
-        Picker("Translate to:", selection: targetLanguageSelection) {
-            ForEach(
-                SupportedLanguages.targetPickerCodes(
-                    favoriteTargetLanguages,
-                    selectedTarget: targetLanguage
-                ),
-                id: \.self
-            ) { code in
-                Text(displayName(for: code)).tag(code)
-            }
-        }
-
-        DisclosureGroup("Favorite Target Languages") {
-            VStack(spacing: 6) {
-                ForEach(Array(selectedCodes.enumerated()), id: \.element) { index, code in
-                    HStack(spacing: 8) {
-                        Text(displayName(for: code))
-                        Spacer()
-
-                        Button {
-                            move(code, by: -1)
-                        } label: {
-                            Image(systemName: "chevron.up")
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(index == selectedCodes.startIndex)
-                        .help("Move Up")
-
-                        Button {
-                            move(code, by: 1)
-                        } label: {
-                            Image(systemName: "chevron.down")
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(index == selectedCodes.index(before: selectedCodes.endIndex))
-                        .help("Move Down")
-
-                        Button {
-                            remove(code)
-                        } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(selectedCodes.count == 1)
-                        .help("Remove")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Text("Translate to:")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+                Spacer()
+                Picker("Translate to:", selection: targetLanguageSelection) {
+                    ForEach(
+                        SupportedLanguages.targetPickerCodes(
+                            favoriteTargetLanguages,
+                            selectedTarget: targetLanguage
+                        ),
+                        id: \.self
+                    ) { code in
+                        Text(displayName(for: code)).tag(code)
                     }
                 }
+                .labelsHidden()
+                .frame(width: 200)
+            }
 
-                HStack {
-                    Menu("Add Language") {
-                        ForEach(availableCodes, id: \.self) { code in
-                            Button(displayName(for: code)) {
-                                favoriteTargetLanguages = selectedCodes + [code]
+            DisclosureGroup("Favorite Target Languages") {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(selectedCodes.enumerated()), id: \.element) { index, code in
+                        HStack(spacing: 8) {
+                            Text(displayName(for: code))
+                                .font(.system(size: 12))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Spacer()
+
+                            Button {
+                                move(code, by: -1)
+                            } label: {
+                                Image(systemName: "chevron.up")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(index == selectedCodes.startIndex)
+                            .help("Move Up")
+
+                            Button {
+                                move(code, by: 1)
+                            } label: {
+                                Image(systemName: "chevron.down")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(index == selectedCodes.index(before: selectedCodes.endIndex))
+                            .help("Move Down")
+
+                            Button {
+                                remove(code)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(selectedCodes.count == 1)
+                            .help("Remove")
+                        }
+                    }
+
+                    HStack {
+                        Menu("Add Language") {
+                            ForEach(availableCodes, id: \.self) { code in
+                                Button(displayName(for: code)) {
+                                    favoriteTargetLanguages = selectedCodes + [code]
+                                }
                             }
                         }
+                        .disabled(availableCodes.isEmpty)
+
+                        Spacer()
                     }
-                    .disabled(availableCodes.isEmpty)
 
-                    Spacer()
+                    Text("Choose and order the languages shown in target-language menus. Source detection still uses the full language catalog.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
                 }
+                .padding(.top, 6)
             }
-            .padding(.top, 6)
-
-            Text("Choose and order the languages shown in target-language menus. Source detection still uses the full language catalog.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(LightThemeTokens.textPrimary)
+            .onAppear(perform: reconcilePersistedValues)
         }
-        .onAppear(perform: reconcilePersistedValues)
     }
 
     private func displayName(for code: String) -> String {

@@ -58,38 +58,51 @@ struct GeneralSettingsView: View {
     @State private var availableFonts = NSFontManager.shared.availableFontFamilies
 
     var body: some View {
-        Form {
-            Section("Keyboard Shortcuts") {
+        SettingsLightCanvas {
+            SettingsLightSection(String(localized: "Keyboard Shortcuts")) {
                 GlobalShortcutRecorder("Smart Translation:", name: .smartTranslation)
                 Text("Smart Translation has no default shortcut. It uses selected content first, then the clipboard snapshot captured before selection lookup, and opens manual input when both are empty.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+                SettingsLightDivider()
                 GlobalShortcutRecorder("Selection Translation:", name: .translateSelection)
                 GlobalShortcutRecorder("Screenshot OCR:", name: .ocrScreenshot)
                 GlobalShortcutRecorder("Silent OCR:", name: .silentOCR)
                 GlobalShortcutRecorder("Manual Translation:", name: .inputTranslation)
                 GlobalShortcutRecorder("Clipboard Translation:", name: .clipboardTranslation)
-
+                SettingsLightDivider()
                 LocalShortcutRecorder()
             }
 
-            Section("General") {
-                Picker("App Language:", selection: $appLanguage) {
-                    ForEach(AppLanguage.allCases, id: \.self) { language in
-                        Text(language.displayName).tag(language)
+            SettingsLightSection(String(localized: "General")) {
+                HStack(spacing: 12) {
+                    Text("App Language:")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("App Language:", selection: $appLanguage) {
+                        ForEach(AppLanguage.allCases, id: \.self) { language in
+                            Text(language.displayName).tag(language)
+                        }
                     }
-                }
-                .onChange(of: appLanguage) { _, newValue in
-                    if newValue == .system {
-                        UserDefaults.standard.removeObject(forKey: "AppleLanguages")
-                    } else {
-                        UserDefaults.standard.set([newValue.rawValue], forKey: "AppleLanguages")
+                    .labelsHidden()
+                    .frame(width: 200)
+                    .onChange(of: appLanguage) { _, newValue in
+                        if newValue == .system {
+                            UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+                        } else {
+                            UserDefaults.standard.set([newValue.rawValue], forKey: "AppleLanguages")
+                        }
+                        UserDefaults.standard.synchronize()
+                        showRestartAlert = true
                     }
-                    UserDefaults.standard.synchronize()
-                    showRestartAlert = true
                 }
 
+                SettingsLightDivider()
+
                 Toggle("Launch at Login", isOn: $launchAtLogin)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                     .onChange(of: launchAtLogin) { _, newValue in
                         do {
                             if newValue {
@@ -103,6 +116,8 @@ struct GeneralSettingsView: View {
                     }
 
                 Toggle("Show Dock icon", isOn: $showInDock)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                     .onChange(of: showInDock) { _, newValue in
                         NSApp.setActivationPolicy(newValue ? .regular : .accessory)
                         if !newValue {
@@ -111,19 +126,35 @@ struct GeneralSettingsView: View {
                     }
             }
 
-            Section("Menu Bar Icon") {
-                Picker("Style:", selection: $menuBarIconStyle) {
-                    Text("Filled").tag(MenuBarIconStyle.filled)
-                    Text("Custom").tag(MenuBarIconStyle.custom)
-                }
-                .pickerStyle(.segmented)
-
-                if menuBarIconStyle == .custom {
-                    Picker("Source:", selection: $menuBarCustomIconSource) {
-                        Text("SF Symbol").tag(MenuBarCustomIconSource.symbol)
-                        Text("Upload").tag(MenuBarCustomIconSource.image)
+            SettingsLightSection(String(localized: "Menu Bar Icon")) {
+                HStack(spacing: 12) {
+                    Text("Style:")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("Style:", selection: $menuBarIconStyle) {
+                        Text("Filled").tag(MenuBarIconStyle.filled)
+                        Text("Custom").tag(MenuBarIconStyle.custom)
                     }
                     .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 200)
+                }
+
+                if menuBarIconStyle == .custom {
+                    HStack(spacing: 12) {
+                        Text("Source:")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        Spacer()
+                        Picker("Source:", selection: $menuBarCustomIconSource) {
+                            Text("SF Symbol").tag(MenuBarCustomIconSource.symbol)
+                            Text("Upload").tag(MenuBarCustomIconSource.image)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 200)
+                    }
 
                     switch menuBarCustomIconSource {
                     case .symbol:
@@ -134,117 +165,195 @@ struct GeneralSettingsView: View {
                 }
             }
 
-            Section("Translation") {
+            SettingsLightSection(String(localized: "Translation")) {
                 TargetLanguageSettingsView()
 
+                SettingsLightDivider()
+
                 Toggle("Show floating icon on text selection", isOn: $isAutoDetectEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
 
                 if isAutoDetectEnabled {
-                    Picker("Floating Icon Activation:", selection: $triggerActivationMode) {
-                        Text("单击翻译 · 悬停展开胶囊").tag(TriggerActivationMode.clickTranslateHoverExpand)
-                        Text("Hover").tag(TriggerActivationMode.hover)
-                        Text("Click").tag(TriggerActivationMode.click)
+                    HStack(spacing: 12) {
+                        Text("Floating Icon Activation:")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        Spacer()
+                        Picker("Floating Icon Activation:", selection: $triggerActivationMode) {
+                            Text("单击翻译 · 悬停展开胶囊").tag(TriggerActivationMode.clickTranslateHoverExpand)
+                            Text("Hover").tag(TriggerActivationMode.hover)
+                            Text("Click").tag(TriggerActivationMode.click)
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
                     }
 
-                    Picker("Text Detection Mode:", selection: $textDetectionMode) {
-                        Text("Conservative").tag(TextDetectionMode.conservative)
-                        Text("Standard").tag(TextDetectionMode.standard)
-                        Text("Full").tag(TextDetectionMode.full)
+                    HStack(spacing: 12) {
+                        Text("Text Detection Mode:")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        Spacer()
+                        Picker("Text Detection Mode:", selection: $textDetectionMode) {
+                            Text("Conservative").tag(TextDetectionMode.conservative)
+                            Text("Standard").tag(TextDetectionMode.standard)
+                            Text("Full").tag(TextDetectionMode.full)
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
                     }
 
                     Text(textDetectionModeDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
                 }
+
+                SettingsLightDivider()
 
                 Toggle("Capture rich text and images", isOn: $captureRichText)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 Text("Copies the selection with ⌘C to keep formatting and images from apps like Word. LLM providers translate it as Markdown; other providers receive plain text.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
                 if captureRichText, textDetectionMode != .full {
                     Text("Selection capture needs the Full text detection mode. Clipboard translation is not affected.")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.fallbackBannerText)
                 }
+
+                SettingsLightDivider()
 
                 Toggle("纯 OCR 静默复制不弹窗", isOn: $pureOCRSilentCopy)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 Text("开启后，使用 ⌥S 或胶囊「纯OCR」识别到文字时将直接复制到剪贴板并弹出轻提示；若截图无文字，仍会弹出轻引导卡片供一键 VLM 直识原图。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
             }
 
-            Section("智能模式 (Smart Mode)") {
+            SettingsLightSection("智能模式 (Smart Mode)") {
                 Toggle("启用本地智能意图分流（< 5ms，零额外 AI 消耗）", isOn: $smartModeEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 Text("复用 ⌥S / ⌥D 与悬浮球单击：自动识别外语占比、代码/报错堆栈与纯图表截图，直接落入最合适的槽位（顶部 4 槽位随时可一键切换）。关闭后平滑回退原有行为。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
 
                 if smartModeEnabled {
-                    LabeledContent("外语占比触发翻译阈值：\(Int((smartModeForeignThreshold * 100).rounded()))%") {
+                    SettingsLightDivider()
+
+                    HStack(spacing: 12) {
+                        Text("外语占比触发翻译阈值：\(Int((smartModeForeignThreshold * 100).rounded()))%")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
                         Slider(value: $smartModeForeignThreshold, in: 0.60...0.95, step: 0.05)
                     }
+
                     Toggle("结合前台 App 上下文微调（IDE/终端偏向解释，阅读类偏向翻译）", isOn: $smartModeUseAppContext)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
             }
 
-            Section("OCR 引擎路由（本地优先 / 自有网关）") {
-                Picker("识别策略：", selection: $ocrRoutingStrategy) {
-                    ForEach(OCRRoutingStrategy.allCases, id: \.self) { strategy in
-                        Text(strategy.displayName).tag(strategy)
+            SettingsLightSection("OCR 引擎路由（本地优先 / 自有网关）") {
+                HStack(spacing: 12) {
+                    Text("识别策略")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("识别策略：", selection: $ocrRoutingStrategy) {
+                        ForEach(OCRRoutingStrategy.allCases, id: \.self) { strategy in
+                            Text(strategy.displayName).tag(strategy)
+                        }
                     }
+                    .labelsHidden()
+                    .frame(width: 220)
                 }
 
                 if ocrRoutingStrategy == .gatewayFirst {
-                    Picker("网关预设：", selection: $ocrGatewayPreset) {
-                        ForEach(OCRGatewayPreset.allCases, id: \.self) { preset in
-                            Text(preset.displayName).tag(preset)
+                    HStack(spacing: 12) {
+                        Text("网关预设")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        Spacer()
+                        Picker("网关预设：", selection: $ocrGatewayPreset) {
+                            ForEach(OCRGatewayPreset.allCases, id: \.self) { preset in
+                                Text(preset.displayName).tag(preset)
+                            }
                         }
+                        .labelsHidden()
+                        .frame(width: 220)
                     }
 
                     if ocrGatewayPreset == .custom {
-                        TextField("网关 URL（支持 http:// 或 https://）：", text: $ocrGatewayCustomURL)
-                            .textFieldStyle(.roundedBorder)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("网关 URL（支持 http:// 或 https://）")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            TextField("http://127.0.0.1:8000/ocr", text: $ocrGatewayCustomURL)
+                                .textFieldStyle(.roundedBorder)
+                        }
                     } else if let presetURL = ocrGatewayPreset.defaultEndpointURLString {
-                        LabeledContent("接口地址：") {
+                        HStack(spacing: 8) {
+                            Text("接口地址")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Spacer()
                             Text(presetURL)
                                 .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(LightThemeTokens.textSecondary)
                                 .textSelection(.enabled)
                         }
                     }
 
-                    SecureField("X-Gw-Token（安全存储于 Keychain）：", text: $ocrGatewayToken)
-                        .textFieldStyle(.roundedBorder)
-                        .onChange(of: ocrGatewayToken) { _, newValue in
-                            KeychainSecretStore.shared.setSecret(
-                                newValue,
-                                forKey: KeychainSecretStore.ocrGatewayTokenAccount,
-                                legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
-                            )
-                        }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("X-Gw-Token（安全存储于 Keychain）")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        SecureField("Optional", text: $ocrGatewayToken)
+                            .textFieldStyle(.roundedBorder)
+                            .onChange(of: ocrGatewayToken) { _, newValue in
+                                KeychainSecretStore.shared.setSecret(
+                                    newValue,
+                                    forKey: KeychainSecretStore.ocrGatewayTokenAccount,
+                                    legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
+                                )
+                            }
+                    }
                 }
 
                 Text("默认仅使用本机 Apple Vision（零网络外发）。切换「自有网关优先」后，若网关超时或返回错误将自动无缝回退至本地 Apple Vision 并给出轻提示。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
             }
 
-            Section("历史记录") {
-                Picker("本地最多保留条数：", selection: $historyMaxCount) {
-                    ForEach(ActionHistoryStore.allowedLimits, id: \.self) { limit in
-                        Text("\(limit) 条").tag(limit)
+            SettingsLightSection("历史记录") {
+                HStack(spacing: 12) {
+                    Text("本地最多保留条数")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("本地最多保留条数：", selection: $historyMaxCount) {
+                        ForEach(ActionHistoryStore.allowedLimits, id: \.self) { limit in
+                            Text("\(limit) 条").tag(limit)
+                        }
                     }
-                }
-                .onChange(of: historyMaxCount) { _, newValue in
-                    ActionHistoryStore.shared.applyMaxCount(newValue)
+                    .labelsHidden()
+                    .frame(width: 140)
+                    .onChange(of: historyMaxCount) { _, newValue in
+                        ActionHistoryStore.shared.applyMaxCount(newValue)
+                    }
                 }
 
                 Toggle("暂停记录历史（隐身模式）", isOn: $historyPaused)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
 
                 HStack {
                     Text("仅存纯文本于本机 Application Support，不存截图原图，自动跳过疑似 API Key / Token。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
                     Spacer(minLength: 8)
                     Button("清空历史", role: .destructive) {
                         ActionHistoryStore.shared.clearAll()
@@ -253,28 +362,45 @@ struct GeneralSettingsView: View {
                 }
             }
 
-            Section("Language Detection") {
-                Picker("Source Language:", selection: $sourceLanguage) {
-                    Text("Auto Detect").tag("auto")
-                    ForEach(SupportedLanguages.all, id: \.code) { code, name in
-                        Text(name).tag(code)
+            SettingsLightSection(String(localized: "Language Detection")) {
+                HStack(spacing: 12) {
+                    Text("Source Language:")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("Source Language:", selection: $sourceLanguage) {
+                        Text("Auto Detect").tag("auto")
+                        ForEach(SupportedLanguages.all, id: \.code) { code, name in
+                            Text(name).tag(code)
+                        }
                     }
+                    .labelsHidden()
+                    .frame(width: 200)
                 }
 
                 if sourceLanguage == "auto" {
-                    LabeledContent("Detection Sensitivity: \(confidenceThreshold, specifier: "%.1f")") {
+                    HStack(spacing: 12) {
+                        Text("Detection Sensitivity: \(confidenceThreshold, specifier: "%.1f")")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
                         Slider(value: $confidenceThreshold, in: 0.1...0.8, step: 0.1)
                     }
                     Text("Lower = more aggressive detection (may be inaccurate); Higher = more conservative (may return unknown)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
                 }
             }
 
-            Section("Popup Panel") {
+            SettingsLightSection(String(localized: "Popup Panel")) {
                 Toggle("Remember Last Popup Position", isOn: $popupRememberPosition)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
 
-                LabeledContent("Default Width: \(popupDefaultWidth)") {
+                HStack(spacing: 12) {
+                    Text("Default Width: \(popupDefaultWidth)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                        .frame(width: 140, alignment: .leading)
                     Slider(
                         value: Binding(
                             get: { Double(popupDefaultWidth) },
@@ -285,7 +411,11 @@ struct GeneralSettingsView: View {
                     )
                 }
 
-                LabeledContent("Default Height: \(popupDefaultHeight)") {
+                HStack(spacing: 12) {
+                    Text("Default Height: \(popupDefaultHeight)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                        .frame(width: 140, alignment: .leading)
                     Slider(
                         value: Binding(
                             get: { Double(popupDefaultHeight) },
@@ -296,7 +426,11 @@ struct GeneralSettingsView: View {
                     )
                 }
 
-                LabeledContent("Font Size: \(popupFontSize)") {
+                HStack(spacing: 12) {
+                    Text("Font Size: \(popupFontSize)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                        .frame(width: 140, alignment: .leading)
                     Slider(
                         value: Binding(
                             get: { Double(popupFontSize) },
@@ -307,22 +441,30 @@ struct GeneralSettingsView: View {
                     )
                 }
 
-                Picker("Font:", selection: $popupFontName) {
-                    Text("System Default")
-                        .tag("")
-                    Divider()
-                    ForEach(availableFonts, id: \.self) { family in
-                        Text(family)
-                            .font(.custom(family, size: 13))
-                            .tag(family)
+                HStack(spacing: 12) {
+                    Text("Font:")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("Font:", selection: $popupFontName) {
+                        Text("System Default")
+                            .tag("")
+                        Divider()
+                        ForEach(availableFonts, id: \.self) { family in
+                            Text(family)
+                                .font(.custom(family, size: 13))
+                                .tag(family)
+                        }
                     }
+                    .labelsHidden()
+                    .frame(width: 220)
                 }
 
                 Toggle("Render Markdown in results", isOn: $renderMarkdownResults)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
             }
         }
-        .formStyle(.grouped)
-        .padding()
         .alert("App Language", isPresented: $showRestartAlert) {
             Button("Restart Now") { AppRelaunch.relaunch() }
             Button("Later", role: .cancel) { }
@@ -357,13 +499,17 @@ struct GeneralSettingsView: View {
         let isValid = isValidSymbol(menuBarCustomSymbolName)
         let previewName = isValid ? menuBarCustomSymbolName : MenuBarIconCatalog.defaultSymbol
 
-        // Preview + free-form name input in a single row so the user sees them together.
         HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.secondary.opacity(0.12))
+                    .fill(LightThemeTokens.subtleSurface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(LightThemeTokens.cardBorder, lineWidth: 1)
+                    )
                 Image(systemName: previewName)
                     .font(.system(size: 16))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
             }
             .frame(width: 32, height: 32)
 
@@ -378,7 +524,7 @@ struct GeneralSettingsView: View {
             .frame(maxWidth: .infinity)
 
             Image(systemName: isValid ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(isValid ? .green : .orange)
+                .foregroundStyle(isValid ? LightThemeTokens.toastCheckmark : LightThemeTokens.fallbackBannerText)
                 .help(isValid
                     ? String(localized: "Symbol exists on this system.")
                     : String(localized: "Symbol not found. Falling back to default."))
@@ -387,7 +533,7 @@ struct GeneralSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Presets")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(LightThemeTokens.textSecondary)
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6),
                 spacing: 8
@@ -398,21 +544,22 @@ struct GeneralSettingsView: View {
                     } label: {
                         Image(systemName: name)
                             .font(.system(size: 15))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
                             .frame(maxWidth: .infinity)
                             .frame(height: 32)
                             .background(
                                 RoundedRectangle(cornerRadius: 6)
                                     .fill(menuBarCustomSymbolName == name
-                                        ? Color.accentColor.opacity(0.25)
-                                        : Color.secondary.opacity(0.10))
+                                        ? LightThemeTokens.activePillBackground
+                                        : LightThemeTokens.subtleSurface)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6)
                                     .strokeBorder(
                                         menuBarCustomSymbolName == name
-                                            ? Color.accentColor
-                                            : Color.clear,
-                                        lineWidth: 1.5
+                                            ? LightThemeTokens.activePillBorder
+                                            : LightThemeTokens.cardBorder,
+                                        lineWidth: 1
                                     )
                             )
                     }
@@ -424,8 +571,8 @@ struct GeneralSettingsView: View {
         }
 
         Text("Tip: open the SF Symbols app from Apple to browse all available names, then paste one above. Names are case-sensitive.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11))
+            .foregroundStyle(LightThemeTokens.textSecondary)
     }
 
     private func isValidSymbol(_ name: String) -> Bool {
@@ -438,47 +585,55 @@ struct GeneralSettingsView: View {
         let customIcon = MenuBarIconStore.loadCustomIcon(isTemplate: menuBarCustomIconIsTemplate)
         let hasCustomIcon = customIcon != nil
 
-        LabeledContent("Image:") {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.secondary.opacity(0.12))
-                    if let customIcon {
-                        Image(nsImage: customIcon)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 22, height: 22)
-                    } else {
-                        Image(systemName: "photo")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(width: 36, height: 36)
+        HStack(spacing: 12) {
+            Text("Image:")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(LightThemeTokens.textPrimary)
 
-                Button("Choose Image…") { chooseCustomIcon() }
-                if hasCustomIcon {
-                    Button("Reset", role: .destructive) {
-                        showingIconResetConfirm = true
-                    }
+            ZStack {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(LightThemeTokens.subtleSurface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(LightThemeTokens.cardBorder, lineWidth: 1)
+                    )
+                if let customIcon {
+                    Image(nsImage: customIcon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 22, height: 22)
+                } else {
+                    Image(systemName: "photo")
+                        .foregroundStyle(LightThemeTokens.textSecondary)
                 }
-                Spacer(minLength: 0)
             }
+            .frame(width: 36, height: 36)
+
+            Button("Choose Image…") { chooseCustomIcon() }
+            if hasCustomIcon {
+                Button("Reset", role: .destructive) {
+                    showingIconResetConfirm = true
+                }
+            }
+            Spacer(minLength: 0)
         }
 
         Toggle("Render as template (monochrome)", isOn: $menuBarCustomIconIsTemplate)
+            .toggleStyle(.switch)
+            .controlSize(.small)
 
         Text("Template mode masks the image to the menu bar tint — recommended for monochrome icons so they adapt to light and dark menu bars. Turn it off only for full-color logos.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11))
+            .foregroundStyle(LightThemeTokens.textSecondary)
 
         Text("Requirements: PNG, JPG, SVG, PDF, TIFF, or ICNS, up to 2 MB. Recommended 36×36 px (18 pt @2x) with transparent background. For template mode, ship a monochrome image — black on transparent, alpha controls visibility.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11))
+            .foregroundStyle(LightThemeTokens.textSecondary)
 
         Text("Need inspiration? Browse free icons on [Iconify](https://icon-sets.iconify.design/?query=translate) — download an SVG or PNG and upload it here.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .tint(.accentColor)
+            .font(.system(size: 11))
+            .foregroundStyle(LightThemeTokens.textSecondary)
+            .tint(LightThemeTokens.activePillText)
     }
 
     private func chooseCustomIcon() {

@@ -169,18 +169,17 @@ private struct TranslationBridgeView: View {
 @available(macOS 15.0, *)
 struct AppleTranslationSettingsView: View {
     var body: some View {
-        Form {
-            Section("Status") {
+        SettingsLightCanvas {
+            SettingsLightSection("状态") {
                 Label("Available on this system (macOS 15+). No API key needed.", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(LightThemeTokens.toastCheckmark)
                     .font(.callout)
             }
 
-            Section("Language Packs") {
+            SettingsLightSection("语言包") {
                 LanguageDownloadView()
             }
         }
-        .formStyle(.grouped)
     }
 }
 

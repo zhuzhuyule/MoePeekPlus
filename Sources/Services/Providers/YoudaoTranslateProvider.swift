@@ -352,16 +352,15 @@ private enum YoudaoCrypto {
 
 private struct YoudaoTranslateSettingsView: View {
     var body: some View {
-        Form {
-            Section("Status") {
+        SettingsLightCanvas {
+            SettingsLightSection("状态") {
                 Label("Free, no API key needed.", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(LightThemeTokens.toastCheckmark)
                     .font(.callout)
                 Text("Uses Youdao Translate, may be rate-limited.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
             }
         }
-        .formStyle(.grouped)
     }
 }

@@ -24,9 +24,11 @@ struct AnthropicProvider: ParallelModelProvider {
     let apiKeyKey = Defaults.Key<String>("provider_anthropic_apiKey", default: "")
     let modelKey = Defaults.Key<String>("provider_anthropic_model", default: "claude-sonnet-4-5-20250929")
     let enabledModelsKey = Defaults.Key<Set<String>>("provider_anthropic_enabledModels", default: [])
+    let parallelEntriesKey = Defaults.Key<[ParallelModelEntry]>("provider_anthropic_parallelEntries", default: [])
+    var defaultParallelProviderKind: ParallelModelProviderKind { .anthropic }
     let systemPromptKey = Defaults.Key<String>(
         "provider_anthropic_systemPrompt",
-        default: "Translate the following text to {targetLang}. Only output the translation, nothing else."
+        default: ActionPromptTemplates.defaultTranslationSystemPrompt
     )
     let maxTokensKey = Defaults.Key<Int>("provider_anthropic_maxTokens", default: 4096)
 
@@ -148,78 +150,4 @@ struct AnthropicProvider: ParallelModelProvider {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
     }
-
-    /// Parse Anthropic SSE stream format and yield text deltas.
-    private func streamAnthropicSSE(
-        _ bytes: URLSession.AsyncBytes,
-        response: URLResponse,
-        to continuation: AsyncThrowingStream<String, Error>.Continuation
-    ) async throws {
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw TranslationError.invalidResponse
-        }
-        guard httpResponse.statusCode == 200 else {
-            let errorBody = try await Self.readBoundedErrorBody(from: bytes)
-            // Try to extract a clear error message from the response
-            if let data = errorBody.data(using: .utf8),
-               let errorResponse = try? JSONDecoder().decode(AnthropicErrorResponse.self, from: data) {
-                throw TranslationError.apiError(
-                    statusCode: httpResponse.statusCode,
-                    message: TranslationError.sanitizedErrorMessage(errorResponse.error.message)
-                )
-            }
-            throw TranslationError.apiError(
-                statusCode: httpResponse.statusCode,
-                message: TranslationError.sanitizedErrorMessage(errorBody)
-            )
-        }
-
-        for try await line in bytes.lines {
-            guard !Task.isCancelled else { break }
-
-            // Skip event: lines, empty lines, and non-data lines
-            guard line.hasPrefix("data: ") else { continue }
-            let payload = String(line.dropFirst(6))
-
-            guard let data = payload.data(using: .utf8),
-                  let event = try? JSONDecoder().decode(AnthropicSSEEvent.self, from: data)
-            else { continue }
-
-            switch event.type {
-            case "content_block_delta":
-                if let delta = event.delta, delta.type == "text_delta", let text = delta.text {
-                    continuation.yield(text)
-                }
-            case "message_stop":
-                return
-            case "error":
-                if let error = event.error {
-                    throw TranslationError.apiError(statusCode: 0, message: error.message)
-                }
-            default:
-                // message_start, content_block_start, content_block_stop, message_delta, ping — skip
-                continue
-            }
-        }
-    }
 }
-
-// MARK: - Anthropic SSE Decodable Types (private to this file)
-
-/// Unified Anthropic SSE event with optional fields for different event types.
-private struct AnthropicSSEEvent: Decodable {
-    let type: String
-    let delta: Delta?
-    let error: ErrorDetail?
-
-    struct Delta: Decodable {
-        let type: String?
-        let text: String?
-    }
-
-    struct ErrorDetail: Decodable {
-        let type: String
-        let message: String
-    }
-}
-

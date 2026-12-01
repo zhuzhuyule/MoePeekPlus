@@ -22,17 +22,26 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
     let baseURLKey: Defaults.Key<String>
     let modelKey: Defaults.Key<String>
     let enabledModelsKey: Defaults.Key<Set<String>>
+    let parallelEntriesKey: Defaults.Key<[ParallelModelEntry]>
     let systemPromptKey: Defaults.Key<String>
     let apiKeyKey: Defaults.Key<String>
     let guideURL: String?
 
     /// All UserDefaults suffixes used by this provider type.
-    private static let defaultsSuffixes = ["baseURL", "apiKey", "model", "enabledModels", "systemPrompt"]
+    private static let defaultsSuffixes = ["baseURL", "apiKey", "model", "enabledModels", "parallelEntries", "systemPrompt"]
 
     /// Remove all UserDefaults keys associated with the given provider id.
     /// Uses `UserDefaults.standard` directly because the Defaults library
     /// does not expose an API for removing keys by name.
     static func cleanupDefaults(for id: String) {
+        let entriesKey = Defaults.Key<[ParallelModelEntry]>("provider_\(id)_parallelEntries", default: [])
+        for entry in Defaults[entriesKey] {
+            entry.deleteOverrideAPIKey(providerID: id)
+        }
+        KeychainSecretStore.shared.deleteSecret(
+            forKey: "provider_\(id)_apiKey",
+            legacyDefaultsKey: "provider_\(id)_apiKey"
+        )
         for suffix in defaultsSuffixes {
             UserDefaults.standard.removeObject(forKey: "provider_\(id)_\(suffix)")
         }
@@ -58,9 +67,10 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
         self.baseURLKey = .init("provider_\(id)_baseURL", default: defaultBaseURL)
         self.modelKey = .init("provider_\(id)_model", default: defaultModel)
         self.enabledModelsKey = .init("provider_\(id)_enabledModels", default: [])
+        self.parallelEntriesKey = .init("provider_\(id)_parallelEntries", default: [])
         self.systemPromptKey = .init(
             "provider_\(id)_systemPrompt",
-            default: "Translate the following text to {targetLang}. Only output the translation, nothing else."
+            default: ActionPromptTemplates.defaultTranslationSystemPrompt
         )
         self.apiKeyKey = .init("provider_\(id)_apiKey", default: "")
         self.guideURL = guideURL

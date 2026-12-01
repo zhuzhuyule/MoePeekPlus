@@ -16,9 +16,10 @@ struct OllamaProvider: ParallelModelProvider {
     let baseURLKey = Defaults.Key<String>("provider_ollama_baseURL", default: "http://localhost:11434")
     let modelKey = Defaults.Key<String>("provider_ollama_model", default: "")
     let enabledModelsKey = Defaults.Key<Set<String>>("provider_ollama_enabledModels", default: [])
+    let parallelEntriesKey = Defaults.Key<[ParallelModelEntry]>("provider_ollama_parallelEntries", default: [])
     let systemPromptKey = Defaults.Key<String>(
         "provider_ollama_systemPrompt",
-        default: "Translate the following text to {targetLang}. Only output the translation, nothing else."
+        default: ActionPromptTemplates.defaultTranslationSystemPrompt
     )
 
     var resolvedBaseURL: String {
@@ -134,11 +135,13 @@ struct OllamaProvider: ParallelModelProvider {
                 downloadURL: "https://ollama.com",
                 downloadLabel: "Download Ollama"
             ),
+            providerID: id,
             baseURLKey: baseURLKey,
             modelKey: modelKey,
             enabledModelsKey: enabledModelsKey,
+            parallelEntriesKey: parallelEntriesKey,
             systemPromptKey: systemPromptKey,
-            fetchModels: fetchModels
+            fetchModels: { try await self.fetchModels() }
         ))
     }
 
@@ -151,7 +154,7 @@ struct OllamaProvider: ParallelModelProvider {
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
 
-        let (data, response) = try await translationURLSession.data(for: request)
+        let (data, response) = try await connectionCheckURLSession.data(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw TranslationError.invalidResponse

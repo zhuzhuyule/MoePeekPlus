@@ -16,51 +16,53 @@ struct ProviderOrderSettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Provider Display Order")
-                .font(.headline)
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-                .padding(.bottom, 4)
-
-            Text("Drag to reorder. This controls the display order of translation results.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+        VStack(alignment: .leading, spacing: 14) {
+            SettingsLightSectionHeader(
+                String(localized: "Provider Display Order"),
+                subtitle: String(localized: "Drag to reorder. This controls the display order of translation results.")
+            )
 
             if orderedProviders.isEmpty {
-                ContentUnavailableView(
-                    "No Providers Enabled",
-                    systemImage: "globe",
-                    description: Text("Enable at least one provider in the Services tab to configure display order.")
-                )
+                SettingsLightCard(padding: 24) {
+                    ContentUnavailableView(
+                        "No Providers Enabled",
+                        systemImage: "globe",
+                        description: Text("Enable at least one provider in the Services tab to configure display order.")
+                    )
+                    .frame(maxWidth: .infinity)
+                }
             } else {
                 List {
                     ForEach(orderedProviders, id: \.id) { provider in
                         HStack(spacing: 10) {
                             Image(systemName: "line.3.horizontal")
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(LightThemeTokens.textTertiary)
                                 .font(.callout)
 
                             ProviderIconView(provider: provider, size: 18)
 
                             Text(provider.displayName)
-                                .font(.body)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
 
                             Spacer()
                         }
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 4)
                     }
                     .onMove { source, destination in
                         moveProviders(from: source, to: destination)
                     }
                 }
-                .listStyle(.inset(alternatesRowBackgrounds: true))
+                .listStyle(.inset(alternatesRowBackgrounds: false))
                 .scrollContentBackground(.hidden)
+                .padding(6)
+                .lightCardSurface(cornerRadius: 10)
             }
         }
+        .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(LightThemeTokens.subtleSurface)
+        .preferredColorScheme(.light)
     }
 
     // MARK: - Helpers
