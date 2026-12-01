@@ -369,6 +369,10 @@ private struct ParallelModelEntryRow: View {
     @State private var overrideAPIKeyText: String = ""
     @State private var lastPersistedAPIKey: String = ""
     @State private var hasLoadedSecret = false
+    @State private var loadedEntry: ParallelModelEntry?
+    @State private var isDeleted = false
+    @State private var apiKeyPersistTask: Task<Void, Never>?
+    @FocusState private var isAPIKeyFocused: Bool
 
     private var effectiveURLForBadge: String {
         entry.effectiveBaseURL(primaryBaseURL: primaryBaseURL)
@@ -443,7 +447,12 @@ private struct ParallelModelEntryRow: View {
                     .font(.system(size: 11))
                     .foregroundStyle(LightThemeTokens.textSecondary)
 
-                Button(role: .destructive, action: onDelete) {
+                Button(role: .destructive) {
+                    apiKeyPersistTask?.cancel()
+                    apiKeyPersistTask = nil
+                    isDeleted = true
+                    onDelete()
+                } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 11))
                         .foregroundStyle(LightThemeTokens.textSecondary)
@@ -509,6 +518,10 @@ private struct ParallelModelEntryRow: View {
 
                         SecureField(entry.providerKind.apiKeyPlaceholder, text: $overrideAPIKeyText)
                             .textFieldStyle(.roundedBorder)
+                            .focused($isAPIKeyFocused)
+                            .onSubmit {
+                                flushAPIKeyPersist(for: loadedEntry ?? entry)
+                            }
                     }
 
                     Text("独立 API Key 仅存储于本机 Keychain（ThisDeviceOnly），不会写入配置文件或 UserDefaults。")
@@ -529,21 +542,56 @@ private struct ParallelModelEntryRow: View {
             loadSecretIfNeeded()
         }
         .onChange(of: entry.id) { _, _ in
+            if let previous = loadedEntry {
+                flushAPIKeyPersist(for: previous)
+            }
             hasLoadedSecret = false
+            isDeleted = false
             loadSecretIfNeeded()
         }
-        .onChange(of: overrideAPIKeyText) { _, newValue in
-            guard hasLoadedSecret, newValue != lastPersistedAPIKey else { return }
-            lastPersistedAPIKey = newValue
-            entry.setOverrideAPIKey(newValue, providerID: providerID)
+        .onChange(of: overrideAPIKeyText) { _, _ in
+            scheduleAPIKeyPersist()
+        }
+        .onChange(of: isAPIKeyFocused) { _, focused in
+            if !focused {
+                flushAPIKeyPersist(for: loadedEntry ?? entry)
+            }
+        }
+        .onDisappear {
+            flushAPIKeyPersist(for: loadedEntry ?? entry)
         }
     }
 
     private func loadSecretIfNeeded() {
         guard !hasLoadedSecret else { return }
+        loadedEntry = entry
         let stored = entry.overrideAPIKey(providerID: providerID)
         lastPersistedAPIKey = stored
         overrideAPIKeyText = stored
         hasLoadedSecret = true
+    }
+
+    private func scheduleAPIKeyPersist() {
+        apiKeyPersistTask?.cancel()
+        guard hasLoadedSecret, !isDeleted, overrideAPIKeyText != lastPersistedAPIKey else { return }
+        let pending = overrideAPIKeyText
+        let targetEntry = loadedEntry ?? entry
+        apiKeyPersistTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, !isDeleted,
+                  pending != lastPersistedAPIKey,
+                  targetEntry.id == (loadedEntry?.id ?? entry.id)
+            else { return }
+            lastPersistedAPIKey = pending
+            targetEntry.setOverrideAPIKey(pending, providerID: providerID)
+        }
+    }
+
+    private func flushAPIKeyPersist(for targetEntry: ParallelModelEntry) {
+        apiKeyPersistTask?.cancel()
+        apiKeyPersistTask = nil
+        guard hasLoadedSecret, !isDeleted, overrideAPIKeyText != lastPersistedAPIKey else { return }
+        lastPersistedAPIKey = overrideAPIKeyText
+        targetEntry.setOverrideAPIKey(overrideAPIKeyText, providerID: providerID)
     }
 }

@@ -32,6 +32,7 @@ final class TTSCoordinator {
 
         speakTask = Task { [weak self] in
             guard let self else { return }
+            guard !Task.isCancelled, self.speakGeneration == generation else { return }
             let provider = registry.activeProvider
             activePlaybackProvider = provider
             playbackState = .loading
@@ -101,7 +102,7 @@ final class TTSCoordinator {
         language: String,
         generation: UInt64
     ) async throws {
-        guard self.speakGeneration == generation else { throw CancellationError() }
+        guard !Task.isCancelled, self.speakGeneration == generation else { throw CancellationError() }
         playbackState = .playing(providerID: provider.id)
         let rate = effectiveRate(for: language)
         try await provider.speak(text, language: language, accent: Defaults[.ttsAccent], rate: rate)

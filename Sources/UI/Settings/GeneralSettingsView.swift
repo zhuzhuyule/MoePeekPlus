@@ -33,6 +33,8 @@ struct GeneralSettingsView: View {
         forKey: KeychainSecretStore.ocrGatewayTokenAccount,
         legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
     )
+    @State private var ocrTokenPersistTask: Task<Void, Never>?
+    @FocusState private var isOCRTokenFocused: Bool
     static let defaultOCRAdvancedExpanded = false
     @State private var isOCRAdvancedExpanded = GeneralSettingsView.defaultOCRAdvancedExpanded
     @Default(.popupRememberPosition) private var popupRememberPosition
@@ -335,15 +337,17 @@ struct GeneralSettingsView: View {
                             .foregroundStyle(LightThemeTokens.textPrimary)
                         SecureField("Optional X-Gw-Token", text: $ocrGatewayToken)
                             .textFieldStyle(.roundedBorder)
-                            .onChange(of: ocrGatewayToken) { _, newValue in
-                                guard newValue != lastPersistedOCRToken else { return }
-                                lastPersistedOCRToken = newValue
-                                KeychainSecretStore.shared.setSecret(
-                                    newValue,
-                                    forKey: KeychainSecretStore.ocrGatewayTokenAccount,
-                                    legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
-                                )
+                            .focused($isOCRTokenFocused)
+                            .onSubmit { flushOCRTokenPersist() }
+                            .onChange(of: ocrGatewayToken) { _, _ in
+                                scheduleOCRTokenPersist()
                             }
+                            .onChange(of: isOCRTokenFocused) { _, focused in
+                                if !focused { flushOCRTokenPersist() }
+                            }
+                    }
+                    .onDisappear {
+                        flushOCRTokenPersist()
                     }
 
                     SettingsLightDivider()
@@ -566,6 +570,37 @@ struct GeneralSettingsView: View {
         } message: {
             Text("The uploaded image will be deleted. You can choose another image any time.")
         }
+        .onDisappear {
+            flushOCRTokenPersist()
+        }
+    }
+
+    private func scheduleOCRTokenPersist() {
+        ocrTokenPersistTask?.cancel()
+        guard ocrGatewayToken != lastPersistedOCRToken else { return }
+        let pending = ocrGatewayToken
+        ocrTokenPersistTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, pending != lastPersistedOCRToken else { return }
+            lastPersistedOCRToken = pending
+            KeychainSecretStore.shared.setSecret(
+                pending,
+                forKey: KeychainSecretStore.ocrGatewayTokenAccount,
+                legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
+            )
+        }
+    }
+
+    private func flushOCRTokenPersist() {
+        ocrTokenPersistTask?.cancel()
+        ocrTokenPersistTask = nil
+        guard ocrGatewayToken != lastPersistedOCRToken else { return }
+        lastPersistedOCRToken = ocrGatewayToken
+        KeychainSecretStore.shared.setSecret(
+            ocrGatewayToken,
+            forKey: KeychainSecretStore.ocrGatewayTokenAccount,
+            legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
+        )
     }
 
     @ViewBuilder

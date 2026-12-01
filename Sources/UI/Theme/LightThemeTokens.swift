@@ -89,7 +89,7 @@ enum LightThemeTokens: Sendable {
     static let toastBackgroundOpacity: Double = 0.94
     static let toastBorderToken = LightRGBToken(hex: "#CBD5E1", r: 0xCB, g: 0xD5, b: 0xE1)
     static let toastBorderWidth: CGFloat = 1.0
-    static let toastCheckmarkToken = LightRGBToken(hex: "#059669", r: 0x05, g: 0x96, b: 0x69)
+    static let toastCheckmarkToken = LightRGBToken(hex: "#047857", r: 0x04, g: 0x78, b: 0x57)
     static let toastTextToken = textPrimaryToken
 
     static let errorTextToken = LightRGBToken(hex: "#DC2626", r: 0xDC, g: 0x26, b: 0x26)

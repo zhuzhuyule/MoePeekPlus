@@ -60,7 +60,7 @@ struct P0IsolationAndLightThemeTests {
         #expect(LightThemeTokens.toastBackgroundToken.hex == "#FFFFFF")
         #expect(LightThemeTokens.toastBackgroundOpacity == 0.94)
         #expect(LightThemeTokens.toastBorderToken.hex == "#CBD5E1")
-        #expect(LightThemeTokens.toastCheckmarkToken.hex == "#059669")
+        #expect(LightThemeTokens.toastCheckmarkToken.hex == "#047857")
         #expect(LightThemeTokens.pinnedAccentToken.hex == "#2563EB")
         #expect(LightThemeTokens.pinnedAccentHeight == 2.0)
 
@@ -74,6 +74,7 @@ struct P0IsolationAndLightThemeTests {
         #expect(LightThemeTokens.emptyImageGuideTextToken.contrastRatio(against: LightThemeTokens.emptyImageGuideBackgroundToken) >= 5.10)
         #expect(LightThemeTokens.fallbackBannerTextToken.contrastRatio(against: LightThemeTokens.fallbackBannerBackgroundToken) >= 5.10)
         #expect(LightThemeTokens.toastTextToken.contrastRatio(against: LightThemeTokens.toastBackgroundToken) >= 16.0)
+        #expect(LightThemeTokens.toastCheckmarkToken.contrastRatio(against: LightThemeTokens.cardBackgroundToken) >= 4.5)
     }
 
     @Test func floatingPanelsForceAquaLightAppearance() {

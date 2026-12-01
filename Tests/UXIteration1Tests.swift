@@ -1164,6 +1164,45 @@ final class UXIteration1Tests: XCTestCase {
         XCTAssertEqual(coordinator2.playbackState, .idle)
     }
 
+    /// DEF-UX1-P1-03 same-tick regression:
+    /// Calling `speak(...)` followed immediately by `stop()` on the same MainActor tick (before the
+    /// spawned Task body runs) must NOT overwrite `.idle` with `.loading` or trigger Apple TTS fallback.
+    func testTTSCoordinatorSameTickSpeakStopDoesNotStickLoading() async {
+        let savedTTSProvider = Defaults[.ttsProvider]
+        defer { Defaults[.ttsProvider] = savedTTSProvider }
+        Defaults[.ttsProvider] = OpenAICompatibleTTSProvider.providerID
+
+        let controllable = ControllableMockTTSProvider(id: OpenAICompatibleTTSProvider.providerID)
+        let mockApple = SilentMockAppleTTSProvider()
+        let registry = TTSProviderRegistry(providers: [mockApple, controllable])
+        let coordinator = TTSCoordinator(registry: registry)
+
+        // Case 1: speak("A") -> stop() in the exact same tick
+        coordinator.speak("A", language: "en")
+        coordinator.stop()
+        await Task.yield()
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.playbackState, .idle, "Same-tick speak->stop must remain .idle")
+        XCTAssertFalse(coordinator.isPlaying)
+        XCTAssertNil(coordinator.currentText)
+        XCTAssertEqual(mockApple.speakCount, 0)
+        XCTAssertTrue(controllable.startedTexts.isEmpty)
+
+        // Case 2: speak("A") -> speak("B") -> stop() in the exact same tick
+        coordinator.speak("A", language: "en")
+        coordinator.speak("B", language: "en")
+        coordinator.stop()
+        await Task.yield()
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.playbackState, .idle, "Same-tick speak(A)->speak(B)->stop must remain .idle")
+        XCTAssertFalse(coordinator.isPlaying)
+        XCTAssertNil(coordinator.currentText)
+        XCTAssertEqual(mockApple.speakCount, 0)
+        XCTAssertTrue(controllable.startedTexts.isEmpty)
+    }
+
     /// Group C (DEF-UX1-P1-02):
     /// Parallel inherited models must deduplicate unconditionally even when `entries` already contains `defaultModel`,
     /// while preserving independent endpoint overrides and blocking duplicate/default custom inputs in UI validation.

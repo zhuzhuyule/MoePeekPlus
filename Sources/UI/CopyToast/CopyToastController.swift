@@ -66,7 +66,7 @@ private extension NSWindow {
 }
 
 /// Light-theme message pill: `#FFFFFF` (94%) over `.regularMaterial`, `1pt #CBD5E1` border,
-/// `#059669` green checkmark, and `#0F172A` label text.
+/// `#047857` green checkmark, and `#0F172A` label text.
 private struct MessagePillView: View {
     let message: String
 
