@@ -14,9 +14,12 @@ struct ModelRoutingSettingsView: View {
     @Default(.customActionSystemPrompts) private var customActionPrompts
 
     @State private var expandedPromptKind: BuiltInActionPromptKind? = .explain
+    @State private var promptDrafts: [BuiltInActionPromptKind: String]
     @State private var translationCustomAPIKey: String = ""
     @State private var lastPersistedTranslationAPIKey: String = ""
     @State private var didLoadTranslationSecret = false
+    @State private var translationAPIKeyPersistTask: Task<Void, Never>?
+    @FocusState private var isTranslationAPIKeyFocused: Bool
 
     init(
         registry: TranslationProviderRegistry,
@@ -24,6 +27,19 @@ struct ModelRoutingSettingsView: View {
     ) {
         self.registry = registry
         self.secretStore = secretStore
+        _ = ModelTierConfig.resolveAndSyncTranslationInheritPrimary()
+        let storedPrompts = Defaults[.customActionSystemPrompts]
+        var initialDrafts: [BuiltInActionPromptKind: String] = [:]
+        for kind in BuiltInActionPromptKind.allCases {
+            if let custom = storedPrompts[kind.rawValue],
+               !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                initialDrafts[kind] = custom
+            } else {
+                initialDrafts[kind] = kind.defaultPrompt
+            }
+        }
+        self._promptDrafts = State(initialValue: initialDrafts)
     }
 
     private var llmProviders: [any TranslationProvider] {
@@ -35,7 +51,7 @@ struct ModelRoutingSettingsView: View {
     }
 
     private var hasAnyCustomPrompt: Bool {
-        BuiltInActionPromptKind.allCases.contains { isPromptCustomized($0) }
+        BuiltInActionPromptKind.allCases.contains { canResetPrompt($0) }
     }
 
     var body: some View {
@@ -68,7 +84,11 @@ struct ModelRoutingSettingsView: View {
             builtInActionPromptsSection
         }
         .onAppear {
+            _ = ModelTierConfig.resolveAndSyncTranslationInheritPrimary()
             loadTranslationSecretIfNeeded()
+        }
+        .onDisappear {
+            flushTranslationAPIKeyPersist()
         }
     }
 
@@ -313,10 +333,13 @@ struct ModelRoutingSettingsView: View {
 
             SecureField("安全存储于 Keychain（本地服务可留空）", text: $translationCustomAPIKey)
                 .textFieldStyle(.roundedBorder)
-                .onChange(of: translationCustomAPIKey) { _, newValue in
-                    guard didLoadTranslationSecret, newValue != lastPersistedTranslationAPIKey else { return }
-                    lastPersistedTranslationAPIKey = newValue
-                    secretStore.setSecret(newValue, forKey: KeychainSecretStore.translationRouteAPIKeyAccount)
+                .focused($isTranslationAPIKeyFocused)
+                .onSubmit { flushTranslationAPIKeyPersist() }
+                .onChange(of: translationCustomAPIKey) { _, _ in
+                    scheduleTranslationAPIKeyPersist()
+                }
+                .onChange(of: isTranslationAPIKeyFocused) { _, focused in
+                    if !focused { flushTranslationAPIKeyPersist() }
                 }
         }
 
@@ -436,6 +459,9 @@ struct ModelRoutingSettingsView: View {
         ) {
             Button("全部恢复默认") {
                 ActionPromptTemplates.resetAllCustomPrompts()
+                for kind in BuiltInActionPromptKind.allCases {
+                    promptDrafts[kind] = kind.defaultPrompt
+                }
             }
             .font(.system(size: 11, weight: .medium))
             .buttonStyle(.borderless)
@@ -454,6 +480,9 @@ struct ModelRoutingSettingsView: View {
     private func promptEditorItem(for kind: BuiltInActionPromptKind) -> some View {
         let isExpanded = expandedPromptKind == kind
         let customized = isPromptCustomized(kind)
+        let resettable = canResetPrompt(kind)
+        let isDraftEmpty = (promptDrafts[kind] ?? kind.defaultPrompt)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -489,11 +518,12 @@ struct ModelRoutingSettingsView: View {
 
                 Button("恢复默认") {
                     ActionPromptTemplates.resetCustomPrompt(for: kind)
+                    promptDrafts[kind] = kind.defaultPrompt
                 }
                 .font(.system(size: 11, weight: .medium))
                 .buttonStyle(.borderless)
-                .foregroundStyle(customized ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
-                .disabled(!customized)
+                .foregroundStyle(resettable ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
+                .disabled(!resettable)
             }
 
             if isExpanded {
@@ -511,6 +541,12 @@ struct ModelRoutingSettingsView: View {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(LightThemeTokens.cardBorder, lineWidth: 1)
                     )
+
+                if isDraftEmpty {
+                    Text("当前为空，运行时将自动使用内置默认提示词；点击「恢复默认」可重新填入默认模板。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                }
             }
         }
         .padding(10)
@@ -528,19 +564,41 @@ struct ModelRoutingSettingsView: View {
         return !trimmed.isEmpty && custom != kind.defaultPrompt
     }
 
+    private func canResetPrompt(_ kind: BuiltInActionPromptKind) -> Bool {
+        if isPromptCustomized(kind) { return true }
+        let draft = promptDrafts[kind] ?? kind.defaultPrompt
+        return draft != kind.defaultPrompt
+    }
+
     private func promptBinding(for kind: BuiltInActionPromptKind) -> Binding<String> {
         Binding(
             get: {
-                if let custom = customActionPrompts[kind.rawValue],
-                   !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                {
-                    return custom
-                }
-                return kind.defaultPrompt
+                promptDrafts[kind] ?? kind.defaultPrompt
             },
             set: { newValue in
+                promptDrafts[kind] = newValue
                 ActionPromptTemplates.setCustomPrompt(newValue, for: kind)
             }
         )
+    }
+
+    private func scheduleTranslationAPIKeyPersist() {
+        translationAPIKeyPersistTask?.cancel()
+        guard didLoadTranslationSecret, translationCustomAPIKey != lastPersistedTranslationAPIKey else { return }
+        let pending = translationCustomAPIKey
+        translationAPIKeyPersistTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, pending != lastPersistedTranslationAPIKey else { return }
+            lastPersistedTranslationAPIKey = pending
+            secretStore.setSecret(pending, forKey: KeychainSecretStore.translationRouteAPIKeyAccount)
+        }
+    }
+
+    private func flushTranslationAPIKeyPersist() {
+        translationAPIKeyPersistTask?.cancel()
+        translationAPIKeyPersistTask = nil
+        guard didLoadTranslationSecret, translationCustomAPIKey != lastPersistedTranslationAPIKey else { return }
+        lastPersistedTranslationAPIKey = translationCustomAPIKey
+        secretStore.setSecret(translationCustomAPIKey, forKey: KeychainSecretStore.translationRouteAPIKeyAccount)
     }
 }

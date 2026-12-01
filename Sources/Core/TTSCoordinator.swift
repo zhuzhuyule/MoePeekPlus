@@ -16,6 +16,7 @@ final class TTSCoordinator {
     private(set) var currentText: String?
     private var speakTask: Task<Void, Never>?
     private var activePlaybackProvider: (any TTSProvider)?
+    private var speakGeneration: UInt64 = 0
 
     private let registry: TTSProviderRegistry
 
@@ -25,6 +26,8 @@ final class TTSCoordinator {
 
     func speak(_ text: String, language: String) {
         stop()
+        speakGeneration &+= 1
+        let generation = speakGeneration
         currentText = text
 
         speakTask = Task { [weak self] in
@@ -34,9 +37,12 @@ final class TTSCoordinator {
             playbackState = .loading
 
             do {
-                try await performSpeak(provider, text: text, language: language)
+                try await performSpeak(provider, text: text, language: language, generation: generation)
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      !(error is CancellationError),
+                      self.speakGeneration == generation
+                else { return }
 
                 let sanitizedError = SensitiveContentGuard.redactSensitiveSecrets(in: error.localizedDescription)
 
@@ -47,9 +53,12 @@ final class TTSCoordinator {
                     print("[TTS] \(provider.displayName) failed: \(sanitizedError), falling back to Apple TTS")
                     activePlaybackProvider = apple
                     do {
-                        try await performSpeak(apple, text: text, language: language)
+                        try await performSpeak(apple, text: text, language: language, generation: generation)
                     } catch {
-                        if !Task.isCancelled {
+                        if !Task.isCancelled,
+                           !(error is CancellationError),
+                           self.speakGeneration == generation
+                        {
                             let fallbackErr = SensitiveContentGuard.redactSensitiveSecrets(in: error.localizedDescription)
                             playbackState = .error(fallbackErr)
                         }
@@ -59,11 +68,15 @@ final class TTSCoordinator {
                 }
             }
 
-            self.speakTask = nil
+            if self.speakGeneration == generation {
+                self.speakTask = nil
+                self.activePlaybackProvider = nil
+            }
         }
     }
 
     func stop() {
+        speakGeneration &+= 1
         speakTask?.cancel()
         speakTask = nil
         activePlaybackProvider?.stop()
@@ -82,11 +95,17 @@ final class TTSCoordinator {
         isPlaying && currentText == text
     }
 
-    private func performSpeak(_ provider: any TTSProvider, text: String, language: String) async throws {
+    private func performSpeak(
+        _ provider: any TTSProvider,
+        text: String,
+        language: String,
+        generation: UInt64
+    ) async throws {
+        guard self.speakGeneration == generation else { throw CancellationError() }
         playbackState = .playing(providerID: provider.id)
         let rate = effectiveRate(for: language)
         try await provider.speak(text, language: language, accent: Defaults[.ttsAccent], rate: rate)
-        if !Task.isCancelled {
+        if !Task.isCancelled, self.speakGeneration == generation {
             playbackState = .idle
         }
     }

@@ -80,12 +80,9 @@ final class TranslationProviderRegistry {
             var addedSlots: [any TranslationProvider] = []
             let defaultModel = Defaults[parallelProvider.modelKey].trimmingCharacters(in: .whitespacesAndNewlines)
             let hasInheritedDefault = entries.contains { $0.inheritPrimaryAPI && $0.trimmedModelID == defaultModel }
+            var seenInheritedModels = Set<String>()
             if !defaultModel.isEmpty, !hasInheritedDefault {
                 addedSlots.append(ModelSlotProvider(inner: provider, modelOverride: defaultModel))
-            }
-
-            var seenInheritedModels = Set<String>()
-            if !defaultModel.isEmpty {
                 seenInheritedModels.insert(defaultModel)
             }
 
@@ -93,7 +90,7 @@ final class TranslationProviderRegistry {
                 if addedSlots.count >= maxParallelModels { break }
                 let modelID = entry.trimmedModelID
                 if entry.inheritPrimaryAPI {
-                    if !hasInheritedDefault, seenInheritedModels.contains(modelID) {
+                    if seenInheritedModels.contains(modelID) {
                         continue
                     }
                     seenInheritedModels.insert(modelID)

@@ -67,10 +67,16 @@ enum ProviderEndpointURL {
         return URL(string: "\(normalizedBase)\(normalizedPath)")
     }
 
-    /// Trims whitespace/newlines from an API key, returning `nil` when empty.
+    /// Trims outer ASCII whitespace (` `, `\t`, `\r`, `\n`) from an API key and rejects
+    /// empty values or any remaining control character (`\0`, `\u{000B}`, embedded `\r`/`\n`, `\u{007F}`, etc.).
     static func normalizedAPIKey(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        let outerTrimSet = CharacterSet(charactersIn: " \t\r\n")
+        let trimmed = raw.trimmingCharacters(in: outerTrimSet)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            return nil
+        }
+        return trimmed
     }
 
     /// Returns `host:port` when an explicit port is present, otherwise `host`.

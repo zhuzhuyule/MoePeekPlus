@@ -33,7 +33,8 @@ struct GeneralSettingsView: View {
         forKey: KeychainSecretStore.ocrGatewayTokenAccount,
         legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
     )
-    @State private var isOCRAdvancedExpanded = false
+    static let defaultOCRAdvancedExpanded = false
+    @State private var isOCRAdvancedExpanded = GeneralSettingsView.defaultOCRAdvancedExpanded
     @Default(.popupRememberPosition) private var popupRememberPosition
     @Default(.sourceLanguage) private var sourceLanguage
     @Default(.detectionConfidenceThreshold) private var confidenceThreshold
@@ -47,7 +48,7 @@ struct GeneralSettingsView: View {
     @State private var iconImportError: String?
     @State private var showingIconResetConfirm = false
 
-    private enum OCREngineSelection: String, CaseIterable, Identifiable {
+    enum OCREngineSelection: String, CaseIterable, Identifiable, Sendable {
         case appleVision
         case indra
         case rapidOCR
@@ -63,31 +64,36 @@ struct GeneralSettingsView: View {
             case .custom: String(localized: "自定义 OCR 网关")
             }
         }
+
+        static func resolve(strategy: OCRRoutingStrategy, preset: OCRGatewayPreset) -> OCREngineSelection {
+            guard strategy == .gatewayFirst else { return .appleVision }
+            switch preset {
+            case .indra: return .indra
+            case .rapidOCR: return .rapidOCR
+            case .custom: return .custom
+            }
+        }
+
+        var routingTarget: (strategy: OCRRoutingStrategy, preset: OCRGatewayPreset?) {
+            switch self {
+            case .appleVision: (.appleVisionOnly, nil)
+            case .indra: (.gatewayFirst, .indra)
+            case .rapidOCR: (.gatewayFirst, .rapidOCR)
+            case .custom: (.gatewayFirst, .custom)
+            }
+        }
     }
 
     private var ocrEngineSelectionBinding: Binding<OCREngineSelection> {
         Binding(
             get: {
-                guard ocrRoutingStrategy == .gatewayFirst else { return .appleVision }
-                switch ocrGatewayPreset {
-                case .indra: return .indra
-                case .rapidOCR: return .rapidOCR
-                case .custom: return .custom
-                }
+                OCREngineSelection.resolve(strategy: ocrRoutingStrategy, preset: ocrGatewayPreset)
             },
             set: { selection in
-                switch selection {
-                case .appleVision:
-                    ocrRoutingStrategy = .appleVisionOnly
-                case .indra:
-                    ocrRoutingStrategy = .gatewayFirst
-                    ocrGatewayPreset = .indra
-                case .rapidOCR:
-                    ocrRoutingStrategy = .gatewayFirst
-                    ocrGatewayPreset = .rapidOCR
-                case .custom:
-                    ocrRoutingStrategy = .gatewayFirst
-                    ocrGatewayPreset = .custom
+                let target = selection.routingTarget
+                ocrRoutingStrategy = target.strategy
+                if let preset = target.preset {
+                    ocrGatewayPreset = preset
                 }
             }
         )

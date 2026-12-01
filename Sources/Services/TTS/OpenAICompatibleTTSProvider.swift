@@ -14,6 +14,7 @@ protocol TTSAudioPlayer: AnyObject, Sendable {
 final class AVFoundationTTSAudioPlayer: NSObject, TTSAudioPlayer, AVAudioPlayerDelegate, @unchecked Sendable {
     private var player: AVAudioPlayer?
     private var continuation: CheckedContinuation<Void, Error>?
+    private var pendingResult: Result<Void, Error>?
     private let lock = NSLock()
 
     @MainActor func play(data: Data) async throws {
@@ -27,17 +28,28 @@ final class AVFoundationTTSAudioPlayer: NSObject, TTSAudioPlayer, AVAudioPlayerD
                 SensitiveContentGuard.redactSensitiveSecrets(in: error.localizedDescription)
             )
         }
+
+        resetPlaybackState()
+
         audioPlayer.delegate = self
+        player = audioPlayer
         guard audioPlayer.prepareToPlay(), audioPlayer.play() else {
+            audioPlayer.delegate = nil
+            player = nil
             throw TTSError.playbackFailed(String(localized: "Unable to play synthesized audio."))
         }
-        player = audioPlayer
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                 lock.lock()
-                self.continuation = cont
-                lock.unlock()
+                if let result = self.pendingResult {
+                    self.pendingResult = nil
+                    lock.unlock()
+                    cont.resume(with: result)
+                } else {
+                    self.continuation = cont
+                    lock.unlock()
+                }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -47,10 +59,20 @@ final class AVFoundationTTSAudioPlayer: NSObject, TTSAudioPlayer, AVAudioPlayerD
     }
 
     @MainActor func stop() {
+        let hadActivePlayer = (player != nil)
         player?.delegate = nil
         player?.stop()
         player = nil
-        resumeOnce(with: .success(()))
+        if hadActivePlayer {
+            resumeOnce(with: .success(()))
+        } else {
+            lock.lock()
+            let cont = continuation
+            continuation = nil
+            pendingResult = nil
+            lock.unlock()
+            cont?.resume(with: .success(()))
+        }
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -80,12 +102,25 @@ final class AVFoundationTTSAudioPlayer: NSObject, TTSAudioPlayer, AVAudioPlayerD
         }
     }
 
+    private func resetPlaybackState() {
+        lock.lock()
+        continuation = nil
+        pendingResult = nil
+        lock.unlock()
+    }
+
     private func resumeOnce(with result: Result<Void, Error>) {
         lock.lock()
-        let cont = continuation
-        continuation = nil
-        lock.unlock()
-        cont?.resume(with: result)
+        if let cont = continuation {
+            continuation = nil
+            lock.unlock()
+            cont.resume(with: result)
+        } else {
+            if pendingResult == nil {
+                pendingResult = result
+            }
+            lock.unlock()
+        }
     }
 }
 
@@ -178,6 +213,7 @@ final class OpenAICompatibleTTSProvider: TTSProvider, @unchecked Sendable {
 
     @MainActor private var activePlayer: (any TTSAudioPlayer)?
     @MainActor private var inFlightTask: Task<Data, Error>?
+    @MainActor private var speakToken: UInt64 = 0
 
     init(
         session: URLSession = OpenAICompatibleTTSProvider.defaultURLSession,
@@ -218,6 +254,11 @@ final class OpenAICompatibleTTSProvider: TTSProvider, @unchecked Sendable {
         let trimmed = rawBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: " "))
         guard !trimmed.isEmpty else { return nil }
 
+        // Reject internal whitespace (spaces, tabs, Unicode separators).
+        if trimmed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) {
+            return nil
+        }
+
         // Reject percent-encoded control bytes (%00-%1F, %7F).
         let lower = trimmed.lowercased()
         let bytes = Array(lower.utf8)
@@ -236,7 +277,9 @@ final class OpenAICompatibleTTSProvider: TTSProvider, @unchecked Sendable {
               let scheme = components.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               let host = components.host,
-              !host.isEmpty
+              !host.isEmpty,
+              components.user == nil,
+              components.password == nil
         else {
             return nil
         }
@@ -322,14 +365,7 @@ final class OpenAICompatibleTTSProvider: TTSProvider, @unchecked Sendable {
         }
 
         guard (200...299).contains(httpResponse.statusCode) else {
-            let bounded = data.prefix(2_048)
-            var rawBody = String(decoding: bounded, as: UTF8.self)
-            if let normalizedKey = ProviderEndpointURL.normalizedAPIKey(apiKey), !normalizedKey.isEmpty {
-                rawBody = rawBody.replacingOccurrences(of: normalizedKey, with: "[REDACTED]")
-            }
-            let sanitized = TranslationError.sanitizedErrorMessage(rawBody, maxLength: 160)
-            let detail = sanitized.isEmpty ? "HTTP \(httpResponse.statusCode)" : "HTTP \(httpResponse.statusCode): \(sanitized)"
-            throw TTSError.networkError(detail)
+            throw makeHTTPError(statusCode: httpResponse.statusCode, data: data, redactingAPIKey: apiKey)
         }
 
         if httpResponse.expectedContentLength > Int64(maxAudioBytes) || data.count > maxAudioBytes {
@@ -340,9 +376,7 @@ final class OpenAICompatibleTTSProvider: TTSProvider, @unchecked Sendable {
             throw TTSError.networkError(String(localized: "TTS server returned empty audio data."))
         }
 
-        if let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type")?.lowercased(),
-           contentType.contains("text/html")
-        {
+        if isHTMLContentType(httpResponse.value(forHTTPHeaderField: "Content-Type")) {
             throw TTSError.networkError(String(localized: "TTS server returned HTML instead of audio."))
         }
 
@@ -353,16 +387,78 @@ final class OpenAICompatibleTTSProvider: TTSProvider, @unchecked Sendable {
         return data
     }
 
-    private static func looksLikeHTMLPayload(_ data: Data) -> Bool {
-        let prefixBytes = data.prefix(256)
-        guard let text = String(data: prefixBytes, encoding: .utf8) else {
-            return false
+    static func makeHTTPError(statusCode: Int, data: Data, redactingAPIKey apiKey: String) -> TTSError {
+        let bounded = data.prefix(2_048)
+        var rawBody = String(decoding: bounded, as: UTF8.self)
+        if let normalizedKey = ProviderEndpointURL.normalizedAPIKey(apiKey), !normalizedKey.isEmpty {
+            rawBody = rawBody.replacingOccurrences(of: normalizedKey, with: "[REDACTED]")
         }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return trimmed.hasPrefix("<!doctype html")
+        let sanitized = TranslationError.sanitizedErrorMessage(rawBody, maxLength: 160)
+        let detail = sanitized.isEmpty ? "HTTP \(statusCode)" : "HTTP \(statusCode): \(sanitized)"
+        return .networkError(detail)
+    }
+
+    static func isHTMLContentType(_ contentType: String?) -> Bool {
+        guard let lower = contentType?.lowercased() else { return false }
+        return lower.contains("text/html") || lower.contains("application/xhtml+xml")
+    }
+
+    static func looksLikeHTMLPayload(_ data: Data) -> Bool {
+        let prefixBytes = data.prefix(512)
+        guard !prefixBytes.isEmpty else { return false }
+        var decoded = String(decoding: prefixBytes, as: UTF8.self)
+        while decoded.hasPrefix("\u{FEFF}") {
+            decoded.removeFirst()
+        }
+        let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.hasPrefix("<!doctype html")
             || trimmed.hasPrefix("<html")
             || trimmed.hasPrefix("<head")
             || trimmed.hasPrefix("<body")
+        {
+            return true
+        }
+        if trimmed.hasPrefix("<?xml"),
+           trimmed.contains("<html") || trimmed.contains("xhtml")
+        {
+            return true
+        }
+        return false
+    }
+
+    /// Streams response chunks incrementally via `URLSessionDataTask` + per-task delegate so:
+    /// - Responses declaring `Content-Length > 10 MiB` or `text/html` / `application/xhtml+xml` abort before body download
+    /// - Chunked / unknown-length responses exceeding 10 MiB cancel mid-stream without buffering into memory
+    /// - Non-2xx error bodies cap at 2 KiB and cancel immediately
+    /// - Outer Task cancellation immediately cancels the underlying `URLSessionDataTask`
+    static func fetchBoundedAudioData(
+        request: URLRequest,
+        session: URLSession,
+        redactingAPIKey apiKey: String
+    ) async throws -> Data {
+        let delegate = StreamingAudioFetchDelegate(
+            maxAudioBytes: maxAudioBytes,
+            maxErrorBytes: 2_048,
+            redactingAPIKey: apiKey
+        )
+        let dataTask = session.dataTask(with: request)
+        dataTask.delegate = delegate
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+                if delegate.attach(continuation: cont) {
+                    if Task.isCancelled {
+                        delegate.cancelByCaller()
+                        dataTask.cancel()
+                    } else {
+                        dataTask.resume()
+                    }
+                }
+            }
+        } onCancel: {
+            delegate.cancelByCaller()
+            dataTask.cancel()
+        }
     }
 
     // MARK: - Playback Execution
@@ -374,6 +470,7 @@ final class OpenAICompatibleTTSProvider: TTSProvider, @unchecked Sendable {
         rate: Float
     ) async throws {
         stop()
+        let token = speakToken
 
         let baseURL = baseURLProvider?() ?? Defaults[.ttsOpenAIBaseURL]
         let model = modelProvider?() ?? Defaults[.ttsOpenAIModel]
@@ -393,35 +490,56 @@ final class OpenAICompatibleTTSProvider: TTSProvider, @unchecked Sendable {
         let fetchSession = session
         let hardTimeout = timeoutSeconds
         let fetchTask = Task<Data, Error> {
-            let (data, response) = try await runWithHardTimeout(.seconds(hardTimeout)) {
-                try await fetchSession.data(for: request)
+            try await runWithHardTimeout(.seconds(hardTimeout)) {
+                try await Self.fetchBoundedAudioData(
+                    request: request,
+                    session: fetchSession,
+                    redactingAPIKey: apiKey
+                )
             }
-            return try Self.validateAudioResponse(data: data, response: response, redactingAPIKey: apiKey)
         }
         inFlightTask = fetchTask
 
         let audioData: Data
         do {
-            audioData = try await fetchTask.value
-            inFlightTask = nil
+            audioData = try await withTaskCancellationHandler {
+                try await fetchTask.value
+            } onCancel: {
+                fetchTask.cancel()
+            }
+            if speakToken == token {
+                inFlightTask = nil
+            }
         } catch {
-            inFlightTask = nil
+            if speakToken == token {
+                inFlightTask = nil
+            }
             throw error
         }
 
         try Task.checkCancellation()
+        guard speakToken == token else {
+            throw CancellationError()
+        }
 
         let player = audioPlayerFactory()
         activePlayer = player
         defer {
-            if activePlayer === player {
+            if speakToken == token, activePlayer === player {
                 activePlayer = nil
             }
         }
-        try await player.play(data: audioData)
+        try await withTaskCancellationHandler {
+            try await player.play(data: audioData)
+        } onCancel: {
+            Task { @MainActor in
+                player.stop()
+            }
+        }
     }
 
     @MainActor func stop() {
+        speakToken &+= 1
         inFlightTask?.cancel()
         inFlightTask = nil
         activePlayer?.stop()
@@ -430,6 +548,207 @@ final class OpenAICompatibleTTSProvider: TTSProvider, @unchecked Sendable {
 
     @MainActor func makeSettingsView() -> AnyView {
         AnyView(OpenAICompatibleTTSSettingsView(secretStore: secretStore, apiKeyAccount: apiKeyAccount))
+    }
+}
+
+// MARK: - Streaming Bounded Audio Fetch Delegate (OOM Guard)
+
+private final class StreamingAudioFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maxAudioBytes: Int
+    private let maxErrorBytes: Int
+    private let redactingAPIKey: String
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Data, Error>?
+    private var pendingResult: Result<Data, Error>?
+    private var httpResponse: HTTPURLResponse?
+    private var buffer = Data()
+    private var finished = false
+    private var cancelledByCaller = false
+    private var checkedHTMLPrefix = false
+
+    init(maxAudioBytes: Int, maxErrorBytes: Int, redactingAPIKey: String) {
+        self.maxAudioBytes = maxAudioBytes
+        self.maxErrorBytes = maxErrorBytes
+        self.redactingAPIKey = redactingAPIKey
+    }
+
+    func attach(continuation cont: CheckedContinuation<Data, Error>) -> Bool {
+        lock.lock()
+        if let result = pendingResult {
+            pendingResult = nil
+            finished = true
+            lock.unlock()
+            cont.resume(with: result)
+            return false
+        }
+        if cancelledByCaller {
+            finished = true
+            lock.unlock()
+            cont.resume(throwing: CancellationError())
+            return false
+        }
+        self.continuation = cont
+        lock.unlock()
+        return true
+    }
+
+    func cancelByCaller() {
+        lock.lock()
+        cancelledByCaller = true
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let cont = continuation
+        continuation = nil
+        if cont == nil {
+            pendingResult = .failure(CancellationError())
+        }
+        lock.unlock()
+        cont?.resume(throwing: CancellationError())
+    }
+
+    func urlSession(
+        _: URLSession,
+        dataTask _: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(with: .failure(TTSError.networkError(String(localized: "Invalid HTTP response."))))
+            return
+        }
+
+        lock.lock()
+        let alreadyFinished = finished
+        self.httpResponse = http
+        lock.unlock()
+
+        if alreadyFinished {
+            completionHandler(.cancel)
+            return
+        }
+
+        if (200...299).contains(http.statusCode) {
+            if OpenAICompatibleTTSProvider.isHTMLContentType(http.value(forHTTPHeaderField: "Content-Type")) {
+                completionHandler(.cancel)
+                finish(with: .failure(TTSError.networkError(String(localized: "TTS server returned HTML instead of audio."))))
+                return
+            }
+            if http.expectedContentLength > Int64(maxAudioBytes) {
+                completionHandler(.cancel)
+                finish(with: .failure(TTSError.networkError(String(localized: "TTS audio payload exceeded 10 MiB limit."))))
+                return
+            }
+        }
+
+        completionHandler(.allow)
+    }
+
+    func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+
+        let statusCode = httpResponse?.statusCode ?? 0
+        let isSuccess = (200...299).contains(statusCode)
+
+        if isSuccess {
+            if buffer.count + data.count > maxAudioBytes {
+                lock.unlock()
+                dataTask.cancel()
+                finish(with: .failure(TTSError.networkError(String(localized: "TTS audio payload exceeded 10 MiB limit."))))
+                return
+            }
+            buffer.append(data)
+            if !checkedHTMLPrefix, buffer.count >= 16 {
+                checkedHTMLPrefix = true
+                let prefixCopy = Data(buffer.prefix(512))
+                if OpenAICompatibleTTSProvider.looksLikeHTMLPayload(prefixCopy) {
+                    lock.unlock()
+                    dataTask.cancel()
+                    finish(with: .failure(TTSError.networkError(String(localized: "TTS server returned HTML instead of audio."))))
+                    return
+                }
+            }
+            lock.unlock()
+        } else {
+            let remaining = maxErrorBytes - buffer.count
+            if remaining > 0 {
+                buffer.append(data.prefix(remaining))
+            }
+            let reachedLimit = buffer.count >= maxErrorBytes
+            let snapshot = reachedLimit ? buffer : Data()
+            lock.unlock()
+
+            if reachedLimit {
+                dataTask.cancel()
+                let err = OpenAICompatibleTTSProvider.makeHTTPError(
+                    statusCode: statusCode,
+                    data: snapshot,
+                    redactingAPIKey: redactingAPIKey
+                )
+                finish(with: .failure(err))
+            }
+        }
+    }
+
+    func urlSession(_: URLSession, task _: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        let wasCancelled = cancelledByCaller
+        let response = httpResponse
+        let data = buffer
+        lock.unlock()
+
+        if let error {
+            if wasCancelled {
+                finish(with: .failure(CancellationError()))
+            } else {
+                finish(with: .failure(error))
+            }
+            return
+        }
+
+        guard let response else {
+            finish(with: .failure(TTSError.networkError(String(localized: "Invalid HTTP response."))))
+            return
+        }
+
+        do {
+            let valid = try OpenAICompatibleTTSProvider.validateAudioResponse(
+                data: data,
+                response: response,
+                redactingAPIKey: redactingAPIKey
+            )
+            finish(with: .success(valid))
+        } catch {
+            finish(with: .failure(error))
+        }
+    }
+
+    private func finish(with result: Result<Data, Error>) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let cont = continuation
+        continuation = nil
+        if cont == nil {
+            pendingResult = result
+        }
+        lock.unlock()
+        cont?.resume(with: result)
     }
 }
 
@@ -446,6 +765,8 @@ struct OpenAICompatibleTTSSettingsView: View {
     @State private var apiKeyText: String = ""
     @State private var lastPersistedAPIKey: String = ""
     @State private var didLoadSecret = false
+    @State private var apiKeyPersistTask: Task<Void, Never>?
+    @FocusState private var isAPIKeyFocused: Bool
 
     init(
         secretStore: KeychainSecretStore = .shared,
@@ -548,10 +869,13 @@ struct OpenAICompatibleTTSSettingsView: View {
                     .foregroundStyle(LightThemeTokens.textPrimary)
                 SecureField("Optional Bearer Token", text: $apiKeyText)
                     .textFieldStyle(.roundedBorder)
-                    .onChange(of: apiKeyText) { _, newValue in
-                        guard didLoadSecret, newValue != lastPersistedAPIKey else { return }
-                        lastPersistedAPIKey = newValue
-                        secretStore.setSecret(newValue, forKey: apiKeyAccount)
+                    .focused($isAPIKeyFocused)
+                    .onSubmit { flushAPIKeyPersist() }
+                    .onChange(of: apiKeyText) { _, _ in
+                        scheduleAPIKeyPersist()
+                    }
+                    .onChange(of: isAPIKeyFocused) { _, focused in
+                        if !focused { flushAPIKeyPersist() }
                     }
             }
 
@@ -563,6 +887,9 @@ struct OpenAICompatibleTTSSettingsView: View {
         .onAppear {
             loadSecretIfNeeded()
         }
+        .onDisappear {
+            flushAPIKeyPersist()
+        }
     }
 
     private func loadSecretIfNeeded() {
@@ -570,6 +897,26 @@ struct OpenAICompatibleTTSSettingsView: View {
         lastPersistedAPIKey = stored
         apiKeyText = stored
         didLoadSecret = true
+    }
+
+    private func scheduleAPIKeyPersist() {
+        apiKeyPersistTask?.cancel()
+        guard didLoadSecret, apiKeyText != lastPersistedAPIKey else { return }
+        let pending = apiKeyText
+        apiKeyPersistTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, pending != lastPersistedAPIKey else { return }
+            lastPersistedAPIKey = pending
+            secretStore.setSecret(pending, forKey: apiKeyAccount)
+        }
+    }
+
+    private func flushAPIKeyPersist() {
+        apiKeyPersistTask?.cancel()
+        apiKeyPersistTask = nil
+        guard didLoadSecret, apiKeyText != lastPersistedAPIKey else { return }
+        lastPersistedAPIKey = apiKeyText
+        secretStore.setSecret(apiKeyText, forKey: apiKeyAccount)
     }
 
     private func applyPreset(_ preset: OpenAITTSPreset) {

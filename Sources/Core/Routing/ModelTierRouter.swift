@@ -106,18 +106,55 @@ struct ModelTierConfig: Equatable, Sendable {
         self.translationInheritsPrimary = translationInheritsPrimary ?? (translation == nil)
     }
 
+    /// Single source of truth for legacy upgrade migration of `modelRouteTranslationInheritPrimary`.
+    /// - Returns stored preference when explicitly set.
+    /// - When absent on upgrade and a legacy `modelRouteTranslation` target exists, persists `false`
+    ///   so both runtime (`fromDefaults()`) and Settings UI (`ModelRoutingSettingsView`) stay aligned.
+    /// - On fresh installs (`modelRouteTranslation == nil`), returns `true`.
+    @discardableResult
+    static func resolveAndSyncTranslationInheritPrimary(
+        defaults: UserDefaults = .standard,
+        domainName: String? = Bundle.main.bundleIdentifier
+    ) -> Bool {
+        let keyName = Defaults.Keys.modelRouteTranslationInheritPrimary.name
+        // Inspect persistent storage rather than `defaults.object(forKey:)`, because `Defaults.Key`
+        // registers `default: true` in the registration domain and would mask legacy upgrades.
+        let persistedValue: Any?
+        if let domainName, let domain = defaults.persistentDomain(forName: domainName) {
+            persistedValue = domain[keyName]
+        } else if defaults !== UserDefaults.standard {
+            persistedValue = defaults.object(forKey: keyName)
+        } else {
+            persistedValue = nil
+        }
+
+        if let explicitBool = persistedValue as? Bool {
+            return explicitBool
+        }
+        if let explicitNumber = persistedValue as? NSNumber {
+            return explicitNumber.boolValue
+        }
+
+        let hasLegacyTranslationTarget: Bool
+        if defaults === UserDefaults.standard {
+            hasLegacyTranslationTarget = Defaults[.modelRouteTranslation] != nil
+        } else {
+            hasLegacyTranslationTarget = defaults.object(forKey: Defaults.Keys.modelRouteTranslation.name) != nil
+        }
+        if hasLegacyTranslationTarget {
+            if defaults === UserDefaults.standard {
+                Defaults[.modelRouteTranslationInheritPrimary] = false
+            } else {
+                defaults.set(false, forKey: keyName)
+            }
+            return false
+        }
+        return true
+    }
+
     static func fromDefaults() -> ModelTierConfig {
         let translationTarget = Defaults[.modelRouteTranslation]
-        let hasExplicitInheritFlag = UserDefaults.standard.object(
-            forKey: Defaults.Keys.modelRouteTranslationInheritPrimary.name
-        ) != nil
-        let inheritsPrimary: Bool
-        if hasExplicitInheritFlag {
-            inheritsPrimary = Defaults[.modelRouteTranslationInheritPrimary]
-        } else {
-            // Preserve existing user selection on upgrade; fresh installs default to true.
-            inheritsPrimary = (translationTarget == nil)
-        }
+        let inheritsPrimary = resolveAndSyncTranslationInheritPrimary()
         return ModelTierConfig(
             fast: Defaults[.modelRouteFast],
             advanced: Defaults[.modelRouteAdvanced],

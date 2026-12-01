@@ -10,9 +10,12 @@ struct OpenAIConfigFields: View {
     var compact: Bool = false
 
     @State private var connectionManager: OpenAIConnectionManager
+    @State private var activeProvider: OpenAICompatibleProvider
     @State private var baseURLText: String
     @State private var apiKeyText: String
     @State private var lastPersistedAPIKey: String
+    @State private var apiKeyPersistTask: Task<Void, Never>?
+    @FocusState private var isAPIKeyFocused: Bool
     @State private var modelText: String
     @State private var parallelEntriesState: [ParallelModelEntry]
     @State private var systemPromptText: String
@@ -24,6 +27,7 @@ struct OpenAIConfigFields: View {
         let storedKey = provider.rawAPIKey
         let initialEntries = provider.migrateLegacyParallelModelsIfNeeded()
         self._connectionManager = State(initialValue: OpenAIConnectionManager())
+        self._activeProvider = State(initialValue: provider)
         self._baseURLText = State(initialValue: Defaults[provider.baseURLKey])
         self._apiKeyText = State(initialValue: storedKey)
         self._lastPersistedAPIKey = State(initialValue: storedKey)
@@ -154,13 +158,17 @@ struct OpenAIConfigFields: View {
             }
             connectionManager.clearModels()
         }
-        .onChange(of: apiKeyText) { _, newValue in
-            guard newValue != lastPersistedAPIKey else { return }
-            lastPersistedAPIKey = newValue
-            provider.setAPIKey(newValue)
-            connectionManager.clearModels()
+        .onChange(of: apiKeyText) { _, _ in
+            scheduleAPIKeyPersist()
+        }
+        .onChange(of: isAPIKeyFocused) { _, focused in
+            if !focused {
+                flushAPIKeyPersist(for: activeProvider)
+            }
         }
         .onChange(of: provider.id) { _, _ in
+            flushAPIKeyPersist(for: activeProvider)
+            activeProvider = provider
             connectionManager.cancelInFlight()
             let storedKey = provider.rawAPIKey
             lastPersistedAPIKey = storedKey
@@ -174,6 +182,7 @@ struct OpenAIConfigFields: View {
             if systemPromptText != storedPrompt { systemPromptText = storedPrompt }
         }
         .onDisappear {
+            flushAPIKeyPersist(for: activeProvider)
             connectionManager.cancelInFlight()
         }
         .onReceive(Defaults.publisher(provider.baseURLKey).map(\.newValue)) { newValue in
@@ -205,6 +214,32 @@ struct OpenAIConfigFields: View {
         }
     }
 
+    // MARK: - Debounced API Key Persistence
+
+    private func scheduleAPIKeyPersist() {
+        apiKeyPersistTask?.cancel()
+        guard apiKeyText != lastPersistedAPIKey else { return }
+        let pendingValue = apiKeyText
+        let targetProvider = activeProvider
+        apiKeyPersistTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            guard pendingValue != lastPersistedAPIKey, targetProvider.id == activeProvider.id else { return }
+            lastPersistedAPIKey = pendingValue
+            targetProvider.setAPIKey(pendingValue)
+            connectionManager.clearModels()
+        }
+    }
+
+    private func flushAPIKeyPersist(for targetProvider: OpenAICompatibleProvider) {
+        apiKeyPersistTask?.cancel()
+        apiKeyPersistTask = nil
+        guard apiKeyText != lastPersistedAPIKey else { return }
+        lastPersistedAPIKey = apiKeyText
+        targetProvider.setAPIKey(apiKeyText)
+        connectionManager.clearModels()
+    }
+
     // MARK: - Sections
 
     @ViewBuilder
@@ -224,6 +259,10 @@ struct OpenAIConfigFields: View {
                     .foregroundStyle(LightThemeTokens.textPrimary)
                 SecureField("sk-...", text: $apiKeyText)
                     .textFieldStyle(.roundedBorder)
+                    .focused($isAPIKeyFocused)
+                    .onSubmit {
+                        flushAPIKeyPersist(for: activeProvider)
+                    }
             }
 
             VStack(alignment: .leading, spacing: 4) {

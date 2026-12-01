@@ -52,7 +52,7 @@ final class AppleTTSProvider: TTSProvider, @unchecked Sendable {
                 String(localized: "System built-in, no configuration needed."),
                 systemImage: "checkmark.circle.fill"
             )
-            .foregroundStyle(.green)
+            .foregroundStyle(LightThemeTokens.toastCheckmark)
         )
     }
 

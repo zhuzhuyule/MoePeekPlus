@@ -944,6 +944,416 @@ final class UXIteration1Tests: XCTestCase {
         generalHost.layoutSubtreeIfNeeded()
     }
 
+
+    // MARK: - Fix Round #1 Regression Suite (P1-01..04 & P2-01..05)
+
+    /// Group A (DEF-UX1-P1-01 + DEF-UX1-P2-01/02/03):
+    /// 1. Chunked streaming > 10 MiB (unknown expectedContentLength = -1) aborts mid-stream without consuming all chunks.
+    /// 2. Declared Content-Length > 10 MiB aborts before body download.
+    /// 3. Oversized non-2xx error body caps at 2 KiB and redacts active API key.
+    /// 4. Short timeout on stalled TTS server triggers automatic fallback to silent mock Apple TTS.
+    func testTTSStreamingOOMEarlyAbortAndTimeoutAutoFallback() async throws {
+        let session = makeMockSession()
+        let secretStore = KeychainSecretStore(service: "com.moepeekplus.test.fix1.tts.\(UUID().uuidString)", backend: InMemorySecretBackend())
+        let account = "tts_fix1_secret"
+        let activeSecret = "sk-live-fix1-stream-secret-999999"
+        secretStore.setSecret(activeSecret, forKey: account)
+
+        defer {
+            MockUXURLProtocol.reset()
+            session.invalidateAndCancel()
+            secretStore.deleteSecret(forKey: account)
+        }
+
+        let speechURL = try XCTUnwrap(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts/v1"))
+        let request = try OpenAICompatibleTTSProvider.buildRequest(
+            baseURL: "https://gw.ause.cc/tts/v1",
+            model: "tts-1",
+            voice: "yunxi",
+            text: "Hello streaming guard",
+            rate: 1.0,
+            apiKey: activeSecret,
+            timeout: 5.0
+        )
+
+        // 1. Unknown-length chunked stream > 10 MiB (16 x 1 MiB chunks) -> must abort mid-stream at chunk 11
+        let deliveredChunks = AtomicCounter()
+        let stopLoadingCalls = AtomicCounter()
+        let oneMiB = Data(repeating: 0xAA, count: 1024 * 1024)
+        let unknownLengthResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: speechURL,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "audio/mpeg"]
+            )
+        )
+        MockUXURLProtocol.streamConfig = MockUXStreamConfig(
+            response: unknownLengthResponse,
+            chunks: Array(repeating: oneMiB, count: 16),
+            chunkDelayMs: 5,
+            deliveredChunks: deliveredChunks,
+            stopLoadingCalls: stopLoadingCalls
+        )
+
+        do {
+            _ = try await OpenAICompatibleTTSProvider.fetchBoundedAudioData(
+                request: request,
+                session: session,
+                redactingAPIKey: activeSecret
+            )
+            XCTFail("Expected > 10 MiB chunked stream to abort early")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("10 MiB"), "Unexpected error: \(error)")
+        }
+        // Must have aborted before reading all 16 chunks
+        XCTAssertLessThan(deliveredChunks.value, 16, "Streaming guard should abort before draining all 16 MiB")
+
+        // 2. Declared Content-Length > 10 MiB -> rejects in response header callback before body download
+        MockUXURLProtocol.reset()
+        let headerRejectDelivered = AtomicCounter()
+        let oversizedHeaderResponse = try XCTUnwrap(
+            HTTPURLResponse(
+                url: speechURL,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "audio/mpeg",
+                    "Content-Length": String(OpenAICompatibleTTSProvider.maxAudioBytes + 4096),
+                ]
+            )
+        )
+        MockUXURLProtocol.streamConfig = MockUXStreamConfig(
+            response: oversizedHeaderResponse,
+            chunks: [Data(repeating: 0xBB, count: 64 * 1024)],
+            chunkDelayMs: 10,
+            deliveredChunks: headerRejectDelivered,
+            stopLoadingCalls: AtomicCounter()
+        )
+        do {
+            _ = try await OpenAICompatibleTTSProvider.fetchBoundedAudioData(
+                request: request,
+                session: session,
+                redactingAPIKey: activeSecret
+            )
+            XCTFail("Expected declared Content-Length > 10 MiB to abort in response header check")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("10 MiB"), "Unexpected error: \(error)")
+        }
+
+        // 3. Oversized HTTP 500 body -> caps at 2 KiB and redacts active API key
+        MockUXURLProtocol.reset()
+        let errorChunk = Data(("upstream failure with token \(activeSecret) " + String(repeating: "x", count: 4_096)).utf8)
+        let http500 = try XCTUnwrap(
+            HTTPURLResponse(url: speechURL, statusCode: 500, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/plain"])
+        )
+        MockUXURLProtocol.streamConfig = MockUXStreamConfig(
+            response: http500,
+            chunks: [errorChunk, errorChunk, errorChunk],
+            chunkDelayMs: 5,
+            deliveredChunks: AtomicCounter(),
+            stopLoadingCalls: AtomicCounter()
+        )
+        do {
+            _ = try await OpenAICompatibleTTSProvider.fetchBoundedAudioData(
+                request: request,
+                session: session,
+                redactingAPIKey: activeSecret
+            )
+            XCTFail("Expected HTTP 500 to fail")
+        } catch {
+            let desc = error.localizedDescription
+            XCTAssertTrue(desc.contains("HTTP 500"))
+            XCTAssertFalse(desc.contains(activeSecret), "Active API key must be redacted from error body")
+        }
+
+        // 4. Short timeout on stalled TTS server -> TTSCoordinator automatically falls back to silent mock Apple TTS
+        MockUXURLProtocol.reset()
+        MockUXURLProtocol.stallIndefinitely = true
+        let mockPlayer = SilentMockTTSAudioPlayer()
+        let mockApple = SilentMockAppleTTSProvider()
+        let openAITTS = OpenAICompatibleTTSProvider(
+            session: session,
+            secretStore: secretStore,
+            apiKeyAccount: account,
+            audioPlayerFactory: { mockPlayer },
+            baseURLProvider: { "https://gw.ause.cc/tts/v1" },
+            modelProvider: { "tts-1" },
+            voiceProvider: { "yunxi" },
+            timeoutSeconds: 0.15
+        )
+        let savedTTSProvider = Defaults[.ttsProvider]
+        defer { Defaults[.ttsProvider] = savedTTSProvider }
+        Defaults[.ttsProvider] = OpenAICompatibleTTSProvider.providerID
+        let registry = TTSProviderRegistry(providers: [mockApple, openAITTS])
+        let coordinator = TTSCoordinator(registry: registry)
+        coordinator.speak("Timeout fallback check", language: "en")
+        await waitUntil(timeoutSeconds: 2.0) {
+            mockApple.speakCount == 1 && coordinator.playbackState == .idle
+        }
+        XCTAssertEqual(mockApple.speakCount, 1, "Stalled OpenAI TTS timeout should auto-fallback to Apple TTS")
+        XCTAssertTrue(mockPlayer.playedPayloads.isEmpty)
+        XCTAssertEqual(coordinator.playbackState, .idle)
+    }
+
+    /// Group B (DEF-UX1-P1-03 + cooperative cancellation):
+    /// Rapid `speak("A") -> speak("B") -> stop()` must NOT wipe Task B handle,
+    /// must cancel Task B cleanly, and must NEVER spuriously fall back to Apple TTS.
+    func testTTSCoordinatorRapidSpeakSpeakStopZeroSpuriousFallback() async throws {
+        let controllable = ControllableMockTTSProvider(id: OpenAICompatibleTTSProvider.providerID)
+        let mockApple = SilentMockAppleTTSProvider()
+        let savedTTSProvider = Defaults[.ttsProvider]
+        defer { Defaults[.ttsProvider] = savedTTSProvider }
+        Defaults[.ttsProvider] = OpenAICompatibleTTSProvider.providerID
+        let registry = TTSProviderRegistry(providers: [mockApple, controllable])
+        let coordinator = TTSCoordinator(registry: registry)
+
+        // Rapid sequence: speak("A") -> speak("B") -> stop()
+        coordinator.speak("A", language: "en")
+        await waitUntil(timeoutSeconds: 1.0) { controllable.startedTexts.contains("A") }
+
+        coordinator.speak("B", language: "en")
+        await waitUntil(timeoutSeconds: 1.0) { controllable.startedTexts.contains("B") }
+
+        coordinator.stop()
+
+        // Allow any stale Task A / Task B catch blocks to drain
+        try? await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertEqual(mockApple.speakCount, 0, "stop() after rapid speak(A)->speak(B) must NEVER trigger Apple TTS fallback")
+        XCTAssertEqual(coordinator.playbackState, .idle)
+        XCTAssertNil(coordinator.currentText)
+        XCTAssertGreaterThanOrEqual(controllable.stopCount, 2)
+
+        // Also verify cooperative cancellation on real OpenAICompatibleTTSProvider with stalled URLProtocol
+        let session = makeMockSession()
+        let secretStore = KeychainSecretStore(service: "com.moepeekplus.test.fix1.cancel.\(UUID().uuidString)", backend: InMemorySecretBackend())
+        defer {
+            MockUXURLProtocol.reset()
+            session.invalidateAndCancel()
+        }
+        let stopLoadingCounter = AtomicCounter()
+        MockUXURLProtocol.stallIndefinitely = true
+        MockUXURLProtocol.onStopLoadingCounter = stopLoadingCounter
+
+        let openAITTS = OpenAICompatibleTTSProvider(
+            session: session,
+            secretStore: secretStore,
+            apiKeyAccount: "cancel_acct",
+            audioPlayerFactory: { SilentMockTTSAudioPlayer() },
+            baseURLProvider: { "https://gw.ause.cc/tts/v1" },
+            modelProvider: { "tts-1" },
+            voiceProvider: { "yunxi" },
+            timeoutSeconds: 10.0
+        )
+        let mockApple2 = SilentMockAppleTTSProvider()
+        let registry2 = TTSProviderRegistry(providers: [mockApple2, openAITTS])
+        let coordinator2 = TTSCoordinator(registry: registry2)
+
+        coordinator2.speak("First", language: "en")
+        try? await Task.sleep(for: .milliseconds(40))
+        coordinator2.speak("Second", language: "en")
+        try? await Task.sleep(for: .milliseconds(40))
+        coordinator2.stop()
+
+        await waitUntil(timeoutSeconds: 1.5) { stopLoadingCounter.value >= 1 }
+        try? await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertGreaterThanOrEqual(stopLoadingCounter.value, 1, "Outer cancellation must propagate to URLSessionDataTask")
+        XCTAssertEqual(mockApple2.speakCount, 0, "Cancelled TTS request must NEVER fall back to Apple TTS")
+        XCTAssertEqual(coordinator2.playbackState, .idle)
+    }
+
+    /// Group C (DEF-UX1-P1-02):
+    /// Parallel inherited models must deduplicate unconditionally even when `entries` already contains `defaultModel`,
+    /// while preserving independent endpoint overrides and blocking duplicate/default custom inputs in UI validation.
+    func testParallelInheritedModelDeduplicationAndValidation() {
+        let providerID = "test_parallel_dedup_\(UUID().uuidString.prefix(8))"
+        let provider = OpenAICompatibleProvider(
+            id: providerID,
+            displayName: "Dedup OpenAI",
+            defaultBaseURL: "https://api.example.com/v1",
+            defaultModel: "gpt-4o",
+            isCustom: true
+        )
+        defer { OpenAICompatibleProvider.cleanupDefaults(for: providerID) }
+
+        Defaults[provider.modelKey] = "gpt-4o"
+        provider.setAPIKey("sk-dedup-test")
+
+        let dupDefault1 = ParallelModelEntry(modelID: "gpt-4o", inheritPrimaryAPI: true, providerKind: .openAICompatible)
+        let dupDefault2 = ParallelModelEntry(modelID: "gpt-4o", inheritPrimaryAPI: true, providerKind: .openAICompatible)
+        let dupMini1 = ParallelModelEntry(modelID: "gpt-4o-mini", inheritPrimaryAPI: true, providerKind: .openAICompatible)
+        let dupMini2 = ParallelModelEntry(modelID: "gpt-4o-mini", inheritPrimaryAPI: true, providerKind: .openAICompatible)
+        let independentSameModel = ParallelModelEntry(
+            modelID: "gpt-4o",
+            displayName: "Independent GPT-4o",
+            inheritPrimaryAPI: false,
+            providerKind: .openAICompatible,
+            overrideBaseURL: "https://other.example.com/v1"
+        )
+        Defaults[provider.parallelEntriesKey] = [dupDefault1, dupDefault2, dupMini1, dupMini2, independentSameModel]
+
+        let registry = TranslationProviderRegistry(
+            providers: [provider],
+            enabledProviderIDs: { [providerID] },
+            providerOrder: { [providerID] },
+            onDemandProviderIDs: { [] }
+        )
+        let slots = registry.enabledSlots.compactMap { $0 as? ModelSlotProvider }
+
+        // Expect exactly 3 unique slots: primary gpt-4o once, inherited gpt-4o-mini once, independent override once
+        XCTAssertEqual(slots.count, 3)
+        XCTAssertEqual(Set(slots.map(\.id)).count, slots.count, "Slot IDs must be strictly unique")
+        XCTAssertEqual(slots.filter { $0.endpointOverride == nil }.map(\.modelOverride), ["gpt-4o", "gpt-4o-mini"])
+        XCTAssertEqual(slots.filter { $0.endpointOverride != nil }.count, 1)
+
+        // UI custom input validation blocks defaultModel and existing inherited duplicates
+        let existing = [dupMini1]
+        XCTAssertEqual(
+            ParallelModelsList.validateCustomInheritedModel("  ", defaultModel: "gpt-4o", existingEntries: existing),
+            .empty
+        )
+        XCTAssertEqual(
+            ParallelModelsList.validateCustomInheritedModel("gpt-4o", defaultModel: "gpt-4o", existingEntries: existing),
+            .duplicatesDefaultModel
+        )
+        XCTAssertEqual(
+            ParallelModelsList.validateCustomInheritedModel("gpt-4o-mini", defaultModel: "gpt-4o", existingEntries: existing),
+            .duplicatesExistingEntry
+        )
+        XCTAssertEqual(
+            ParallelModelsList.validateCustomInheritedModel("gpt-4.1", defaultModel: "gpt-4o", existingEntries: existing),
+            .valid("gpt-4.1")
+        )
+        let fullEntries = (0..<maxParallelModels).map {
+            ParallelModelEntry(modelID: "m-\($0)", inheritPrimaryAPI: true, providerKind: .openAICompatible)
+        }
+        XCTAssertEqual(
+            ParallelModelsList.validateCustomInheritedModel("m-extra", defaultModel: "gpt-4o", existingEntries: fullEntries),
+            .limitReached
+        )
+    }
+
+    /// Group D (DEF-UX1-P1-04 + OCR Picker / Advanced Disclosure + P2-01/02/03 security boundaries):
+    /// 1. Legacy upgrade with `modelRouteTranslation != nil` and absent `modelRouteTranslationInheritPrimary`
+    ///    syncs persisted default to `false` across both `ModelTierConfig.fromDefaults()` and `ModelRoutingSettingsView`.
+    /// 2. Fresh install without `modelRouteTranslation` defaults to `true`.
+    /// 3. OCR engine selection round-trips all 4 options and advanced DisclosureGroup defaults collapsed.
+    /// 4. Security boundaries: HTML BOM/invalid UTF-8/XHTML, API key control characters, TTS URL whitespace/credentials.
+    func testLegacyUpgradeMigrationOCRSelectionAndSecurityBoundaries() throws {
+        let savedTranslation = Defaults[.modelRouteTranslation]
+        let inheritKeyName = Defaults.Keys.modelRouteTranslationInheritPrimary.name
+        let savedInheritPersisted = Bundle.main.bundleIdentifier.flatMap {
+            UserDefaults.standard.persistentDomain(forName: $0)?[inheritKeyName]
+        }
+        defer {
+            Defaults[.modelRouteTranslation] = savedTranslation
+            if let savedInheritPersisted {
+                UserDefaults.standard.set(savedInheritPersisted, forKey: inheritKeyName)
+            } else {
+                UserDefaults.standard.removeObject(forKey: inheritKeyName)
+            }
+        }
+
+        // 1a. Legacy upgrade path via ModelTierConfig.fromDefaults()
+        let legacyTarget = ModelRouteTarget(providerID: "openai", modelOverride: "gpt-4o-mini")
+        Defaults[.modelRouteTranslation] = legacyTarget
+        UserDefaults.standard.removeObject(forKey: inheritKeyName)
+
+        let upgradedConfig = ModelTierConfig.fromDefaults()
+        XCTAssertFalse(upgradedConfig.translationInheritsPrimary, "Legacy dedicated translation target must not be overridden on upgrade")
+        if let bundleID = Bundle.main.bundleIdentifier {
+            XCTAssertEqual(
+                UserDefaults.standard.persistentDomain(forName: bundleID)?[inheritKeyName] as? Bool,
+                false,
+                "Migration must persist false so UI toggle matches runtime"
+            )
+        }
+        XCTAssertFalse(Defaults[.modelRouteTranslationInheritPrimary])
+
+        // 1b. Explicit user toggle back ON persists true even when legacyTarget remains stored
+        Defaults[.modelRouteTranslationInheritPrimary] = true
+        XCTAssertTrue(ModelTierConfig.fromDefaults().translationInheritsPrimary)
+
+        // 1c. Legacy upgrade path triggered directly by opening ModelRoutingSettingsView before fromDefaults()
+        UserDefaults.standard.removeObject(forKey: inheritKeyName)
+        let emptyRegistry = TranslationProviderRegistry(
+            providers: [],
+            enabledProviderIDs: { [] },
+            providerOrder: { [] },
+            onDemandProviderIDs: { [] }
+        )
+        _ = ModelRoutingSettingsView(registry: emptyRegistry)
+        XCTAssertFalse(Defaults[.modelRouteTranslationInheritPrimary], "Opening ModelRoutingSettingsView must sync legacy upgrade state to false")
+
+        // 1d. Fresh install (no dedicated translation target, no explicit key) -> defaults ON (true)
+        Defaults[.modelRouteTranslation] = nil
+        UserDefaults.standard.removeObject(forKey: inheritKeyName)
+        let freshConfig = ModelTierConfig.fromDefaults()
+        XCTAssertTrue(freshConfig.translationInheritsPrimary)
+
+        // 2. OCR engine selection mapping & advanced DisclosureGroup default collapsed
+        XCTAssertFalse(GeneralSettingsView.defaultOCRAdvancedExpanded, "OCR advanced DisclosureGroup must default collapsed")
+        XCTAssertEqual(
+            GeneralSettingsView.OCREngineSelection.resolve(strategy: .appleVisionOnly, preset: .indra),
+            .appleVision
+        )
+        XCTAssertEqual(
+            GeneralSettingsView.OCREngineSelection.resolve(strategy: .gatewayFirst, preset: .indra),
+            .indra
+        )
+        XCTAssertEqual(
+            GeneralSettingsView.OCREngineSelection.resolve(strategy: .gatewayFirst, preset: .rapidOCR),
+            .rapidOCR
+        )
+        XCTAssertEqual(
+            GeneralSettingsView.OCREngineSelection.resolve(strategy: .gatewayFirst, preset: .custom),
+            .custom
+        )
+        XCTAssertEqual(GeneralSettingsView.OCREngineSelection.appleVision.routingTarget.strategy, .appleVisionOnly)
+        XCTAssertEqual(GeneralSettingsView.OCREngineSelection.indra.routingTarget.preset, .indra)
+        XCTAssertEqual(GeneralSettingsView.OCREngineSelection.rapidOCR.routingTarget.preset, .rapidOCR)
+        XCTAssertEqual(GeneralSettingsView.OCREngineSelection.custom.routingTarget.preset, .custom)
+
+        // 3. P2-01: Robust HTML detection (UTF-8 BOM, invalid UTF-8 tail bytes, XML+XHTML, application/xhtml+xml)
+        let bomHTML = Data([0xEF, 0xBB, 0xBF]) + Data("  <!DOCTYPE html><html><body>Login</body></html>".utf8)
+        XCTAssertTrue(OpenAICompatibleTTSProvider.looksLikeHTMLPayload(bomHTML))
+
+        let htmlWithInvalidUTF8Tail = Data("<html><body>403".utf8) + Data([0xFF, 0xFE, 0x80])
+        XCTAssertTrue(OpenAICompatibleTTSProvider.looksLikeHTMLPayload(htmlWithInvalidUTF8Tail))
+
+        let xhtmlPayload = Data("<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body>Denied</body></html>".utf8)
+        XCTAssertTrue(OpenAICompatibleTTSProvider.looksLikeHTMLPayload(xhtmlPayload))
+
+        let speechURL = try XCTUnwrap(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts/v1"))
+        let xhtmlResp = try XCTUnwrap(
+            HTTPURLResponse(
+                url: speechURL,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/xhtml+xml; charset=utf-8"]
+            )
+        )
+        XCTAssertThrowsError(
+            try OpenAICompatibleTTSProvider.validateAudioResponse(data: Data([0x49, 0x44, 0x33, 0x03]), response: xhtmlResp)
+        )
+
+        // 4. P2-02: API key control character filtering
+        XCTAssertEqual(ProviderEndpointURL.normalizedAPIKey("  sk-valid-key-123  \n"), "sk-valid-key-123")
+        XCTAssertNil(ProviderEndpointURL.normalizedAPIKey("\0sk-null-prefix"))
+        XCTAssertNil(ProviderEndpointURL.normalizedAPIKey("\u{000B}sk-vtab-prefix"))
+        XCTAssertNil(ProviderEndpointURL.normalizedAPIKey("sk-key\r\nX-Injected: evil"))
+        XCTAssertNil(ProviderEndpointURL.normalizedAPIKey("sk-key\u{007F}"))
+        XCTAssertNil(ProviderEndpointURL.normalizedAPIKey("   \t\r\n  "))
+
+        // 5. P2-03: TTS URL internal whitespace & embedded credentials rejection
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts v1"))
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts\u{00A0}v1"))
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://user:pass@gw.ause.cc/tts/v1"))
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://token@127.0.0.1:8080/v1"))
+    }
+
     // MARK: - Helpers
 
     private func makeMockSession() -> URLSession {
@@ -1019,10 +1429,23 @@ private final class PromptCapturingMockProvider: TranslationProvider, @unchecked
     @MainActor func makeSettingsView() -> AnyView { AnyView(EmptyView()) }
 }
 
+private struct MockUXStreamConfig: @unchecked Sendable {
+    let response: HTTPURLResponse
+    let chunks: [Data]
+    let chunkDelayMs: Int
+    let deliveredChunks: AtomicCounter
+    let stopLoadingCalls: AtomicCounter
+}
+
 private final class MockUXURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var _handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
     nonisolated(unsafe) private static var _stallIndefinitely = false
+    nonisolated(unsafe) private static var _streamConfig: MockUXStreamConfig?
+    nonisolated(unsafe) private static var _onStopLoadingCounter: AtomicCounter?
+
+    private let streamLock = NSLock()
+    private var isStopped = false
 
     static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))? {
         get {
@@ -1050,19 +1473,71 @@ private final class MockUXURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
+    static var streamConfig: MockUXStreamConfig? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _streamConfig
+        }
+        set {
+            lock.lock()
+            _streamConfig = newValue
+            lock.unlock()
+        }
+    }
+
+    static var onStopLoadingCounter: AtomicCounter? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onStopLoadingCounter
+        }
+        set {
+            lock.lock()
+            _onStopLoadingCounter = newValue
+            lock.unlock()
+        }
+    }
+
     static func reset() {
         lock.lock()
         _handler = nil
         _stallIndefinitely = false
+        _streamConfig = nil
+        _onStopLoadingCounter = nil
         lock.unlock()
     }
 
     override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
+    private func stopped() -> Bool {
+        streamLock.lock()
+        defer { streamLock.unlock() }
+        return isStopped
+    }
+
     override func startLoading() {
         if Self.stallIndefinitely {
             // Intentionally do not respond; rely on cancellation / hard timeout.
+            return
+        }
+        if let config = Self.streamConfig {
+            client?.urlProtocol(self, didReceive: config.response, cacheStoragePolicy: .notAllowed)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                for chunk in config.chunks {
+                    if self.stopped() { return }
+                    config.deliveredChunks.increment()
+                    self.client?.urlProtocol(self, didLoad: chunk)
+                    if config.chunkDelayMs > 0 {
+                        Thread.sleep(forTimeInterval: Double(config.chunkDelayMs) / 1000.0)
+                    }
+                }
+                if !self.stopped() {
+                    self.client?.urlProtocolDidFinishLoading(self)
+                }
+            }
             return
         }
         guard let handler = Self.handler else {
@@ -1079,7 +1554,66 @@ private final class MockUXURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        streamLock.lock()
+        isStopped = true
+        streamLock.unlock()
+        Self.streamConfig?.stopLoadingCalls.increment()
+        Self.onStopLoadingCounter?.increment()
+    }
+}
+
+private final class ControllableMockTTSProvider: TTSProvider, @unchecked Sendable {
+    let id: String
+    let displayName = "Controllable Mock TTS"
+    let iconSystemName = "waveform"
+    let isAvailable = true
+    @MainActor var isConfigured: Bool { true }
+
+    @MainActor private(set) var startedTexts: [String] = []
+    @MainActor private(set) var stopCount = 0
+    @MainActor private var activeContinuations: [CheckedContinuation<Void, Error>] = []
+
+    init(id: String) {
+        self.id = id
+    }
+
+    @MainActor func speak(
+        _ text: String,
+        language _: String,
+        accent _: TTSAccent,
+        rate _: Float
+    ) async throws {
+        startedTexts.append(text)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                } else {
+                    activeContinuations.append(cont)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.failAllPending(with: CancellationError())
+            }
+        }
+    }
+
+    @MainActor func stop() {
+        stopCount += 1
+        failAllPending(with: CancellationError())
+    }
+
+    @MainActor private func failAllPending(with error: Error) {
+        let pending = activeContinuations
+        activeContinuations.removeAll()
+        for cont in pending {
+            cont.resume(throwing: error)
+        }
+    }
+
+    @MainActor func makeSettingsView() -> AnyView { AnyView(EmptyView()) }
 }
 
 private final class UXMockPermissions: PermissionChecking {

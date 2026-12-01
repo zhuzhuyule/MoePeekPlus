@@ -12,8 +12,36 @@ struct ParallelModelsList: View {
     let metaService: ModelMetadataService
     let defaultModel: String
 
+    enum InheritedModelAddValidation: Equatable {
+        case valid(String)
+        case empty
+        case duplicatesDefaultModel
+        case duplicatesExistingEntry
+        case limitReached
+    }
+
+    static func validateCustomInheritedModel(
+        _ rawInput: String,
+        defaultModel: String,
+        existingEntries: [ParallelModelEntry],
+        maxCount: Int = maxParallelModels
+    ) -> InheritedModelAddValidation {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .empty }
+        let trimmedDefault = defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDefault.isEmpty, trimmed == trimmedDefault {
+            return .duplicatesDefaultModel
+        }
+        if existingEntries.contains(where: { $0.inheritPrimaryAPI && $0.trimmedModelID == trimmed }) {
+            return .duplicatesExistingEntry
+        }
+        guard existingEntries.count < maxCount else { return .limitReached }
+        return .valid(trimmed)
+    }
+
     @State private var modelSearchQuery = ""
     @State private var customModelInput = ""
+    @State private var inputNotice: String?
 
     private var trimmedDefaultModel: String {
         defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -34,9 +62,26 @@ struct ParallelModelsList: View {
     }
 
     private var totalActiveCount: Int {
-        let validEntries = entries.filter { !$0.trimmedModelID.isEmpty }.count
-        let defaultCount = trimmedDefaultModel.isEmpty ? 0 : 1
-        return validEntries > 0 ? validEntries + defaultCount : 0
+        let validEntries = entries.filter { !$0.trimmedModelID.isEmpty }
+        guard !validEntries.isEmpty else { return 0 }
+        var count = 0
+        var seenInherited = Set<String>()
+        let hasInheritedDefault = validEntries.contains {
+            $0.inheritPrimaryAPI && $0.trimmedModelID == trimmedDefaultModel
+        }
+        if !trimmedDefaultModel.isEmpty, !hasInheritedDefault {
+            count += 1
+            seenInherited.insert(trimmedDefaultModel)
+        }
+        for entry in validEntries {
+            if count >= maxParallelModels { break }
+            if entry.inheritPrimaryAPI {
+                if seenInherited.contains(entry.trimmedModelID) { continue }
+                seenInherited.insert(entry.trimmedModelID)
+            }
+            count += 1
+        }
+        return count
     }
 
     var body: some View {
@@ -90,6 +135,11 @@ struct ParallelModelsList: View {
                     TextField(String(localized: "输入模型 ID（默认继承主配置 API）…"), text: $customModelInput)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { addCustomInheritedModel() }
+                        .onChange(of: customModelInput) { _, newValue in
+                            if !newValue.isEmpty {
+                                inputNotice = nil
+                            }
+                        }
 
                     Button {
                         addCustomInheritedModel()
@@ -112,6 +162,12 @@ struct ParallelModelsList: View {
                     .controlSize(.small)
                     .disabled(entries.count >= maxParallelModels)
                     .help(String(localized: "新增独立 Base URL 与 API Key 的并行模型或 Provider"))
+                }
+
+                if let inputNotice {
+                    Text(inputNotice)
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.fallbackBannerText)
                 }
             }
 
@@ -245,20 +301,32 @@ struct ParallelModelsList: View {
     }
 
     private func addCustomInheritedModel() {
-        let trimmed = customModelInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, entries.count < maxParallelModels else { return }
-        if entries.contains(where: { $0.inheritPrimaryAPI && $0.trimmedModelID == trimmed }) {
-            customModelInput = ""
-            return
-        }
-        entries.append(
-            ParallelModelEntry(
-                modelID: trimmed,
-                inheritPrimaryAPI: true,
-                providerKind: defaultProviderKind
+        switch Self.validateCustomInheritedModel(
+            customModelInput,
+            defaultModel: defaultModel,
+            existingEntries: entries
+        ) {
+        case .valid(let trimmed):
+            inputNotice = nil
+            entries.append(
+                ParallelModelEntry(
+                    modelID: trimmed,
+                    inheritPrimaryAPI: true,
+                    providerKind: defaultProviderKind
+                )
             )
-        )
-        customModelInput = ""
+            customModelInput = ""
+        case .duplicatesDefaultModel:
+            inputNotice = String(localized: "「\(trimmedDefaultModel)」已作为默认主模型自动包含，无需重复添加。")
+            customModelInput = ""
+        case .duplicatesExistingEntry:
+            inputNotice = String(localized: "该并行模型已存在，无需重复添加。")
+            customModelInput = ""
+        case .limitReached:
+            inputNotice = String(localized: "最多添加 \(maxParallelModels) 个并行模型。")
+        case .empty:
+            inputNotice = nil
+        }
     }
 
     private func addIndependentProviderEntry() {

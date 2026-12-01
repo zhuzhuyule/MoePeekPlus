@@ -199,7 +199,7 @@ struct LanguageDownloadView: View {
         }
 
         var color: Color {
-            self == .installed ? .green : .secondary
+            self == .installed ? LightThemeTokens.toastCheckmark : LightThemeTokens.textSecondary
         }
     }
 

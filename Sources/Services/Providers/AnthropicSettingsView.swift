@@ -10,6 +10,8 @@ struct AnthropicSettingsView: View {
     @State private var baseURLText: String
     @State private var apiKeyText: String
     @State private var lastPersistedAPIKey: String
+    @State private var apiKeyPersistTask: Task<Void, Never>?
+    @FocusState private var isAPIKeyFocused: Bool
     @State private var modelText: String
     @State private var maxTokensText: String
     @State private var parallelEntriesState: [ParallelModelEntry]
@@ -130,13 +132,16 @@ struct AnthropicSettingsView: View {
             }
             connectionManager.clearModels()
         }
-        .onChange(of: apiKeyText) { _, newValue in
-            guard newValue != lastPersistedAPIKey else { return }
-            lastPersistedAPIKey = newValue
-            provider.setAPIKey(newValue)
-            connectionManager.clearModels()
+        .onChange(of: apiKeyText) { _, _ in
+            scheduleAPIKeyPersist()
+        }
+        .onChange(of: isAPIKeyFocused) { _, focused in
+            if !focused {
+                flushAPIKeyPersist()
+            }
         }
         .onDisappear {
+            flushAPIKeyPersist()
             connectionManager.cancelInFlight()
         }
         .onReceive(Defaults.publisher(provider.baseURLKey).map(\.newValue)) { newValue in
@@ -166,6 +171,30 @@ struct AnthropicSettingsView: View {
         }
     }
 
+    // MARK: - Debounced API Key Persistence
+
+    private func scheduleAPIKeyPersist() {
+        apiKeyPersistTask?.cancel()
+        guard apiKeyText != lastPersistedAPIKey else { return }
+        let pendingValue = apiKeyText
+        apiKeyPersistTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, pendingValue != lastPersistedAPIKey else { return }
+            lastPersistedAPIKey = pendingValue
+            provider.setAPIKey(pendingValue)
+            connectionManager.clearModels()
+        }
+    }
+
+    private func flushAPIKeyPersist() {
+        apiKeyPersistTask?.cancel()
+        apiKeyPersistTask = nil
+        guard apiKeyText != lastPersistedAPIKey else { return }
+        lastPersistedAPIKey = apiKeyText
+        provider.setAPIKey(apiKeyText)
+        connectionManager.clearModels()
+    }
+
     // MARK: - Sections
 
     @ViewBuilder
@@ -185,6 +214,10 @@ struct AnthropicSettingsView: View {
                     .foregroundStyle(LightThemeTokens.textPrimary)
                 SecureField("sk-ant-...", text: $apiKeyText)
                     .textFieldStyle(.roundedBorder)
+                    .focused($isAPIKeyFocused)
+                    .onSubmit {
+                        flushAPIKeyPersist()
+                    }
             }
 
             VStack(alignment: .leading, spacing: 4) {
