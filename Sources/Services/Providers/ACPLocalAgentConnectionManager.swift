@@ -7,6 +7,7 @@ import Foundation
 final class ACPLocalAgentConnectionManager {
     typealias DiscoverAllRunner = @Sendable () async -> [ACPDiscoveredAgent]
     typealias FetchModelsRunner = @Sendable () async throws -> [String]
+    typealias FetchModelCatalogRunner = @Sendable () async throws -> ACPModelCatalogCache
     typealias ProbeRunner = @Sendable () async throws -> ACPProbeResult
 
     enum TestResult: Equatable {
@@ -33,6 +34,7 @@ final class ACPLocalAgentConnectionManager {
     var discoveryError: String?
 
     var availableModels: [String] = []
+    var modelCatalog: ACPModelCatalogCache = .empty
     var isFetchingModels: Bool = false
     var modelFetchError: String?
 
@@ -156,6 +158,75 @@ final class ACPLocalAgentConnectionManager {
         } onCancel: {
             task.cancel()
         }
+    }
+
+    /// Single-flight model catalog fetch preserving `id`, `name`, `currentModelId`, and `updatedAt`.
+    /// On error, existing `modelCatalog` / `availableModels` are intentionally preserved.
+    func fetchModelCatalog(
+        silent: Bool = false,
+        runner: @escaping FetchModelCatalogRunner,
+        onCatalogFetched: ((ACPModelCatalogCache) -> Void)? = nil
+    ) async {
+        fetchTask?.cancel()
+        fetchTask = nil
+        fetchToken &+= 1
+        let token = fetchToken
+
+        isFetchingModels = true
+        modelFetchError = nil
+
+        let timeout = fetchTimeout
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.fetchToken == token {
+                    self.isFetchingModels = false
+                    self.fetchTask = nil
+                }
+            }
+
+            do {
+                let catalog = try await runWithHardTimeout(timeout) {
+                    try await runner()
+                }
+                try Task.checkCancellation()
+                guard let self, self.fetchToken == token else { return }
+
+                self.modelCatalog = catalog
+                self.availableModels = catalog.models.map(\.id)
+                onCatalogFetched?(catalog)
+            } catch is CancellationError {
+                return
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                return
+            } catch let urlError as URLError where urlError.code == .timedOut {
+                guard let self, self.fetchToken == token else { return }
+                if !silent {
+                    self.modelFetchError = ACPErrorSanitizer.sanitize(
+                        ACPError.timeout(operation: "拉取模型列表").localizedDescription
+                    )
+                }
+            } catch {
+                guard let self, self.fetchToken == token else { return }
+                if !silent {
+                    self.modelFetchError = ACPErrorSanitizer.sanitize(error.localizedDescription)
+                }
+            }
+        }
+
+        fetchTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Cancels only the active model-list fetch without interrupting discovery or handshake checks.
+    func cancelModelFetch() {
+        fetchTask?.cancel()
+        fetchTask = nil
+        fetchToken &+= 1
+        isFetchingModels = false
     }
 
     func testConnection(runner: @escaping ProbeRunner) async {

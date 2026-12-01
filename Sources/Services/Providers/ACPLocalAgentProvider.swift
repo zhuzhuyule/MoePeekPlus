@@ -23,6 +23,7 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
     let cachedExecutablePathKey: Defaults.Key<String>
     let cachedVersionKey: Defaults.Key<String>
     let cachedUsableKey: Defaults.Key<Bool>
+    let cachedModelCatalogKey: Defaults.Key<ACPModelCatalogCache>
     let modelKey: Defaults.Key<String>
     let enabledModelsKey: Defaults.Key<Set<String>>
     let parallelEntriesKey: Defaults.Key<[ParallelModelEntry]>
@@ -41,6 +42,10 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
         self.cachedExecutablePathKey = Defaults.Key<String>("provider_\(registryID)_cachedExecutablePath", default: "")
         self.cachedVersionKey = Defaults.Key<String>("provider_\(registryID)_cachedVersion", default: "")
         self.cachedUsableKey = Defaults.Key<Bool>("provider_\(registryID)_cachedUsable", default: false)
+        self.cachedModelCatalogKey = Defaults.Key<ACPModelCatalogCache>(
+            "provider_\(registryID)_modelCatalogCache",
+            default: .empty
+        )
         self.modelKey = Defaults.Key<String>("provider_\(registryID)_model", default: "")
         self.enabledModelsKey = Defaults.Key<Set<String>>("provider_\(registryID)_enabledModels", default: [])
         self.parallelEntriesKey = Defaults.Key<[ParallelModelEntry]>("provider_\(registryID)_parallelEntries", default: [])
@@ -79,6 +84,35 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
         Defaults[cachedExecutablePathKey] = ""
         Defaults[cachedVersionKey] = ""
         Defaults[cachedUsableKey] = false
+    }
+
+    @MainActor
+    var cachedModelCatalog: ACPModelCatalogCache {
+        Defaults[cachedModelCatalogKey]
+    }
+
+    @MainActor
+    func saveModelCatalog(_ catalog: ACPModelCatalogCache) {
+        Defaults[cachedModelCatalogKey] = catalog
+    }
+
+    @MainActor
+    func clearModelCatalog() {
+        Defaults[cachedModelCatalogKey] = .empty
+    }
+
+    /// Effective selectable models: Tier 1 uses persisted `session/new` catalog; Tier 2 uses official zero-token presets.
+    @MainActor
+    var effectiveModels: [ACPModelInfo] {
+        if acpProviderID.isNativeACP {
+            return cachedModelCatalog.models
+        }
+        return acpProviderID.presetModels
+    }
+
+    @MainActor
+    var effectiveModelIDs: [String] {
+        effectiveModels.map(\.id)
     }
 
     /// Composes system + user prompts honoring `TranslationRequestContext` overrides (7 built-in actions,
@@ -262,7 +296,21 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
         return try await adapter.probe(agent: descriptor, client: .moePeekPlus, timeout: timeout)
     }
 
-    func fetchAvailableModels(timeout: Duration = .seconds(15)) async throws -> [String] {
+    /// Fetches the model catalog for this ACP CLI provider.
+    /// - Tier 1 (Native ACP): performs read-only `session/new`, closes the session immediately,
+    ///   and persists `[ACPModelInfo]` + `currentModelId` + `updatedAt` to `Defaults` on `@MainActor`.
+    ///   Existing cached catalog is preserved if an error is thrown.
+    /// - Tier 2 (`claude` / `codex`): returns official zero-token presets directly without spawning
+    ///   any subprocess or consuming tokens.
+    func fetchModelCatalog(timeout: Duration = .seconds(15)) async throws -> ACPModelCatalogCache {
+        guard acpProviderID.isNativeACP else {
+            return ACPModelCatalogCache(
+                models: acpProviderID.presetModels,
+                currentModelId: nil,
+                updatedAt: nil
+            )
+        }
+
         let discovered = await discovery.discover(acpProviderID)
         await MainActor.run {
             applyDiscoveryResult(discovered)
@@ -278,11 +326,6 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
             )
         }
 
-        // Tier 2 CLIs do not support zero-token `session/new` model listing.
-        guard acpProviderID.isNativeACP else {
-            return []
-        }
-
         let adapter = adapterFactory(acpProviderID)
         let cwd = try ACPProcessRunner.makeIsolatedReadOnlyCWD()
         defer { ACPProcessRunner.removeIsolatedCWD(cwd) }
@@ -294,9 +337,25 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
             safetyProfile: .advisory,
             handshakeTimeout: timeout
         )
+        try ACPComplianceValidator.assertCompliantSessionConfig(config)
+
         let info = try await adapter.openSession(config: config)
         await adapter.closeSession(sessionId: info.sessionId)
-        return info.availableModels.map(\.id)
+
+        let catalog = ACPModelCatalogCache(
+            models: info.availableModels,
+            currentModelId: info.currentModelId,
+            updatedAt: Date()
+        )
+        await MainActor.run {
+            saveModelCatalog(catalog)
+        }
+        return catalog
+    }
+
+    func fetchAvailableModels(timeout: Duration = .seconds(15)) async throws -> [String] {
+        let catalog = try await fetchModelCatalog(timeout: timeout)
+        return catalog.models.map(\.id)
     }
 
     @MainActor

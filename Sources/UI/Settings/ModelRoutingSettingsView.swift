@@ -6,12 +6,15 @@ import SwiftUI
 struct ModelRoutingSettingsView: View {
     let registry: TranslationProviderRegistry
     let secretStore: KeychainSecretStore
+    let discoveryCoordinator: ACPDiscoveryCoordinator
+    let autoDiscoverOnAppear: Bool
 
     @Default(.modelRouteFast) private var fastTarget
     @Default(.modelRouteAdvanced) private var advancedTarget
     @Default(.modelRouteTranslation) private var translationTarget
     @Default(.modelRouteTranslationInheritPrimary) private var translationInheritPrimary
     @Default(.customActionSystemPrompts) private var customActionPrompts
+    @Default(.acpDiscoveryRevision) private var acpDiscoveryRevision
 
     @State private var expandedPromptKind: BuiltInActionPromptKind? = .explain
     @State private var promptDrafts: [BuiltInActionPromptKind: String]
@@ -19,14 +22,25 @@ struct ModelRoutingSettingsView: View {
     @State private var lastPersistedTranslationAPIKey: String = ""
     @State private var didLoadTranslationSecret = false
     @State private var translationAPIKeyPersistTask: Task<Void, Never>?
+    @State private var acpFetchManagers: [ACPProviderID: ACPLocalAgentConnectionManager] = Dictionary(
+        uniqueKeysWithValues: ACPProviderID.allCases.map { ($0, ACPLocalAgentConnectionManager(providerID: $0)) }
+    )
     @FocusState private var isTranslationAPIKeyFocused: Bool
+
+    private static var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
 
     init(
         registry: TranslationProviderRegistry,
-        secretStore: KeychainSecretStore = .shared
+        secretStore: KeychainSecretStore = .shared,
+        discoveryCoordinator: ACPDiscoveryCoordinator = .shared,
+        autoDiscoverOnAppear: Bool? = nil
     ) {
         self.registry = registry
         self.secretStore = secretStore
+        self.discoveryCoordinator = discoveryCoordinator
+        self.autoDiscoverOnAppear = autoDiscoverOnAppear ?? !Self.isRunningUnitTests
         _ = ModelTierConfig.resolveAndSyncTranslationInheritPrimary()
         let storedPrompts = Defaults[.customActionSystemPrompts]
         var initialDrafts: [BuiltInActionPromptKind: String] = [:]
@@ -43,11 +57,17 @@ struct ModelRoutingSettingsView: View {
     }
 
     private var llmProviders: [any TranslationProvider] {
-        registry.providers.filter { $0.acceptsMarkdownInput && $0.isConfigured }
+        // Subscribe to global ACP discovery revisions so background silent discovery
+        // immediately refreshes configured local CLI providers without reopening Settings.
+        let _ = acpDiscoveryRevision
+        let _ = discoveryCoordinator.discoveryRevision
+        return registry.providers.filter { $0.acceptsMarkdownInput && $0.isConfigured }
     }
 
     private var allConfiguredProviders: [any TranslationProvider] {
-        registry.providers.filter { $0.isConfigured }
+        let _ = acpDiscoveryRevision
+        let _ = discoveryCoordinator.discoveryRevision
+        return registry.providers.filter { $0.isConfigured }
     }
 
     private var hasAnyCustomPrompt: Bool {
@@ -86,9 +106,15 @@ struct ModelRoutingSettingsView: View {
         .onAppear {
             _ = ModelTierConfig.resolveAndSyncTranslationInheritPrimary()
             loadTranslationSecretIfNeeded()
+            if autoDiscoverOnAppear {
+                discoveryCoordinator.triggerBackgroundDiscoveryIfNeeded()
+            }
         }
         .onDisappear {
             flushTranslationAPIKeyPersist()
+            for manager in acpFetchManagers.values {
+                manager.cancelInFlight()
+            }
         }
     }
 
@@ -245,16 +271,7 @@ struct ModelRoutingSettingsView: View {
                     translationTarget = current
                 }
             )
-            HStack(spacing: 12) {
-                Text("模型覆盖")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(LightThemeTokens.textPrimary)
-                    .frame(width: 72, alignment: .leading)
-
-                TextField("留空使用该服务商默认模型", text: modelBinding)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-            }
+            modelOverrideRow(for: selectedProvider, modelBinding: modelBinding)
         }
     }
 
@@ -437,15 +454,36 @@ struct ModelRoutingSettingsView: View {
                         binding.wrappedValue = current
                     }
                 )
-                HStack(spacing: 12) {
-                    Text("模型覆盖")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(LightThemeTokens.textPrimary)
-                        .frame(width: 72, alignment: .leading)
+                modelOverrideRow(for: selectedProvider, modelBinding: modelBinding)
+            }
+        }
+    }
 
-                    TextField("留空使用该服务商默认模型", text: modelBinding)
-                        .textFieldStyle(.roundedBorder)
-                }
+    @ViewBuilder
+    private func modelOverrideRow(
+        for provider: any TranslationProvider,
+        modelBinding: Binding<String>
+    ) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("模型覆盖")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+                .frame(width: 72, alignment: .leading)
+                .padding(.top, 4)
+
+            if let acpProvider = provider as? ACPLocalAgentProvider {
+                let manager = acpFetchManagers[acpProvider.acpProviderID]
+                    ?? ACPLocalAgentConnectionManager(providerID: acpProvider.acpProviderID)
+                ACPRoutingModelPickerView(
+                    provider: acpProvider,
+                    modelOverride: modelBinding,
+                    connectionManager: manager
+                )
+                .id(acpProvider.id)
+            } else {
+                TextField("留空使用该服务商默认模型", text: modelBinding)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
             }
         }
     }

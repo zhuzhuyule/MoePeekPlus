@@ -406,6 +406,10 @@ extension Defaults.Keys {
     static let modelRouteTranslation = Key<ModelRouteTarget?>("modelRouteTranslation", default: nil)
     static let modelRouteTranslationInheritPrimary = Key<Bool>("modelRouteTranslationInheritPrimary", default: true)
 
+    // Phase 3.5 ACP Background Discovery State
+    static let acpLastDiscoveryAt = Key<Date?>("acpLastDiscoveryAt", default: nil)
+    static let acpDiscoveryRevision = Key<Int>("acpDiscoveryRevision", default: 0)
+
     // Customizable built-in action system prompts (empty / missing falls back to built-in defaults)
     static let customActionSystemPrompts = Key<[String: String]>("customActionSystemPrompts", default: [:])
 

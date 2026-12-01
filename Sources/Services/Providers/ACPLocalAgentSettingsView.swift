@@ -6,9 +6,13 @@ import SwiftUI
 /// (pure light surface without system grouped forms or dark-mode remnants).
 struct ACPLocalAgentSettingsView: View {
     let provider: ACPLocalAgentProvider
+    let discoveryCoordinator: ACPDiscoveryCoordinator
+    let autoDiscoverOnAppear: Bool
+    let autoFetchIfCacheEmpty: Bool
 
     @State private var connectionManager: ACPLocalAgentConnectionManager
     @State private var modelText: String
+    @State private var cachedCatalog: ACPModelCatalogCache
     @State private var parallelEntriesState: [ParallelModelEntry]
     @State private var systemPromptText: String
     @State private var cachedPathText: String
@@ -16,15 +20,34 @@ struct ACPLocalAgentSettingsView: View {
     @State private var cachedUsableFlag: Bool
     @State private var metaService = ModelMetadataService.shared
 
+    private static var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     init(
         provider: ACPLocalAgentProvider,
-        connectionManager: ACPLocalAgentConnectionManager? = nil
+        connectionManager: ACPLocalAgentConnectionManager? = nil,
+        discoveryCoordinator: ACPDiscoveryCoordinator = .shared,
+        autoDiscoverOnAppear: Bool? = nil,
+        autoFetchIfCacheEmpty: Bool? = nil
     ) {
         self.provider = provider
-        self._connectionManager = State(
-            initialValue: connectionManager ?? ACPLocalAgentConnectionManager(providerID: provider.acpProviderID)
-        )
+        self.discoveryCoordinator = discoveryCoordinator
+        let defaultAuto = !Self.isRunningUnitTests
+        self.autoDiscoverOnAppear = autoDiscoverOnAppear ?? defaultAuto
+        self.autoFetchIfCacheEmpty = autoFetchIfCacheEmpty ?? defaultAuto
+
+        let initialCatalog = Defaults[provider.cachedModelCatalogKey]
+        let manager = connectionManager ?? ACPLocalAgentConnectionManager(providerID: provider.acpProviderID)
+        manager.modelCatalog = initialCatalog
+        if manager.availableModels.isEmpty {
+            manager.availableModels = provider.acpProviderID.isNativeACP
+                ? initialCatalog.models.map(\.id)
+                : provider.acpProviderID.presetModels.map(\.id)
+        }
+        self._connectionManager = State(initialValue: manager)
         self._modelText = State(initialValue: Defaults[provider.modelKey])
+        self._cachedCatalog = State(initialValue: initialCatalog)
         self._parallelEntriesState = State(initialValue: provider.migrateLegacyParallelModelsIfNeeded())
         self._systemPromptText = State(initialValue: Defaults[provider.systemPromptKey])
         self._cachedPathText = State(initialValue: Defaults[provider.cachedExecutablePathKey])
@@ -68,6 +91,32 @@ struct ACPLocalAgentSettingsView: View {
         )
     }
 
+    private var activeDiscoveredAgents: [ACPDiscoveredAgent] {
+        if !discoveryCoordinator.discoveredAgents.isEmpty {
+            return discoveryCoordinator.discoveredAgents
+        }
+        return connectionManager.discoveredAgents
+    }
+
+    private var currentDiscoveryAgent: ACPDiscoveredAgent? {
+        discoveryCoordinator.agent(for: provider.acpProviderID) ?? connectionManager.currentDiscovery
+    }
+
+    private var isDiscoveryRunning: Bool {
+        discoveryCoordinator.isDiscovering || connectionManager.isDiscovering
+    }
+
+    private var activeDiscoveryError: String? {
+        discoveryCoordinator.lastDiscoveryError ?? connectionManager.discoveryError
+    }
+
+    private var parallelFetchedModelIDs: [String] {
+        if provider.acpProviderID.isNativeACP {
+            return cachedCatalog.models.map(\.id)
+        }
+        return provider.acpProviderID.presetModels.map(\.id)
+    }
+
     var body: some View {
         SettingsLightCanvas {
             safetyBannerCard
@@ -77,16 +126,17 @@ struct ACPLocalAgentSettingsView: View {
                 subtitle: "优先扫描原生安装目录（~/.local/bin、~/.opencode/bin、Homebrew 等），自动识别 PATH 遮蔽与版本门禁。"
             ) {
                 HStack(spacing: 6) {
-                    if connectionManager.isDiscovering {
+                    if isDiscoveryRunning {
                         ProgressView()
                             .controlSize(.small)
                         Button("取消") {
+                            discoveryCoordinator.cancelDiscovery()
                             connectionManager.cancelInFlight()
                         }
                         .controlSize(.small)
                     } else {
                         Button {
-                            Task { await triggerDiscovery() }
+                            Task { await triggerDiscovery(force: true) }
                         } label: {
                             Label("探测 / 刷新本机 CLI", systemImage: "magnifyingglass")
                                 .font(.system(size: 11.5, weight: .medium))
@@ -103,8 +153,8 @@ struct ACPLocalAgentSettingsView: View {
             SettingsLightSection(
                 "模型与只读握手",
                 subtitle: provider.acpProviderID.isNativeACP
-                    ? "支持通过 ACP `session/new` 零 Token 拉取本机已授权模型列表，并执行只读 `initialize` 握手测试。"
-                    : "Tier 2 只读流式 CLI：通过标准输入传入文本，不暴露在进程参数中，握手仅校验可执行文件与版本（零额度消耗）。"
+                    ? "支持通过 ACP `session/new` 零 Token 拉取并缓存本机已授权模型列表，并执行只读 `initialize` 握手测试。"
+                    : "Tier 2 只读流式 CLI：内置官方常用模型预设（零 Token），通过标准输入传入文本，握手仅校验可执行文件与版本。"
             ) {
                 modelAndHandshakeSection
             }
@@ -117,7 +167,7 @@ struct ACPLocalAgentSettingsView: View {
                     providerID: provider.id,
                     primaryBaseURL: "",
                     defaultProviderKind: provider.defaultParallelProviderKind,
-                    fetchedModels: connectionManager.availableModels,
+                    fetchedModels: parallelFetchedModelIDs,
                     entries: parallelEntriesBinding,
                     metaService: metaService,
                     defaultModel: modelText
@@ -142,11 +192,23 @@ struct ACPLocalAgentSettingsView: View {
                     .foregroundStyle(LightThemeTokens.textSecondary)
             }
         }
+        .task(id: provider.id) {
+            await performInitialSyncIfNeeded()
+        }
         .onDisappear {
             connectionManager.cancelInFlight()
         }
         .onReceive(Defaults.publisher(provider.modelKey).map(\.newValue)) { newValue in
             if modelText != newValue { modelText = newValue }
+        }
+        .onReceive(Defaults.publisher(provider.cachedModelCatalogKey).map(\.newValue)) { newCatalog in
+            if cachedCatalog != newCatalog {
+                cachedCatalog = newCatalog
+                connectionManager.modelCatalog = newCatalog
+                if provider.acpProviderID.isNativeACP {
+                    connectionManager.availableModels = newCatalog.models.map(\.id)
+                }
+            }
         }
         .onReceive(Defaults.publisher(provider.parallelEntriesKey).map(\.newValue)) { newValue in
             if parallelEntriesState != newValue { parallelEntriesState = newValue }
@@ -195,7 +257,7 @@ struct ACPLocalAgentSettingsView: View {
 
     @ViewBuilder
     private var currentCLIStatusView: some View {
-        let current = connectionManager.currentDiscovery
+        let current = currentDiscoveryAgent
         let displayPath: String = {
             if let path = current?.displayPath() { return path }
             if !cachedPathText.isEmpty { return ACPErrorSanitizer.redactHomePath(cachedPathText) }
@@ -277,7 +339,7 @@ struct ACPLocalAgentSettingsView: View {
                 )
             }
 
-            if let discoveryError = connectionManager.discoveryError {
+            if let discoveryError = activeDiscoveryError {
                 Text(discoveryError)
                     .font(.system(size: 11))
                     .foregroundStyle(LightThemeTokens.errorText)
@@ -291,13 +353,13 @@ struct ACPLocalAgentSettingsView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(LightThemeTokens.textSecondary)
 
-            if connectionManager.discoveredAgents.isEmpty {
+            if activeDiscoveredAgents.isEmpty {
                 Text("点击上方「探测 / 刷新本机 CLI」一键扫描 agy / opencode / gemini / claude / codex。")
                     .font(.system(size: 11))
                     .foregroundStyle(LightThemeTokens.textTertiary)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(connectionManager.discoveredAgents) { item in
+                    ForEach(activeDiscoveredAgents) { item in
                         HStack(spacing: 8) {
                             Text(item.providerID.displayName)
                                 .font(.system(size: 11.5, weight: item.providerID == provider.acpProviderID ? .semibold : .regular))
@@ -367,26 +429,25 @@ struct ACPLocalAgentSettingsView: View {
 
     private var modelAndHandshakeSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Default Model（留空则使用 CLI 当前默认模型）")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Default Model（默认跟随 CLI 当前模型）")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(LightThemeTokens.textPrimary)
 
-                HStack(spacing: 6) {
-                    TextField("留空自动跟随 CLI 默认模型，或填写模型 ID", text: modelBinding)
-                        .textFieldStyle(.roundedBorder)
-
-                    if provider.acpProviderID.isNativeACP {
-                        modelFetchAccessory
+                ACPModelPickerRow(
+                    providerID: provider.acpProviderID,
+                    mode: .providerSettings,
+                    modelID: modelBinding,
+                    catalog: cachedCatalog,
+                    isFetching: connectionManager.isFetchingModels,
+                    fetchError: connectionManager.modelFetchError,
+                    onRefresh: provider.acpProviderID.isNativeACP ? {
+                        Task { await triggerModelCatalogFetch(silent: false) }
+                    } : nil,
+                    onCancelFetch: {
+                        connectionManager.cancelModelFetch()
                     }
-                }
-
-                if let modelFetchError = connectionManager.modelFetchError {
-                    Text(modelFetchError)
-                        .font(.system(size: 11))
-                        .foregroundStyle(LightThemeTokens.errorText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                )
             }
 
             HStack(spacing: 8) {
@@ -431,77 +492,46 @@ struct ACPLocalAgentSettingsView: View {
         }
     }
 
-    @ViewBuilder
-    private var modelFetchAccessory: some View {
-        if connectionManager.isFetchingModels {
-            HStack(spacing: 4) {
-                ProgressView()
-                    .controlSize(.small)
-                Button {
-                    connectionManager.cancelInFlight()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(LightThemeTokens.textSecondary)
-                }
-                .buttonStyle(.borderless)
-                .help(String(localized: "取消拉取"))
-            }
-        } else if !connectionManager.availableModels.isEmpty {
-            HStack(spacing: 2) {
-                Menu {
-                    ForEach(connectionManager.availableModels, id: \.self) { modelID in
-                        Button(modelID) { modelBinding.wrappedValue = modelID }
-                    }
-                } label: {
-                    Image(systemName: "chevron.down.circle")
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+    // MARK: - Helpers
 
-                Button {
-                    Task { await triggerModelFetch() }
-                } label: {
-                    Image(systemName: "arrow.clockwise.circle")
-                }
-                .buttonStyle(.borderless)
-                .help(String(localized: "刷新可用模型列表（零 Token）"))
-            }
-        } else {
-            Button {
-                Task { await triggerModelFetch() }
-            } label: {
-                Image(systemName: "arrow.clockwise.circle")
-            }
-            .buttonStyle(.borderless)
-            .help(String(localized: "通过 session/new 获取模型列表（零 Token）"))
+    private func performInitialSyncIfNeeded() async {
+        if autoDiscoverOnAppear {
+            _ = await triggerDiscovery(force: false)
+        }
+        guard !Task.isCancelled else { return }
+
+        let latestCatalog = Defaults[provider.cachedModelCatalogKey]
+        if cachedCatalog != latestCatalog {
+            cachedCatalog = latestCatalog
+        }
+
+        if autoFetchIfCacheEmpty,
+           discoveryCoordinator.shouldAutoFetchCatalog(
+               for: provider.acpProviderID,
+               isConfigured: provider.isConfigured,
+               cachedCatalog: latestCatalog
+           )
+        {
+            discoveryCoordinator.markAutoFetchAttempted(for: provider.acpProviderID)
+            await triggerModelCatalogFetch(silent: true)
         }
     }
 
-    // MARK: - Helpers
-
-    private func triggerDiscovery() async {
-        let discovery = provider.discovery
-        await connectionManager.refreshDiscovery(
-            runner: {
-                await discovery.discoverAll()
-            },
-            onDiscovered: { allResults in
-                for result in allResults {
-                    ACPLocalAgentProvider(acpProviderID: result.providerID).applyDiscoveryResult(result)
-                }
-            }
-        )
+    @discardableResult
+    private func triggerDiscovery(force: Bool) async -> [ACPDiscoveredAgent] {
+        let results = await discoveryCoordinator.discoverIfNeeded(force: force)
+        connectionManager.discoveredAgents = results
+        return results
     }
 
-    private func triggerModelFetch() async {
-        await connectionManager.fetchModels(
+    private func triggerModelCatalogFetch(silent: Bool) async {
+        await connectionManager.fetchModelCatalog(
+            silent: silent,
             runner: {
-                try await provider.fetchAvailableModels()
+                try await provider.fetchModelCatalog()
             },
-            onAutoSelectFirst: { first in
-                if modelText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    modelBinding.wrappedValue = first
-                }
+            onCatalogFetched: { fetched in
+                cachedCatalog = fetched
             }
         )
     }

@@ -4,12 +4,29 @@ import SwiftUI
 /// Settings view for translation providers — unified light-theme left-right split layout.
 struct ServiceSettingsView: View {
     let registry: TranslationProviderRegistry
+    let discoveryCoordinator: ACPDiscoveryCoordinator
+    let autoDiscoverOnAppear: Bool
 
     @Default(.enabledProviders) private var enabledProviders
     @Default(.onDemandProviderIDs) private var onDemandProviderIDs
+    @Default(.acpDiscoveryRevision) private var acpDiscoveryRevision
     @State private var selectedProviderID: String?
     @State private var showingAddSheet = false
     @State private var providerToDelete: (any TranslationProvider)?
+
+    private static var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    init(
+        registry: TranslationProviderRegistry,
+        discoveryCoordinator: ACPDiscoveryCoordinator = .shared,
+        autoDiscoverOnAppear: Bool? = nil
+    ) {
+        self.registry = registry
+        self.discoveryCoordinator = discoveryCoordinator
+        self.autoDiscoverOnAppear = autoDiscoverOnAppear ?? !Self.isRunningUnitTests
+    }
 
     var body: some View {
         HSplitView {
@@ -26,6 +43,9 @@ struct ServiceSettingsView: View {
         .onAppear {
             if selectedProviderID == nil {
                 selectedProviderID = registry.providers.first?.id
+            }
+            if autoDiscoverOnAppear {
+                discoveryCoordinator.triggerBackgroundDiscoveryIfNeeded()
             }
         }
         .sheet(isPresented: $showingAddSheet) {
@@ -51,6 +71,8 @@ struct ServiceSettingsView: View {
 
     @ViewBuilder
     private var providerList: some View {
+        let _ = acpDiscoveryRevision
+        let _ = discoveryCoordinator.discoveryRevision
         VStack(alignment: .leading, spacing: 0) {
             Text("Providers")
                 .font(.system(size: 13, weight: .semibold))

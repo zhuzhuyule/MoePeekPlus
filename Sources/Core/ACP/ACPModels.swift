@@ -1,4 +1,5 @@
 import Darwin
+import Defaults
 import Foundation
 
 // MARK: - Core Enums
@@ -103,6 +104,34 @@ enum ACPProviderID: String, CaseIterable, Codable, Sendable, Hashable, Identifia
             // Read prompt from stdin so sensitive text never appears in process arguments.
             args.append("-")
             return args
+        }
+    }
+
+    /// Official zero-token preset model shortcuts for Tier 2 CLIs (`claude` / `codex`).
+    /// Tier 1 CLIs populate models dynamically via ACP `session/new` and persist them in `ACPModelCatalogCache`.
+    var presetModels: [ACPModelInfo] {
+        switch self {
+        case .antigravity, .opencode, .gemini:
+            return []
+        case .claude:
+            return [
+                ACPModelInfo(id: "sonnet", name: "Claude Sonnet (默认最新别名)"),
+                ACPModelInfo(id: "opus", name: "Claude Opus (最新别名)"),
+                ACPModelInfo(id: "haiku", name: "Claude Haiku (最新别名)"),
+                ACPModelInfo(id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5"),
+                ACPModelInfo(id: "claude-opus-4-1", name: "Claude Opus 4.1"),
+                ACPModelInfo(id: "claude-haiku-4-5", name: "Claude Haiku 4.5"),
+            ]
+        case .codex:
+            return [
+                ACPModelInfo(id: "gpt-5.3-codex", name: "GPT-5.3 Codex"),
+                ACPModelInfo(id: "gpt-5.2-codex", name: "GPT-5.2 Codex"),
+                ACPModelInfo(id: "gpt-5.1-codex", name: "GPT-5.1 Codex"),
+                ACPModelInfo(id: "gpt-5-codex", name: "GPT-5 Codex"),
+                ACPModelInfo(id: "gpt-5", name: "GPT-5"),
+                ACPModelInfo(id: "o3", name: "o3"),
+                ACPModelInfo(id: "o4-mini", name: "o4-mini"),
+            ]
         }
     }
 }
@@ -339,9 +368,49 @@ enum ACPPermissionDecision: Equatable, Sendable {
     }
 }
 
-struct ACPModelInfo: Equatable, Sendable, Identifiable {
+struct ACPModelInfo: Codable, Equatable, Hashable, Sendable, Identifiable, Defaults.Serializable {
     let id: String
     let name: String
+
+    /// Human-readable label shown inside model picker menus.
+    var pickerDisplayLabel: String {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedName.isEmpty || trimmedName == id {
+            return id
+        }
+        return "\(trimmedName) (\(id))"
+    }
+}
+
+/// Persisted model catalog for an ACP CLI provider (survives Settings reopen & app relaunch).
+struct ACPModelCatalogCache: Codable, Equatable, Hashable, Sendable, Defaults.Serializable {
+    var models: [ACPModelInfo]
+    var currentModelId: String?
+    var updatedAt: Date?
+
+    static let empty = ACPModelCatalogCache(models: [], currentModelId: nil, updatedAt: nil)
+
+    init(models: [ACPModelInfo] = [], currentModelId: String? = nil, updatedAt: Date? = nil) {
+        self.models = models
+        self.currentModelId = currentModelId
+        self.updatedAt = updatedAt
+    }
+
+    var isEmpty: Bool {
+        models.isEmpty
+    }
+
+    var trimmedCurrentModelId: String? {
+        let trimmed = currentModelId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func displayLabel(forModelID modelID: String) -> String {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let matched = models.first(where: { $0.id == trimmed }) else { return trimmed }
+        let trimmedName = matched.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedName.isEmpty ? matched.id : trimmedName
+    }
 }
 
 struct ACPConfigOption: Equatable, Sendable, Identifiable {

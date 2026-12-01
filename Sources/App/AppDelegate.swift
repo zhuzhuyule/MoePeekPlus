@@ -82,6 +82,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // global shortcuts, status bar, host clipboard, or presenting onboarding windows.
         guard !Self.isRunningUnitTests else { return }
 
+        // Background silent local CLI binary + `--version` discovery (never blocks MainActor,
+        // never launches Tier 1 ACP sessions on startup).
+        ACPDiscoveryCoordinator.shared.triggerBackgroundDiscoveryIfNeeded()
+
         ClipboardWriteCoordinator.register(clipboardMonitorService)
         setupMainMenu()
         setupStatusBar()
