@@ -48,7 +48,8 @@ struct TriggerCapsuleCopyModeTests {
 
         let controller = TriggerIconController(
             pasteboard: pasteboard,
-            suppressWindowOrdering: true
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default }
         )
 
         var copiedText: String?
@@ -82,7 +83,8 @@ struct TriggerCapsuleCopyModeTests {
 
         let controller = TriggerIconController(
             pasteboard: pasteboard,
-            suppressWindowOrdering: true
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default }
         )
         defer { controller.dismissSilently() }
 

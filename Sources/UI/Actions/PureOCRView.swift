@@ -120,7 +120,10 @@ struct PureOCRView: View {
     private var statusHeaderBar: some View {
         HStack(spacing: 6) {
             PrivacyBadgeView(
-                kind: PrivacyBadgeKind.forOCREngine(coordinator.ocrResult?.engine ?? .appleVision)
+                kind: PrivacyBadgeKind.forOCREngine(
+                    coordinator.ocrResult?.engine ?? .appleVision,
+                    endpointURL: coordinator.ocrResult?.endpointURL
+                )
             )
 
             if let ocr = coordinator.ocrResult {

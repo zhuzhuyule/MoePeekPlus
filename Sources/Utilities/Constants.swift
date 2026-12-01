@@ -405,6 +405,7 @@ extension Defaults.Keys {
     static let modelRouteAdvanced = Key<ModelRouteTarget?>("modelRouteAdvanced", default: nil)
     static let modelRouteTranslation = Key<ModelRouteTarget?>("modelRouteTranslation", default: nil)
     static let modelRouteTranslationInheritPrimary = Key<Bool>("modelRouteTranslationInheritPrimary", default: true)
+    static let modelRouteVision = Key<ModelRouteTarget?>("modelRouteVision", default: nil)
 
     // Phase 3.5 ACP Background Discovery State
     static let acpLastDiscoveryAt = Key<Date?>("acpLastDiscoveryAt", default: nil)

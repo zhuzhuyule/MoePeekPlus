@@ -88,6 +88,10 @@ extension ParallelModelProvider {
         Defaults.Key<[ParallelModelEntry]>("provider_\(id)_parallelEntries", default: [])
     }
 
+    var supportsVisionKey: Defaults.Key<Bool> {
+        Defaults.Key<Bool>("provider_\(id)_supportsVision", default: false)
+    }
+
     var defaultParallelProviderKind: ParallelModelProviderKind {
         .openAICompatible
     }
@@ -177,6 +181,7 @@ struct ModelSlotProvider: TranslationProvider {
     let inner: any TranslationProvider
     let modelOverride: String
     let endpointOverride: ParallelEndpointOverride?
+    let explicitVisionEnabled: Bool
     let overrideSession: URLSession
     let overrideSecretStore: KeychainSecretStore
 
@@ -184,12 +189,14 @@ struct ModelSlotProvider: TranslationProvider {
         inner: any TranslationProvider,
         modelOverride: String,
         endpointOverride: ParallelEndpointOverride? = nil,
+        explicitVisionEnabled: Bool = false,
         overrideSession: URLSession = translationURLSession,
         overrideSecretStore: KeychainSecretStore = .shared
     ) {
         self.inner = inner
         self.modelOverride = modelOverride
         self.endpointOverride = endpointOverride
+        self.explicitVisionEnabled = explicitVisionEnabled
         self.overrideSession = overrideSession
         self.overrideSecretStore = overrideSecretStore
     }
@@ -216,7 +223,10 @@ struct ModelSlotProvider: TranslationProvider {
     var iconAssetName: String? { inner.iconAssetName }
     var category: ProviderCategory { inner.category }
     var supportsStreaming: Bool { inner.supportsStreaming }
-    var supportsVisionImageInput: Bool { endpointOverride != nil || inner.supportsVisionImageInput }
+    var supportsVisionImageInput: Bool {
+        guard inner.category != .localCLI else { return false }
+        return endpointOverride != nil || inner.supportsVisionImageInput
+    }
     var isAvailable: Bool { inner.isAvailable }
 
     /// Effective endpoint base URL actually targeted at runtime.

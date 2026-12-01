@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator = TranslationCoordinator(
             permissionManager: permissionManager,
             registry: registry,
-            ocrProvider: OCRServiceRouter(),
+            ocrProvider: OCRServiceRouter(vlmProvider: VLMOCRProvider(registry: registry)),
             historyStore: ActionHistoryStore.shared
         )
         settingsController = SettingsWindowController(

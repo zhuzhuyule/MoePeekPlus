@@ -21,6 +21,7 @@ struct OllamaProvider: ParallelModelProvider {
         "provider_ollama_systemPrompt",
         default: ActionPromptTemplates.defaultTranslationSystemPrompt
     )
+    let supportsVisionKey = Defaults.Key<Bool>("provider_ollama_supportsVision", default: false)
 
     var resolvedBaseURL: String {
         ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey])

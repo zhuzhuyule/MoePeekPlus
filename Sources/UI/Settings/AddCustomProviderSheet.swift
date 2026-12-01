@@ -10,6 +10,7 @@ struct AddCustomProviderSheet: View {
     @State private var baseURL = ""
     @State private var defaultModel = ""
     @State private var apiKey = ""
+    @State private var supportsVision = false
 
     private var isValid: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -55,6 +56,18 @@ struct AddCustomProviderSheet: View {
                     SecureField("sk-... (Optional)", text: $apiKey)
                         .textFieldStyle(.roundedBorder)
                 }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("支持视觉识图（VLM）", isOn: $supportsVision)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Text("开启后可直接用于截图识图与 VLM OCR，不受自定义模型别名限制。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             HStack {
@@ -78,7 +91,8 @@ struct AddCustomProviderSheet: View {
         let def = CustomProviderDefinition(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             defaultBaseURL: normalizedURL,
-            defaultModel: defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaultModel: defaultModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            supportsVision: supportsVision
         )
         registry.addCustomProvider(def)
         if let trimmedKey = ProviderEndpointURL.normalizedAPIKey(apiKey),

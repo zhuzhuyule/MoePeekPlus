@@ -188,6 +188,7 @@ struct LocalLLMSettingsView: View {
     let enabledModelsKey: Defaults.Key<Set<String>>
     let parallelEntriesKey: Defaults.Key<[ParallelModelEntry]>
     let systemPromptKey: Defaults.Key<String>
+    let supportsVisionKey: Defaults.Key<Bool>
     let fetchModelsFromProvider: @Sendable () async throws -> [String]
 
     @State private var connectionManager = LocalLLMConnectionManager()
@@ -195,6 +196,7 @@ struct LocalLLMSettingsView: View {
     @State private var modelText: String
     @State private var parallelEntriesState: [ParallelModelEntry]
     @State private var systemPromptText: String
+    @State private var supportsVisionState: Bool
     private let metaService = ModelMetadataService.shared
 
     init(
@@ -205,8 +207,10 @@ struct LocalLLMSettingsView: View {
         enabledModelsKey: Defaults.Key<Set<String>>,
         parallelEntriesKey: Defaults.Key<[ParallelModelEntry]>,
         systemPromptKey: Defaults.Key<String>,
+        supportsVisionKey: Defaults.Key<Bool>? = nil,
         fetchModels: @escaping @Sendable () async throws -> [String]
     ) {
+        let resolvedVisionKey = supportsVisionKey ?? VisionCapabilityChecker.supportsVisionKey(for: providerID)
         self.config = config
         self.providerID = providerID
         self.baseURLKey = baseURLKey
@@ -214,10 +218,12 @@ struct LocalLLMSettingsView: View {
         self.enabledModelsKey = enabledModelsKey
         self.parallelEntriesKey = parallelEntriesKey
         self.systemPromptKey = systemPromptKey
+        self.supportsVisionKey = resolvedVisionKey
         self.fetchModelsFromProvider = fetchModels
         self._baseURLText = State(initialValue: Defaults[baseURLKey])
         self._modelText = State(initialValue: Defaults[modelKey])
         self._systemPromptText = State(initialValue: Defaults[systemPromptKey])
+        self._supportsVisionState = State(initialValue: Defaults[resolvedVisionKey])
 
         let existing = Defaults[parallelEntriesKey]
         if existing.isEmpty, !Defaults[enabledModelsKey].isEmpty {
@@ -267,6 +273,18 @@ struct LocalLLMSettingsView: View {
                 systemPromptText = newValue
                 if Defaults[systemPromptKey] != newValue {
                     Defaults[systemPromptKey] = newValue
+                }
+            }
+        )
+    }
+
+    private var supportsVisionBinding: Binding<Bool> {
+        Binding(
+            get: { supportsVisionState },
+            set: { newValue in
+                supportsVisionState = newValue
+                if Defaults[supportsVisionKey] != newValue {
+                    Defaults[supportsVisionKey] = newValue
                 }
             }
         )
@@ -357,6 +375,9 @@ struct LocalLLMSettingsView: View {
         .onReceive(Defaults.publisher(systemPromptKey).map(\.newValue)) { newValue in
             if systemPromptText != newValue { systemPromptText = newValue }
         }
+        .onReceive(Defaults.publisher(supportsVisionKey).map(\.newValue)) { newValue in
+            if supportsVisionState != newValue { supportsVisionState = newValue }
+        }
         .task(id: providerID) {
             Task { await metaService.fetchIfNeeded() }
             if connectionManager.availableModels.isEmpty,
@@ -402,6 +423,18 @@ struct LocalLLMSettingsView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(LightThemeTokens.textSecondary)
                 }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("支持视觉识图（VLM）", isOn: supportsVisionBinding)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+                Text("适用于网关别名或自定义多模态模型；关闭时按模型名自动识别。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack(spacing: 8) {

@@ -176,6 +176,7 @@ final class PopupPanel: NSPanel {
     /// Invoked by both native border/corner drag-resize and `ResizeGripView` to finish a resize session uniformly.
     func finishUserResize(region: PopupResizeRegion, initialFrame: NSRect) {
         isUserResizing = false
+        suppressNextMoveSave = 0
         resetResizeCursorIfNeeded()
         onUserResizeEnded?(region, initialFrame, frame)
     }
@@ -396,6 +397,7 @@ final class PopupPanel: NSPanel {
             finishUserResize(region: region, initialFrame: initialFrame)
         } else {
             isUserResizing = false
+            suppressNextMoveSave = 0
             resetResizeCursorIfNeeded()
         }
     }
@@ -405,6 +407,7 @@ final class PopupPanel: NSPanel {
         resizeStartMouseLocation = nil
         resizeStartFrame = nil
         isUserResizing = false
+        suppressNextMoveSave = 0
         resetResizeCursorIfNeeded()
     }
 

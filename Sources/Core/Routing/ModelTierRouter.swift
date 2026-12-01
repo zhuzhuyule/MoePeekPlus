@@ -10,6 +10,7 @@ enum ModelTier: String, CaseIterable, Codable, Identifiable, Sendable, Defaults.
     case fast
     case advanced
     case translation
+    case vision
 
     var id: String { rawValue }
 
@@ -18,6 +19,7 @@ enum ModelTier: String, CaseIterable, Codable, Identifiable, Sendable, Defaults.
         case .fast: String(localized: "快速")
         case .advanced: String(localized: "高级")
         case .translation: String(localized: "专用翻译")
+        case .vision: String(localized: "视觉识图")
         }
     }
 
@@ -26,6 +28,7 @@ enum ModelTier: String, CaseIterable, Codable, Identifiable, Sendable, Defaults.
         case .fast: String(localized: "⚡ 快速")
         case .advanced: String(localized: "🧠 高级")
         case .translation: String(localized: "🌐 专用翻译")
+        case .vision: String(localized: "👁 视觉")
         }
     }
 
@@ -34,6 +37,7 @@ enum ModelTier: String, CaseIterable, Codable, Identifiable, Sendable, Defaults.
         case .fast: "bolt.fill"
         case .advanced: "brain.head.profile"
         case .translation: "globe"
+        case .vision: "eye.fill"
         }
     }
 }
@@ -43,6 +47,8 @@ enum ModelTier: String, CaseIterable, Codable, Identifiable, Sendable, Defaults.
 struct ModelRouteTarget: Codable, Equatable, Sendable, Defaults.Serializable {
     static let customEndpointProviderID = "__custom_translation_endpoint__"
     static let customEndpointEntryUUID = UUID(uuidString: "A5E1D902-7D2F-4E91-9A34-1C94827F0001")!
+    static let customVisionEndpointProviderID = "__custom_vision_endpoint__"
+    static let customVisionEndpointEntryUUID = UUID(uuidString: "B6F2E013-8E3A-4FA2-8B45-2D05938A0002")!
 
     var providerID: String
     var modelOverride: String?
@@ -67,7 +73,7 @@ struct ModelRouteTarget: Codable, Equatable, Sendable, Defaults.Serializable {
     }
 
     var isCustomEndpoint: Bool {
-        providerID == Self.customEndpointProviderID
+        providerID == Self.customEndpointProviderID || providerID == Self.customVisionEndpointProviderID
     }
 
     var trimmedModelOverride: String? {
@@ -85,11 +91,12 @@ struct ModelRouteTarget: Codable, Equatable, Sendable, Defaults.Serializable {
     }
 }
 
-/// Snapshot of the user's 3-tier routing settings.
+/// Snapshot of the user's 4-tier routing settings (Fast / Advanced / Translation / Vision).
 struct ModelTierConfig: Equatable, Sendable {
     var fast: ModelRouteTarget?
     var advanced: ModelRouteTarget?
     var translation: ModelRouteTarget?
+    var vision: ModelRouteTarget?
     /// When `true` (default), dedicated translation routing inherits the primary enabled models
     /// without overriding them.
     var translationInheritsPrimary: Bool
@@ -98,11 +105,13 @@ struct ModelTierConfig: Equatable, Sendable {
         fast: ModelRouteTarget? = nil,
         advanced: ModelRouteTarget? = nil,
         translation: ModelRouteTarget? = nil,
+        vision: ModelRouteTarget? = nil,
         translationInheritsPrimary: Bool? = nil
     ) {
         self.fast = fast
         self.advanced = advanced
         self.translation = translation
+        self.vision = vision
         self.translationInheritsPrimary = translationInheritsPrimary ?? (translation == nil)
     }
 
@@ -159,6 +168,7 @@ struct ModelTierConfig: Equatable, Sendable {
             fast: Defaults[.modelRouteFast],
             advanced: Defaults[.modelRouteAdvanced],
             translation: translationTarget,
+            vision: Defaults[.modelRouteVision],
             translationInheritsPrimary: inheritsPrimary
         )
     }
@@ -196,7 +206,32 @@ private struct DedicatedTranslationAnchorProvider: TranslationProvider {
     @MainActor func makeSettingsView() -> AnyView { AnyView(EmptyView()) }
 }
 
-/// Pure, deterministic 3-tier model router with graceful fallback when a tier is unconfigured
+/// Lightweight anchor provider wrapped by `ModelSlotProvider` when the dedicated vision tier
+/// uses an independent Base URL / API Key / Model ID instead of a registered provider.
+struct DedicatedVisionAnchorProvider: TranslationProvider {
+    let id = "dedicated_vision"
+    let displayName = String(localized: "视觉识图")
+    let iconSystemName = "eye.fill"
+    let category: ProviderCategory = .llm
+    let supportsStreaming = true
+    let supportsVisionImageInput = true
+    let isAvailable = true
+    @MainActor var isConfigured: Bool { true }
+
+    func translateStream(
+        _: String,
+        from _: String?,
+        to _: String
+    ) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.finish(throwing: TranslationError.invalidURL)
+        }
+    }
+
+    @MainActor func makeSettingsView() -> AnyView { AnyView(EmptyView()) }
+}
+
+/// Pure, deterministic multi-tier model router with graceful fallback when a tier is unconfigured
 /// or points to a removed/unconfigured provider.
 enum ModelTierRouter {
     @MainActor
@@ -265,7 +300,126 @@ enum ModelTierRouter {
                 didFallback: true,
                 fallbackNotice: fallback != nil ? String(localized: "专用翻译模型不可用，已回退至默认翻译引擎") : nil
             )
+
+        case .vision:
+            return resolveVision(
+                config: config,
+                in: registry,
+                metadataService: .shared,
+                secretStore: secretStore,
+                session: session
+            )
         }
+    }
+
+    /// Resolves the dedicated Vision / VLM tier (decoupled from Fast / Advanced text tiers).
+    /// Strictly excludes `.localCLI` (ACP) across all branches and fallback paths.
+    @MainActor
+    static func resolveVision(
+        config: ModelTierConfig,
+        in registry: TranslationProviderRegistry,
+        metadataService: ModelMetadataService = .shared,
+        secretStore: KeychainSecretStore = .shared,
+        session: URLSession = translationURLSession
+    ) -> ModelTierResolution {
+        if let target = config.vision {
+            if let resolved = resolveVisionTarget(
+                target,
+                in: registry,
+                metadataService: metadataService,
+                secretStore: secretStore,
+                session: session
+            ) {
+                return ModelTierResolution(
+                    provider: resolved,
+                    resolvedTier: .vision,
+                    didFallback: false,
+                    fallbackNotice: nil
+                )
+            }
+            let fallback = VisionCapabilityChecker.configuredVisionProviders(
+                in: registry,
+                metadataService: metadataService
+            ).first(where: { $0.category != .localCLI })
+            return ModelTierResolution(
+                provider: fallback,
+                resolvedTier: .vision,
+                didFallback: true,
+                fallbackNotice: fallback != nil
+                    ? String(localized: "视觉档模型不可用，已自动回退至可用视觉模型")
+                    : nil
+            )
+        }
+
+        let autoMatched = VisionCapabilityChecker.configuredVisionProviders(
+            in: registry,
+            metadataService: metadataService
+        ).first(where: { $0.category != .localCLI })
+        return ModelTierResolution(
+            provider: autoMatched,
+            resolvedTier: .vision,
+            didFallback: false,
+            fallbackNotice: nil
+        )
+    }
+
+    @MainActor
+    private static func resolveVisionTarget(
+        _ target: ModelRouteTarget,
+        in registry: TranslationProviderRegistry,
+        metadataService: ModelMetadataService,
+        secretStore: KeychainSecretStore,
+        session: URLSession
+    ) -> (any TranslationProvider)? {
+        if target.isCustomEndpoint {
+            guard let rawURL = target.trimmedCustomBaseURL,
+                  let normalizedURL = ProviderEndpointURL.normalizeBaseURL(rawURL),
+                  let modelID = target.trimmedModelOverride
+            else {
+                return nil
+            }
+            let override = ParallelEndpointOverride(
+                entryID: ModelRouteTarget.customVisionEndpointEntryUUID,
+                baseURL: normalizedURL,
+                apiKeyAccount: KeychainSecretStore.visionRouteAPIKeyAccount,
+                providerKind: target.customProviderKind ?? .openAICompatible,
+                displayName: target.customDisplayName
+            )
+            return ModelSlotProvider(
+                inner: DedicatedVisionAnchorProvider(),
+                modelOverride: modelID,
+                endpointOverride: override,
+                explicitVisionEnabled: true,
+                overrideSession: session,
+                overrideSecretStore: secretStore
+            )
+        }
+
+        guard let base = registry.providers.first(where: { $0.id == target.providerID && $0.isConfigured }) else {
+            return nil
+        }
+        // Hard invariant: .localCLI (ACP) can NEVER be resolved as a Vision/VLM provider.
+        guard base.category != .localCLI, base.supportsVisionImageInput, base.acceptsMarkdownInput else {
+            return nil
+        }
+        if let override = target.trimmedModelOverride {
+            return ModelSlotProvider(
+                inner: base,
+                modelOverride: override,
+                explicitVisionEnabled: true
+            )
+        }
+        let effectiveModel = VisionCapabilityChecker.modelID(for: base)
+        if VisionCapabilityChecker.supportsVision(provider: base, modelID: effectiveModel, metadataService: metadataService) {
+            return base
+        }
+        // User explicitly assigned this non-CLI provider to the Vision tier: mark explicitVisionEnabled
+        // so custom gateway model aliases (e.g. xop35qwen2b) are never blocked by heuristic name checks.
+        return ModelSlotProvider(
+            inner: base,
+            modelOverride: effectiveModel,
+            explicitVisionEnabled: true
+        )
     }
 
     @MainActor
@@ -316,10 +470,22 @@ enum ModelTierRouter {
         in registry: TranslationProviderRegistry,
         requireLLM: Bool
     ) -> (any TranslationProvider)? {
-        if let enabled = registry.enabledSlots.first(where: { (!requireLLM || $0.acceptsMarkdownInput) && $0.isConfigured }) {
-            return enabled
+        let isEligible: (any TranslationProvider) -> Bool = { provider in
+            (!requireLLM || provider.acceptsMarkdownInput) && provider.isConfigured
         }
-        return registry.providers.first(where: { (!requireLLM || $0.acceptsMarkdownInput) && $0.isConfigured })
+        // 1. Prefer enabled non-localCLI slots (Custom / OpenAI-compatible / Anthropic / Ollama / LM Studio).
+        if let nonCLIEnabled = registry.enabledSlots.first(where: { isEligible($0) && $0.category != .localCLI }) {
+            return nonCLIEnabled
+        }
+        // 2. Then any configured non-localCLI provider.
+        if let nonCLIProvider = registry.providers.first(where: { isEligible($0) && $0.category != .localCLI }) {
+            return nonCLIProvider
+        }
+        // 3. Only fall back to localCLI (ACP) when no non-CLI provider is configured.
+        if let cliEnabled = registry.enabledSlots.first(where: isEligible) {
+            return cliEnabled
+        }
+        return registry.providers.first(where: isEligible)
     }
 
     /// Configured providers suitable for concurrent one-click「+ 对比翻译」chips.

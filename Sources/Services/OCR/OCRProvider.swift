@@ -14,6 +14,7 @@ enum OCREngineKind: String, Sendable, Equatable, Codable {
     case gatewayRapidOCR
     case gatewayCustom
     case remoteGateway
+    case vlmModel
 
     var displayName: String {
         switch self {
@@ -21,11 +22,17 @@ enum OCREngineKind: String, Sendable, Equatable, Codable {
         case .gatewayIndra: String(localized: "Indra 网关")
         case .gatewayRapidOCR: String(localized: "RapidOCR 网关")
         case .gatewayCustom, .remoteGateway: String(localized: "自有网关 OCR")
+        case .vlmModel: String(localized: "VLM 模型 OCR")
         }
     }
 
     var isSelfHostedGateway: Bool {
-        self != .appleVision
+        switch self {
+        case .gatewayIndra, .gatewayRapidOCR, .gatewayCustom, .remoteGateway:
+            return true
+        case .appleVision, .vlmModel:
+            return false
+        }
     }
 }
 
@@ -147,17 +154,23 @@ struct OCRResult: Sendable, Equatable {
     let engine: OCREngineKind
     let durationMs: Int
     let fallbackNotice: String?
+    let endpointURL: String?
+    let modelLabel: String?
 
     init(
         text: String,
         engine: OCREngineKind,
         durationMs: Int,
-        fallbackNotice: String? = nil
+        fallbackNotice: String? = nil,
+        endpointURL: String? = nil,
+        modelLabel: String? = nil
     ) {
         self.text = text
         self.engine = engine
         self.durationMs = durationMs
         self.fallbackNotice = fallbackNotice
+        self.endpointURL = endpointURL
+        self.modelLabel = modelLabel
     }
 
     var trimmedText: String {

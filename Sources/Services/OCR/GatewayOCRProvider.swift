@@ -5,11 +5,13 @@ import Foundation
 enum OCRRoutingStrategy: String, CaseIterable, Codable, Sendable, Defaults.Serializable {
     case appleVisionOnly
     case gatewayFirst
+    case vlmFirst
 
     var displayName: String {
         switch self {
         case .appleVisionOnly: String(localized: "仅本地 Apple Vision（默认零外发）")
         case .gatewayFirst: String(localized: "自有网关优先（失败自动回退本地 Vision）")
+        case .vlmFirst: String(localized: "自定义 VLM 模型 OCR（公式/表格/复杂排版，失败回退本地 Vision）")
         }
     }
 }

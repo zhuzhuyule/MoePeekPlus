@@ -99,6 +99,10 @@ enum PopupPanelResizeGeometry: Sendable {
 
     /// Computes the resized frame from `initialFrame` and screen-space mouse deltas (`deltaX`, `deltaY`),
     /// anchoring the opposite edge/corner cleanly and clamping strictly within `[minSize, maxSize]` and `visibleFrame`.
+    private static func finiteOr(_ value: CGFloat, fallback: CGFloat) -> CGFloat {
+        value.isFinite ? value : fallback
+    }
+
     static func resizedFrame(
         initialFrame: NSRect,
         region: PopupResizeRegion,
@@ -109,7 +113,36 @@ enum PopupPanelResizeGeometry: Sendable {
         visibleFrame: NSRect,
         screenPadding: CGFloat = defaultScreenPadding
     ) -> NSRect {
-        let padding = max(0, screenPadding)
+        let fallbackVisible = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visibleFrameValid = visibleFrame.origin.x.isFinite
+            && visibleFrame.origin.y.isFinite
+            && visibleFrame.size.width.isFinite
+            && visibleFrame.size.height.isFinite
+            && visibleFrame.size.width > 0
+            && visibleFrame.size.height > 0
+        let visibleFrame = visibleFrameValid ? visibleFrame : fallbackVisible
+
+        let minW = max(0, finiteOr(minSize.width, fallback: 280))
+        let minH = max(0, finiteOr(minSize.height, fallback: 200))
+        let minSize = CGSize(width: minW, height: minH)
+
+        let maxW = max(minW, finiteOr(maxSize.width, fallback: max(minW, visibleFrame.width)))
+        let maxH = max(minH, finiteOr(maxSize.height, fallback: max(minH, visibleFrame.height)))
+        let maxSize = CGSize(width: maxW, height: maxH)
+
+        let initX = finiteOr(initialFrame.origin.x, fallback: visibleFrame.minX)
+        let initY = finiteOr(initialFrame.origin.y, fallback: visibleFrame.minY)
+        let initW = initialFrame.size.width.isFinite && initialFrame.size.width > 0
+            ? initialFrame.size.width
+            : minW
+        let initH = initialFrame.size.height.isFinite && initialFrame.size.height > 0
+            ? initialFrame.size.height
+            : minH
+        let initialFrame = NSRect(x: initX, y: initY, width: initW, height: initH)
+
+        let deltaX = finiteOr(deltaX, fallback: 0)
+        let deltaY = finiteOr(deltaY, fallback: 0)
+        let padding = max(0, finiteOr(screenPadding, fallback: defaultScreenPadding))
         let safeMinX: CGFloat
         let safeMaxX: CGFloat
         if visibleFrame.width > 2 * padding {

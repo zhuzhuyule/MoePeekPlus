@@ -122,6 +122,7 @@ final class KeychainSecretStore: @unchecked Sendable {
     static let ocrGatewayTokenAccount = "ocr_gateway_token"
     static let openAITTSAPIKeyAccount = "tts_openai_apiKey"
     static let translationRouteAPIKeyAccount = "model_route_translation_custom_apiKey"
+    static let visionRouteAPIKeyAccount = "model_route_vision_custom_apiKey"
 
     static var isRunningTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil

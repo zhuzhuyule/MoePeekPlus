@@ -19,6 +19,7 @@ struct OpenAIConfigFields: View {
     @State private var modelText: String
     @State private var parallelEntriesState: [ParallelModelEntry]
     @State private var systemPromptText: String
+    @State private var supportsVisionState: Bool
     private let metaService = ModelMetadataService.shared
 
     init(provider: OpenAICompatibleProvider, compact: Bool = false) {
@@ -34,6 +35,7 @@ struct OpenAIConfigFields: View {
         self._modelText = State(initialValue: Defaults[provider.modelKey])
         self._parallelEntriesState = State(initialValue: initialEntries)
         self._systemPromptText = State(initialValue: Defaults[provider.systemPromptKey])
+        self._supportsVisionState = State(initialValue: Defaults[provider.supportsVisionKey])
     }
 
     private var model: Binding<String> {
@@ -68,6 +70,27 @@ struct OpenAIConfigFields: View {
                 systemPromptText = newValue
                 if Defaults[provider.systemPromptKey] != newValue {
                     Defaults[provider.systemPromptKey] = newValue
+                }
+            }
+        )
+    }
+
+    private var supportsVisionBinding: Binding<Bool> {
+        Binding(
+            get: { supportsVisionState },
+            set: { newValue in
+                supportsVisionState = newValue
+                if Defaults[provider.supportsVisionKey] != newValue {
+                    Defaults[provider.supportsVisionKey] = newValue
+                }
+                if provider.isCustom {
+                    var defs = Defaults[.customProviders]
+                    if let idx = defs.firstIndex(where: { $0.id == provider.id }),
+                       defs[idx].supportsVision != newValue
+                    {
+                        defs[idx].supportsVision = newValue
+                        Defaults[.customProviders] = defs
+                    }
                 }
             }
         )
@@ -180,6 +203,8 @@ struct OpenAIConfigFields: View {
             parallelEntriesState = provider.migrateLegacyParallelModelsIfNeeded()
             let storedPrompt = Defaults[provider.systemPromptKey]
             if systemPromptText != storedPrompt { systemPromptText = storedPrompt }
+            let storedVision = Defaults[provider.supportsVisionKey]
+            if supportsVisionState != storedVision { supportsVisionState = storedVision }
         }
         .onDisappear {
             flushAPIKeyPersist(for: activeProvider)
@@ -196,6 +221,9 @@ struct OpenAIConfigFields: View {
         }
         .onReceive(Defaults.publisher(provider.systemPromptKey).map(\.newValue)) { newValue in
             if systemPromptText != newValue { systemPromptText = newValue }
+        }
+        .onReceive(Defaults.publisher(provider.supportsVisionKey).map(\.newValue)) { newValue in
+            if supportsVisionState != newValue { supportsVisionState = newValue }
         }
         .task(id: provider.id) {
             guard !compact else { return }
@@ -291,6 +319,20 @@ struct OpenAIConfigFields: View {
                         .foregroundStyle(LightThemeTokens.fallbackBannerText)
                         .font(.caption)
                         .lineLimit(2)
+                }
+            }
+
+            if !compact {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("支持视觉识图（VLM）", isOn: supportsVisionBinding)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Text("适用于网关别名或自定义多模态模型；关闭时按模型名自动识别。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 

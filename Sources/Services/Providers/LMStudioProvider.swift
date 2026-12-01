@@ -21,6 +21,7 @@ struct LMStudioProvider: ParallelModelProvider {
         "provider_lmstudio_systemPrompt",
         default: ActionPromptTemplates.defaultTranslationSystemPrompt
     )
+    let supportsVisionKey = Defaults.Key<Bool>("provider_lmstudio_supportsVision", default: false)
 
     var resolvedBaseURL: String {
         ProviderEndpointURL.normalizeBaseURL(Defaults[baseURLKey])

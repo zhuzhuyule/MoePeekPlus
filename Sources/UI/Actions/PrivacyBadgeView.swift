@@ -72,7 +72,7 @@ enum PrivacyBadgeKind: Equatable, Sendable {
         }
     }
 
-    static func forOCREngine(_ engine: OCREngineKind) -> PrivacyBadgeKind {
+    static func forOCREngine(_ engine: OCREngineKind, endpointURL: String? = nil) -> PrivacyBadgeKind {
         switch engine {
         case .appleVision:
             return .localVision
@@ -82,7 +82,35 @@ enum PrivacyBadgeKind: Equatable, Sendable {
             return .selfHostedGateway(label: String(localized: "自有网关 · RapidOCR"))
         case .gatewayCustom, .remoteGateway:
             return .selfHostedGateway(label: String(localized: "自有网关"))
+        case .vlmModel:
+            if let endpointURL = endpointURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !endpointURL.isEmpty
+            {
+                if ProviderEndpointURL.isLoopbackHost(endpointURL) {
+                    return .localModel
+                }
+                if ProviderEndpointURL.isSelfHostedOrPrivateEndpoint(endpointURL) {
+                    return .selfHostedGateway(label: String(localized: "自有网关 · VLM"))
+                }
+            }
+            return .vlmImageOutbound
         }
+    }
+
+    @MainActor
+    static func endpointURL(for provider: (any TranslationProvider)?) -> String? {
+        if let slot = provider as? ModelSlotProvider,
+           let effectiveURL = slot.effectiveBaseURL
+        {
+            return effectiveURL
+        }
+        let base: (any TranslationProvider)? = (provider as? ModelSlotProvider)?.inner ?? provider
+        if let ollama = base as? OllamaProvider { return Defaults[ollama.baseURLKey] }
+        if let lmStudio = base as? LMStudioProvider { return Defaults[lmStudio.baseURLKey] }
+        if let openAI = base as? OpenAICompatibleProvider { return Defaults[openAI.baseURLKey] }
+        if let anthropic = base as? AnthropicProvider { return Defaults[anthropic.baseURLKey] }
+        if let deeplx = base as? DeepLXProvider { return Defaults[deeplx.baseURLKey] }
+        return nil
     }
 
     static func forEndpointURL(_ baseURL: String, isVLMDirect: Bool = false) -> PrivacyBadgeKind {

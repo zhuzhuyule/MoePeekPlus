@@ -24,11 +24,12 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
     let enabledModelsKey: Defaults.Key<Set<String>>
     let parallelEntriesKey: Defaults.Key<[ParallelModelEntry]>
     let systemPromptKey: Defaults.Key<String>
+    let supportsVisionKey: Defaults.Key<Bool>
     let apiKeyKey: Defaults.Key<String>
     let guideURL: String?
 
     /// All UserDefaults suffixes used by this provider type.
-    private static let defaultsSuffixes = ["baseURL", "apiKey", "model", "enabledModels", "parallelEntries", "systemPrompt"]
+    private static let defaultsSuffixes = ["baseURL", "apiKey", "model", "enabledModels", "parallelEntries", "systemPrompt", "supportsVision"]
 
     /// Remove all UserDefaults keys associated with the given provider id.
     /// Uses `UserDefaults.standard` directly because the Defaults library
@@ -54,6 +55,7 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
         iconAssetName: String? = nil,
         defaultBaseURL: String,
         defaultModel: String,
+        defaultSupportsVision: Bool = false,
         guideURL: String? = nil,
         isCustom: Bool = false,
         extraHeaders: [String: String]? = nil
@@ -72,6 +74,7 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
             "provider_\(id)_systemPrompt",
             default: ActionPromptTemplates.defaultTranslationSystemPrompt
         )
+        self.supportsVisionKey = .init("provider_\(id)_supportsVision", default: defaultSupportsVision)
         self.apiKeyKey = .init("provider_\(id)_apiKey", default: "")
         self.guideURL = guideURL
     }
@@ -84,6 +87,7 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
             iconAssetName: nil,
             defaultBaseURL: definition.defaultBaseURL,
             defaultModel: definition.defaultModel,
+            defaultSupportsVision: definition.supportsVision,
             isCustom: true,
             extraHeaders: nil
         )

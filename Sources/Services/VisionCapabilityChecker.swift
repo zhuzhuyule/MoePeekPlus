@@ -23,15 +23,49 @@ enum VisionCapabilityChecker {
         return provider.id
     }
 
-    /// Provider-aware pre-flight vision check: rejects providers that cannot accept binary
-    /// screenshot payloads (such as Phase 3 text-only `.localCLI` ACP agents) before checking `modelID`.
+    /// Unified Defaults key for a provider's explicit VLM (vision) capability override.
+    static func supportsVisionKey(for providerID: String) -> Defaults.Key<Bool> {
+        Defaults.Key<Bool>("provider_\(providerID)_supportsVision", default: false)
+    }
+
+    /// Returns whether `provider` has an explicit user-confirmed vision/VLM override enabled.
+    /// Hard-blocks `.localCLI` (ACP) providers regardless of any flag or wrapper.
+    @MainActor
+    static func isExplicitVisionEnabled(for provider: any TranslationProvider) -> Bool {
+        guard provider.category != .localCLI, provider.supportsVisionImageInput else { return false }
+        if let slot = provider as? ModelSlotProvider {
+            guard slot.inner.category != .localCLI else { return false }
+            if slot.explicitVisionEnabled {
+                return true
+            }
+            return isExplicitVisionEnabled(for: slot.inner)
+        }
+        if let openAI = provider as? OpenAICompatibleProvider {
+            return Defaults[openAI.supportsVisionKey]
+        }
+        if let parallel = provider as? any ParallelModelProvider {
+            return Defaults[parallel.supportsVisionKey]
+        }
+        return Defaults[supportsVisionKey(for: provider.configurationID)]
+    }
+
+    /// Provider-aware pre-flight vision check:
+    /// 1. Hard-rejects `.localCLI` (ACP) and non-image providers (unbypassable).
+    /// 2. Immediately allows providers with explicit VLM toggle or explicit Vision-tier routing.
+    /// 3. Falls back to `ModelMetadataService` + offline `heuristicSupportsVision(modelID:)`.
     @MainActor
     static func supportsVision(
         provider: any TranslationProvider,
         modelID: String,
         metadataService: ModelMetadataService = .shared
     ) -> Bool {
-        guard provider.supportsVisionImageInput else { return false }
+        guard provider.category != .localCLI, provider.supportsVisionImageInput else { return false }
+        if let slot = provider as? ModelSlotProvider, slot.inner.category == .localCLI {
+            return false
+        }
+        if isExplicitVisionEnabled(for: provider) {
+            return true
+        }
         return supportsVision(modelID: modelID, metadataService: metadataService)
     }
 
@@ -146,7 +180,8 @@ enum VisionCapabilityChecker {
         return false
     }
 
-    /// Finds all configured LLM providers in `registry` whose active model supports vision.
+    /// Finds all configured non-`.localCLI` LLM/custom providers in `registry` whose active model
+    /// supports vision (via explicit VLM switch, metadata, or heuristic).
     @MainActor
     static func configuredVisionProviders(
         in registry: TranslationProviderRegistry,
@@ -155,13 +190,20 @@ enum VisionCapabilityChecker {
         var candidates: [any TranslationProvider] = []
         var seenIDs = Set<String>()
 
-        // Prefer enabled slots first, then all configured LLM/custom providers.
+        // Prefer enabled non-CLI slots first, then all configured non-CLI LLM/custom providers.
         let orderedPool: [any TranslationProvider] = registry.enabledSlots + registry.providers
         for provider in orderedPool {
-            guard provider.acceptsMarkdownInput, provider.supportsVisionImageInput, provider.isConfigured else { continue }
+            guard provider.category != .localCLI,
+                  provider.acceptsMarkdownInput,
+                  provider.supportsVisionImageInput,
+                  provider.isConfigured
+            else { continue }
+            if let slot = provider as? ModelSlotProvider, slot.inner.category == .localCLI {
+                continue
+            }
             guard !seenIDs.contains(provider.id) else { continue }
             let model = modelID(for: provider)
-            if supportsVision(modelID: model, metadataService: metadataService) {
+            if supportsVision(provider: provider, modelID: model, metadataService: metadataService) {
                 seenIDs.insert(provider.id)
                 candidates.append(provider)
             }

@@ -1025,24 +1025,33 @@ final class TranslationCoordinator {
     }
 
     func startAskSummary(forceRefresh: Bool = false) {
-        let resolution = resolveActionLLMResolution(tier: askTier, allowAskOverride: true)
-        tierFallbackNotice = resolution.fallbackNotice
-        guard let provider = resolution.provider else {
-            askModelName = ""
-            visionGuardState = nil
-            askSummaryState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
-            return
-        }
-
-        let modelID = VisionCapabilityChecker.modelID(for: provider)
-        askModelName = "\(provider.displayName) · \(modelID)"
-
         if askInputMode == .vlmDirect {
             guard let screenshot = capturedScreenshot else {
                 askInputMode = .ocrToLLM
                 startAskSummary(forceRefresh: forceRefresh)
                 return
             }
+
+            let resolution = resolveAskVisionResolution()
+            tierFallbackNotice = resolution.fallbackNotice
+
+            guard let provider = resolution.provider else {
+                cancelAskTask()
+                let textFallback = resolveActionLLMResolution(tier: askTier, allowAskOverride: false).provider
+                let fallbackModelID = textFallback.map { VisionCapabilityChecker.modelID(for: $0) } ?? ""
+                askModelName = textFallback.map { Self.formattedAskModelName(provider: $0, modelID: fallbackModelID) } ?? ""
+                visionGuardState = VisionGuardState(
+                    currentProviderName: textFallback?.displayName ?? String(localized: "未配置视觉模型"),
+                    currentModelID: fallbackModelID,
+                    availableVisionProviders: [],
+                    hasOCRText: !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+                askSummaryState = .idle
+                return
+            }
+
+            let modelID = VisionCapabilityChecker.modelID(for: provider)
+            askModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
 
             // Pre-flight non-vision guard: 0 network requests / 0 subprocess spawns when provider or model lacks vision support!
             if !VisionCapabilityChecker.supportsVision(provider: provider, modelID: modelID, metadataService: metadataService) {
@@ -1100,6 +1109,18 @@ final class TranslationCoordinator {
         }
 
         // OCR -> LLM text mode
+        let resolution = resolveActionLLMResolution(tier: askTier, allowAskOverride: true)
+        tierFallbackNotice = resolution.fallbackNotice
+        guard let provider = resolution.provider else {
+            askModelName = ""
+            visionGuardState = nil
+            askSummaryState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
+            return
+        }
+
+        let modelID = VisionCapabilityChecker.modelID(for: provider)
+        askModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
+
         visionGuardState = nil
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -1144,9 +1165,16 @@ final class TranslationCoordinator {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
 
-        let resolution = resolveActionLLMResolution(tier: askTier, allowAskOverride: true)
+        let isVLMDirect = askInputMode == .vlmDirect && capturedScreenshot != nil
+        let resolution = isVLMDirect
+            ? resolveAskVisionResolution()
+            : resolveActionLLMResolution(tier: askTier, allowAskOverride: true)
         tierFallbackNotice = resolution.fallbackNotice
         guard let provider = resolution.provider else {
+            if isVLMDirect {
+                startAskSummary()
+                return
+            }
             askTurns.append(AskTurn(
                 question: question,
                 answer: .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务。"))
@@ -1155,7 +1183,7 @@ final class TranslationCoordinator {
         }
 
         let modelID = VisionCapabilityChecker.modelID(for: provider)
-        askModelName = "\(provider.displayName) · \(modelID)"
+        askModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
 
         let imagePayload: Data?
         let systemPrompt: String
@@ -1165,7 +1193,7 @@ final class TranslationCoordinator {
             return (turn.question, text)
         }
 
-        if askInputMode == .vlmDirect, let screenshot = capturedScreenshot {
+        if isVLMDirect, let screenshot = capturedScreenshot {
             if !VisionCapabilityChecker.supportsVision(provider: provider, modelID: modelID, metadataService: metadataService) {
                 startAskSummary()
                 return
@@ -1533,9 +1561,37 @@ final class TranslationCoordinator {
         )
     }
 
+    func resolveAskVisionResolution() -> ModelTierResolution {
+        if let overrideID = askProviderOverrideID {
+            if let slot = registry.enabledSlots.first(where: { $0.id == overrideID && $0.isConfigured }) {
+                return ModelTierResolution(provider: slot, resolvedTier: .vision, didFallback: false, fallbackNotice: nil)
+            }
+            if let direct = registry.providers.first(where: { $0.id == overrideID && $0.isConfigured }) {
+                return ModelTierResolution(provider: direct, resolvedTier: .vision, didFallback: false, fallbackNotice: nil)
+            }
+        }
+        return ModelTierRouter.resolveVision(
+            config: modelTierConfigProvider(),
+            in: registry,
+            metadataService: metadataService
+        )
+    }
+
     func resolveActionLLMProvider(allowAskOverride: Bool) -> (any TranslationProvider)? {
+        if allowAskOverride, askInputMode == .vlmDirect, capturedScreenshot != nil {
+            return resolveAskVisionResolution().provider
+        }
         let tier = allowAskOverride ? askTier : explainTier
         return resolveActionLLMResolution(tier: tier, allowAskOverride: allowAskOverride).provider
+    }
+
+    private static func formattedAskModelName(provider: any TranslationProvider, modelID: String) -> String {
+        let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else { return provider.displayName }
+        if provider.displayName.hasSuffix(" · \(trimmedModel)") || provider.displayName == trimmedModel {
+            return provider.displayName
+        }
+        return "\(provider.displayName) · \(trimmedModel)"
     }
 
     private func streamIntoExplain(

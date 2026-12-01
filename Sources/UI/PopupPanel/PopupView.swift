@@ -1046,6 +1046,7 @@ private struct ResizeGripView: View {
                             panel.finishUserResize(region: .bottomRight, initialFrame: initial)
                         } else {
                             panel.isUserResizing = false
+                            panel.suppressNextMoveSave = 0
                         }
                         if abs(panel.frame.height - (dragStartFrame?.height ?? panel.frame.height)) > 4 {
                             panel.manualResizeGeneration = translationGeneration
@@ -1056,7 +1057,12 @@ private struct ResizeGripView: View {
                     dragStartFrame = nil
                 }
         )
-        .onDisappear { panel?.isUserResizing = false }
+        .onDisappear {
+            if panel?.isUserResizing == true {
+                panel?.suppressNextMoveSave = 0
+            }
+            panel?.isUserResizing = false
+        }
         .onHover { hovering in
             isHovering = hovering
             if hovering {

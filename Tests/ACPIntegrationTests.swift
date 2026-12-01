@@ -1604,7 +1604,18 @@ final class ACPIntegrationTests: XCTestCase {
                 providerKind: .openAICompatible
             )
         )
-        XCTAssertTrue(overrideSlot.supportsVisionImageInput, "Slot with HTTP endpoint override supports vision")
+        XCTAssertFalse(overrideSlot.supportsVisionImageInput, "Phase 4 hardening: slot wrapping .localCLI MUST remain non-vision even with HTTP endpointOverride")
+        let nonCLIOverrideSlot = ModelSlotProvider(
+            inner: OpenAICompatibleProvider(id: "openai", displayName: "OpenAI", defaultBaseURL: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini"),
+            modelOverride: "gpt-4o",
+            endpointOverride: ParallelEndpointOverride(
+                entryID: UUID(),
+                baseURL: "https://api.example.com/v1",
+                apiKeyAccount: "test-override-account",
+                providerKind: .openAICompatible
+            )
+        )
+        XCTAssertTrue(nonCLIOverrideSlot.supportsVisionImageInput, "Slot wrapping non-CLI provider with HTTP endpoint override supports vision")
         let req = try overrideSlot.buildOverrideRequest(text: "hello", sourceLang: "en", targetLang: "zh-Hans")
         let body = try XCTUnwrap(req.httpBody)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])

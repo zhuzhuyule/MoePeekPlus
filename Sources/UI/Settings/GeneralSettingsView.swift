@@ -6,6 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct GeneralSettingsView: View {
+    var registry: TranslationProviderRegistry? = nil
     @Default(.isAutoDetectEnabled) private var isAutoDetectEnabled
     @Default(.textDetectionMode) private var textDetectionMode
     @Default(.triggerActivationMode) private var triggerActivationMode
@@ -25,6 +26,8 @@ struct GeneralSettingsView: View {
     @Default(.ocrRoutingStrategy) private var ocrRoutingStrategy
     @Default(.ocrGatewayPreset) private var ocrGatewayPreset
     @Default(.ocrGatewayCustomURL) private var ocrGatewayCustomURL
+    @Default(.modelRouteVision) private var modelRouteVision
+    @Default(.customProviders) private var customProviders
     @State private var ocrGatewayToken: String = KeychainSecretStore.shared.secret(
         forKey: KeychainSecretStore.ocrGatewayTokenAccount,
         legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
@@ -52,6 +55,7 @@ struct GeneralSettingsView: View {
 
     enum OCREngineSelection: String, CaseIterable, Identifiable, Sendable {
         case appleVision
+        case vlmModel
         case indra
         case rapidOCR
         case custom
@@ -61,6 +65,7 @@ struct GeneralSettingsView: View {
         var displayName: String {
             switch self {
             case .appleVision: String(localized: "Apple Vision（本机默认）")
+            case .vlmModel: String(localized: "自定义视觉模型（VLM OCR）")
             case .indra: String(localized: "Indra OCR（gw.ause.cc）")
             case .rapidOCR: String(localized: "RapidOCR（gw.ause.cc）")
             case .custom: String(localized: "自定义 OCR 网关")
@@ -68,17 +73,24 @@ struct GeneralSettingsView: View {
         }
 
         static func resolve(strategy: OCRRoutingStrategy, preset: OCRGatewayPreset) -> OCREngineSelection {
-            guard strategy == .gatewayFirst else { return .appleVision }
-            switch preset {
-            case .indra: return .indra
-            case .rapidOCR: return .rapidOCR
-            case .custom: return .custom
+            switch strategy {
+            case .appleVisionOnly:
+                return .appleVision
+            case .vlmFirst:
+                return .vlmModel
+            case .gatewayFirst:
+                switch preset {
+                case .indra: return .indra
+                case .rapidOCR: return .rapidOCR
+                case .custom: return .custom
+                }
             }
         }
 
         var routingTarget: (strategy: OCRRoutingStrategy, preset: OCRGatewayPreset?) {
             switch self {
             case .appleVision: (.appleVisionOnly, nil)
+            case .vlmModel: (.vlmFirst, nil)
             case .indra: (.gatewayFirst, .indra)
             case .rapidOCR: (.gatewayFirst, .rapidOCR)
             case .custom: (.gatewayFirst, .custom)
@@ -330,7 +342,8 @@ struct GeneralSettingsView: View {
                     .frame(width: 240)
                 }
 
-                if ocrRoutingStrategy == .gatewayFirst {
+                switch ocrRoutingStrategy {
+                case .gatewayFirst:
                     VStack(alignment: .leading, spacing: 4) {
                         Text("网关 Token（Keychain）")
                             .font(.system(size: 12, weight: .semibold))
@@ -399,7 +412,10 @@ struct GeneralSettingsView: View {
                                 }
                             }
                     }
-                } else {
+                case .vlmFirst:
+                    vlmOCRStatusView
+
+                case .appleVisionOnly:
                     Text("当前仅使用本机 Apple Vision，截图零网络外发。")
                         .font(.system(size: 11))
                         .foregroundStyle(LightThemeTokens.textSecondary)
@@ -573,6 +589,65 @@ struct GeneralSettingsView: View {
         .onDisappear {
             flushOCRTokenPersist()
         }
+    }
+
+    @ViewBuilder
+    private var vlmOCRStatusView: some View {
+        let _ = modelRouteVision
+        let _ = customProviders
+        let resolvedProvider: (any TranslationProvider)? = {
+            guard let registry else { return nil }
+            return ModelTierRouter.resolveVision(
+                config: ModelTierConfig.fromDefaults(),
+                in: registry
+            ).provider
+        }()
+
+        VStack(alignment: .leading, spacing: 6) {
+            if let provider = resolvedProvider {
+                let modelID = VisionCapabilityChecker.modelID(for: provider)
+                let label = (!modelID.isEmpty && !provider.displayName.hasSuffix(" · \(modelID)") && provider.displayName != modelID)
+                    ? "\(provider.displayName) · \(modelID)"
+                    : provider.displayName
+                let endpoint = PrivacyBadgeKind.endpointURL(for: provider)
+                HStack(spacing: 8) {
+                    Image(systemName: "eye.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                    Text("当前视觉模型：\(label)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    PrivacyBadgeView(kind: PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL: endpoint))
+                }
+                Text("将使用「视觉识图档」配置的 VLM 模型提取纯文字、表格与 LaTeX 公式（绝不调用本地 CLI）；若超时或失败，将自动无缝回退至本机 Apple Vision。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+            } else {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                        .padding(.top, 1)
+                    Text("尚未检测到可用的视觉模型。请在「服务商」为模型勾选「支持视觉识图（VLM）」，或在「模型分档 → 视觉识图档」配置独立接口；未配置时将自动回退至本机 Apple Vision。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(resolvedProvider != nil ? LightThemeTokens.subtleSurface : LightThemeTokens.fallbackBannerBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(resolvedProvider != nil ? LightThemeTokens.cardBorder : LightThemeTokens.fallbackBannerBorder, lineWidth: 1)
+        )
     }
 
     private func scheduleOCRTokenPersist() {

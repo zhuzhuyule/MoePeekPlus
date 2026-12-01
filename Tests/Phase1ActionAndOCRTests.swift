@@ -171,7 +171,24 @@ struct Phase1ActionAndOCRTests {
         let outcome = await coordinator.performPureOCR(silentCopyPreferred: false)
         #expect(outcome == .presentPopup)
 
-        // Switch to Ask -> VLM Direct while DeepSeek (text-only) is active: MUST send 0 requests!
+        // Phase 4 Vision decoupling:
+        // (1) When only a non-vision provider is configured, VLM Direct triggers VisionGuard with 0 requests.
+        let textOnlyCoordinator = makeCoordinator(
+            providers: [textOnlyProvider],
+            enabledIDs: ["deepseek"],
+            captureScreenshot: { screenshot },
+            ocrProvider: StubOCRProvider(result: OCRResult(text: "Revenue Q4", engine: .appleVision, durationMs: 42))
+        )
+        _ = await textOnlyCoordinator.performPureOCR(silentCopyPreferred: false)
+        textOnlyCoordinator.handoffFromPureOCR(to: .ask, forceVLMDirect: true)
+        #expect(textOnlyProvider.callCount == 0)
+        let lonelyGuard = try #require(textOnlyCoordinator.visionGuardState)
+        #expect(lonelyGuard.currentModelID == "deepseek-chat")
+        #expect(lonelyGuard.hasOCRText)
+
+        // (2) When a non-vision provider is explicitly overridden for Ask VLM Direct while a vision provider exists,
+        //     VisionGuard blocks network with 0 calls and offers 1-click switch to the vision provider.
+        coordinator.selectVisionProvider(id: "deepseek")
         coordinator.handoffFromPureOCR(to: .ask, forceVLMDirect: true)
         #expect(textOnlyProvider.callCount == 0)
         #expect(visionProvider.callCount == 0)

@@ -1,10 +1,12 @@
 import Defaults
 import Foundation
 
-/// Routes screenshot OCR between local Apple Vision (default, zero network) and optional
-/// self-hosted OCR gateways (Indra / RapidOCR / Custom) with automatic fallback to Apple Vision.
+/// Routes screenshot OCR between local Apple Vision (default, zero network), optional
+/// self-hosted OCR gateways (Indra / RapidOCR / Custom), and optional custom VLM Model OCR,
+/// with automatic graceful fallback to Apple Vision.
 struct OCRServiceRouter: OCRProvider {
     private let localProvider: any OCRProvider
+    private let vlmProvider: (any OCRProvider)?
     private let strategyProvider: @Sendable () -> OCRRoutingStrategy
     private let presetProvider: @Sendable () -> OCRGatewayPreset
     private let customURLProvider: @Sendable () -> String
@@ -14,6 +16,7 @@ struct OCRServiceRouter: OCRProvider {
 
     init(
         localProvider: any OCRProvider = AppleVisionOCRProvider(),
+        vlmProvider: (any OCRProvider)? = nil,
         strategyProvider: @escaping @Sendable () -> OCRRoutingStrategy = { Defaults[.ocrRoutingStrategy] },
         presetProvider: @escaping @Sendable () -> OCRGatewayPreset = { Defaults[.ocrGatewayPreset] },
         customURLProvider: @escaping @Sendable () -> String = { Defaults[.ocrGatewayCustomURL] },
@@ -27,6 +30,7 @@ struct OCRServiceRouter: OCRProvider {
         session: URLSession = translationURLSession
     ) {
         self.localProvider = localProvider
+        self.vlmProvider = vlmProvider
         self.strategyProvider = strategyProvider
         self.presetProvider = presetProvider
         self.customURLProvider = customURLProvider
@@ -41,40 +45,72 @@ struct OCRServiceRouter: OCRProvider {
             return .appleVision
         case .gatewayFirst:
             return presetProvider().engineKind
+        case .vlmFirst:
+            return .vlmModel
         }
     }
 
     func recognize(screenshot: CapturedScreenshot) async throws -> OCRResult {
-        let strategy = strategyProvider()
-        guard strategy == .gatewayFirst else {
+        switch strategyProvider() {
+        case .appleVisionOnly:
             return try await localProvider.recognize(screenshot: screenshot)
-        }
 
-        let preset = presetProvider()
-        let endpoint = preset.defaultEndpointURLString ?? customURLProvider()
-        let token = tokenProvider()
-        let gateway = GatewayOCRProvider(
-            endpointURLString: endpoint,
-            engineKind: preset.engineKind,
-            gatewayToken: token,
-            timeoutInterval: gatewayTimeoutInterval,
-            session: session
-        )
-
-        do {
-            return try await gateway.recognize(screenshot: screenshot)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            let localResult = try await localProvider.recognize(screenshot: screenshot)
-            let reason = error.localizedDescription
-            let notice = String(localized: "\(preset.engineKind.displayName)不可用（\(reason)），已自动回退至本地 Apple Vision")
-            return OCRResult(
-                text: localResult.text,
-                engine: localResult.engine,
-                durationMs: localResult.durationMs,
-                fallbackNotice: notice
+        case .gatewayFirst:
+            let preset = presetProvider()
+            let endpoint = preset.defaultEndpointURLString ?? customURLProvider()
+            let token = tokenProvider()
+            let gateway = GatewayOCRProvider(
+                endpointURLString: endpoint,
+                engineKind: preset.engineKind,
+                gatewayToken: token,
+                timeoutInterval: gatewayTimeoutInterval,
+                session: session
             )
+
+            do {
+                return try await gateway.recognize(screenshot: screenshot)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let localResult = try await localProvider.recognize(screenshot: screenshot)
+                let reason = TranslationError.sanitizedErrorMessage(error.localizedDescription, maxLength: 160)
+                let notice = String(localized: "\(preset.engineKind.displayName)不可用（\(reason)），已自动回退至本地 Apple Vision")
+                return OCRResult(
+                    text: localResult.text,
+                    engine: localResult.engine,
+                    durationMs: localResult.durationMs,
+                    fallbackNotice: notice
+                )
+            }
+
+        case .vlmFirst:
+            guard let vlmProvider else {
+                let localResult = try await localProvider.recognize(screenshot: screenshot)
+                let reason = VLMOCRError.noVisionModelConfigured.localizedDescription
+                let notice = String(localized: "VLM 模型 OCR 不可用（\(reason)），已自动回退至本地 Apple Vision")
+                return OCRResult(
+                    text: localResult.text,
+                    engine: localResult.engine,
+                    durationMs: localResult.durationMs,
+                    fallbackNotice: notice
+                )
+            }
+
+            do {
+                return try await vlmProvider.recognize(screenshot: screenshot)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let localResult = try await localProvider.recognize(screenshot: screenshot)
+                let reason = TranslationError.sanitizedErrorMessage(error.localizedDescription, maxLength: 160)
+                let notice = String(localized: "VLM 模型 OCR 不可用（\(reason)），已自动回退至本地 Apple Vision")
+                return OCRResult(
+                    text: localResult.text,
+                    engine: localResult.engine,
+                    durationMs: localResult.durationMs,
+                    fallbackNotice: notice
+                )
+            }
         }
     }
 }

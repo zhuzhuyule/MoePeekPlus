@@ -153,7 +153,9 @@ final class TranslationProviderRegistry {
         var defs = Defaults[.customProviders]
         defs.append(def)
         Defaults[.customProviders] = defs
-        providers.append(OpenAICompatibleProvider(definition: def))
+        let provider = OpenAICompatibleProvider(definition: def)
+        Defaults[provider.supportsVisionKey] = def.supportsVision
+        providers.append(provider)
     }
 
     func removeCustomProvider(id: String) {
