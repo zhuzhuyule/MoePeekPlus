@@ -595,6 +595,9 @@ struct PopupView: View {
                         onShowCopyToast?(String(localized: "已复制"))
                     }
                 },
+                onRecaptureOCR: {
+                    performRecaptureOCR()
+                },
                 onOpenHistory: {
                     onOpenHistory?()
                 },
@@ -640,7 +643,7 @@ struct PopupView: View {
                 }
             }
         }
-        .padding(.bottom, coordinator.activeAction == .ask ? 0 : 8)
+        .padding(.bottom, (coordinator.activeAction == .ask || coordinator.activeAction == .pureOCR) ? 0 : 8)
     }
 
     // MARK: - Translate Slot
@@ -843,19 +846,21 @@ struct PopupView: View {
     private var pureOCRSlotContent: some View {
         PureOCRView(
             coordinator: coordinator,
+            containerWidth: containerWidth,
             onShowCopyToast: { message in
                 onShowCopyToast?(message)
-            },
-            onRecaptureOCR: {
-                Task { @MainActor in
-                    let outcome = await coordinator.performPureOCR()
-                    if case let .silentCopied(count) = outcome {
-                        onShowCopyToast?(String(localized: "已复制 \(count) 字"))
-                        onDismiss?()
-                    }
-                }
             }
         )
+    }
+
+    private func performRecaptureOCR() {
+        Task { @MainActor in
+            let outcome = await coordinator.performPureOCR()
+            if case let .silentCopied(count) = outcome {
+                onShowCopyToast?(String(localized: "已复制 \(count) 字"))
+                onDismiss?()
+            }
+        }
     }
 
     private var compactSourceStrip: some View {

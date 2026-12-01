@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Fixed 30pt single-row 4-slot action bar for the top of the main popup:
-/// `[🌐 翻译] [💡 解释] [💬 询问] [⬚ 纯OCR] | [📋 复制] [🕒] [📌] [⚙]`
+/// `[🌐 翻译] [💡 解释] [💬 询问] [⬚ 纯OCR] | [📋 复制 / 📷] [🕒] [📌] [⚙]`
 /// Adapts cleanly across 280 / 320 / 360 / 380 / 384 / 388 / 420 / 440pt widths
 /// with zero line-wrapping or clipping (P2-02).
 struct ActionSlotBarView: View {
@@ -12,6 +12,7 @@ struct ActionSlotBarView: View {
     let containerWidth: CGFloat
     let onSelectSlot: (PopupActionSlot) -> Void
     let onQuickCopy: () -> Void
+    let onRecaptureOCR: (() -> Void)?
     let onOpenHistory: () -> Void
     let onTogglePin: () -> Void
     let onOpenSettings: () -> Void
@@ -24,6 +25,7 @@ struct ActionSlotBarView: View {
         containerWidth: CGFloat,
         onSelectSlot: @escaping (PopupActionSlot) -> Void,
         onQuickCopy: @escaping () -> Void,
+        onRecaptureOCR: (() -> Void)? = nil,
         onOpenHistory: @escaping () -> Void = {},
         onTogglePin: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void
@@ -35,6 +37,7 @@ struct ActionSlotBarView: View {
         self.containerWidth = containerWidth
         self.onSelectSlot = onSelectSlot
         self.onQuickCopy = onQuickCopy
+        self.onRecaptureOCR = onRecaptureOCR
         self.onOpenHistory = onOpenHistory
         self.onTogglePin = onTogglePin
         self.onOpenSettings = onOpenSettings
@@ -42,6 +45,7 @@ struct ActionSlotBarView: View {
 
     @State private var hoveredSlot: PopupActionSlot?
     @State private var isCopyHovered = false
+    @State private var isRecaptureHovered = false
 
     enum Density: Equatable {
         case full              // >= 430pt: full slot titles + copy text
@@ -55,6 +59,14 @@ struct ActionSlotBarView: View {
         if containerWidth >= 390 { return .fullSlotsIconCopy }
         if containerWidth >= 332 { return .compact }
         return .iconOnly
+    }
+
+    static func showsRecaptureButton(activeSlot: PopupActionSlot, hasRecaptureHandler: Bool) -> Bool {
+        activeSlot == .pureOCR && hasRecaptureHandler
+    }
+
+    private var showsRecaptureButton: Bool {
+        Self.showsRecaptureButton(activeSlot: activeSlot, hasRecaptureHandler: onRecaptureOCR != nil)
     }
 
     private var density: Density {
@@ -83,7 +95,11 @@ struct ActionSlotBarView: View {
                 .fill(LightThemeTokens.cardBorder)
                 .frame(width: 1, height: 14)
 
-            quickCopyButton
+            if showsRecaptureButton, let onRecaptureOCR {
+                recaptureOCRButton(action: onRecaptureOCR)
+            } else {
+                quickCopyButton
+            }
 
             Button(action: onOpenHistory) {
                 Image(systemName: "clock.arrow.circlepath")
@@ -176,6 +192,24 @@ struct ActionSlotBarView: View {
             }
         }
         .help("\(slot.title) (\(slot.shortcutLabel))")
+        .background { InteractiveMarker() }
+    }
+
+    private func recaptureOCRButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "camera.viewfinder")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(isRecaptureHovered ? LightThemeTokens.textPrimary : LightThemeTokens.textSecondary)
+                .frame(width: 22, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isRecaptureHovered ? LightThemeTokens.cardBorder.opacity(0.45) : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isRecaptureHovered = $0 }
+        .help(String(localized: "重新截图识别 (⌥S)"))
         .background { InteractiveMarker() }
     }
 

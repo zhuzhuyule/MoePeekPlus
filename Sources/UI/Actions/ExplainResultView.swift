@@ -16,14 +16,6 @@ struct ExplainResultView: View {
             VStack(alignment: .leading, spacing: 0) {
                 // Header
                 HStack(spacing: 6) {
-                    Image(systemName: "lightbulb.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(LightThemeTokens.activePillText)
-
-                    Text("解释")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(LightThemeTokens.textPrimary)
-
                     PrivacyBadgeView(
                         kind: PrivacyBadgeKind.forProvider(
                             coordinator.resolveActionLLMProvider(allowAskOverride: false),

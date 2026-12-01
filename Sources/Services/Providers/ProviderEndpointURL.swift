@@ -130,7 +130,9 @@ enum ProviderEndpointURL {
     }
 
     /// Parses a strict dotted-quad IPv4 address where every label is non-empty ASCII digits
-    /// with no sign prefix and integer value strictly within `0...255`.
+    /// with no sign prefix, no multi-digit leading zeros (fail-closed against POSIX `inet_aton`
+    /// octal interpretation ambiguity such as `010.0.0.1` / `0127.0.0.1`), and integer value
+    /// strictly within `0...255`.
     private static func parseStrictIPv4Octets(_ host: String) -> (Int, Int, Int, Int)? {
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
         guard labels.count == 4 else { return nil }
@@ -139,6 +141,7 @@ enum ProviderEndpointURL {
         octets.reserveCapacity(4)
         for label in labels {
             guard !label.isEmpty,
+                  !(label.count > 1 && label.first == "0"),
                   label.unicodeScalars.allSatisfy({ (0x30...0x39).contains($0.value) }),
                   let value = Int(label),
                   (0...255).contains(value)

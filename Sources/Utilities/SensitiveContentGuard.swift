@@ -18,12 +18,12 @@ enum SensitiveContentGuard: Sendable {
         #"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}"#,
         // AWS Access Key IDs (long-term AKIA & temporary STS ASIA)
         #"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"#,
-        // HTTP Authorization header credentials (Basic / Bearer / Token)
-        ##"(?i)(?<![A-Za-z0-9-])Authorization[ \t]{0,8}:[ \t]{0,8}(?:Basic|Bearer|Token)[ \t]{1,8}[^\s,;'"`]{4,1024}"##,
+        // HTTP Authorization header credentials (Basic / Bearer / Token), including JSON-quoted forms
+        ##"(?i)(?<![A-Za-z0-9-])Authorization["']?[ \t]{0,8}[:=][ \t]{0,8}["']?(?:Basic|Bearer|Token)[ \t]{1,8}[^\s,;'"`}\]]{4,1024}"##,
         // Standalone HTTP Bearer authorization credentials
         #"(?i)(?<![A-Za-z0-9])Bearer[ \t]{1,16}[A-Za-z0-9._~+/=-]{12,2048}"#,
-        // Echoed API / gateway auth headers (X-Gw-Token, x-api-key, api-key, x-auth-token)
-        ##"(?i)(?<![A-Za-z0-9-])(?:x-gw-token|x-api-key|api-key|x-auth-token)[ \t]{0,8}[:=][ \t]{0,8}[^\s,;'"`]{4,512}"##,
+        // Echoed API / gateway auth headers (X-Gw-Token, x-api-key, api-key, x-auth-token), including JSON-quoted forms
+        ##"(?i)(?<![A-Za-z0-9-])(?:x-gw-token|x-api-key|api-key|x-auth-token)["']?[ \t]{0,8}[:=][ \t]{0,8}["']?[^\s,;'"`}\]]{4,512}"##,
         // PEM private / secret key headers (strictly bounded character class, zero nested quantifiers)
         #"-----BEGIN [A-Z0-9 ]{0,48}KEY-----"#,
         // JSON Web Tokens (header.payload.signature)

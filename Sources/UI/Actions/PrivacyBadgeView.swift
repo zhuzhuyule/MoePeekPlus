@@ -167,18 +167,20 @@ enum PrivacyBadgeKind: Equatable, Sendable {
 
 struct PrivacyBadgeView: View {
     let kind: PrivacyBadgeKind
+    var compact: Bool = false
 
     var body: some View {
-        HStack(spacing: 3.5) {
+        HStack(spacing: compact ? 3 : 3.5) {
             Image(systemName: kind.iconSystemName)
-                .font(.system(size: 9, weight: .semibold))
+                .font(.system(size: compact ? 8.5 : 9, weight: .semibold))
             Text(kind.title)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
         .foregroundStyle(kind.foregroundColor)
-        .padding(.horizontal, 6.5)
-        .padding(.vertical, 2)
+        .padding(.horizontal, compact ? 5.5 : 6.5)
+        .padding(.vertical, compact ? 1.5 : 2)
         .background(kind.backgroundColor, in: Capsule())
     }
 }

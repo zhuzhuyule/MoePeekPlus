@@ -852,20 +852,27 @@ final class TranslationCoordinator {
         askTurns = []
     }
 
-    /// Handoff from Pure OCR to `翻译` / `解释` / `询问` inside the same popup panel,
-    /// prioritizing non-empty `pureOCRSelectedText` and preserving `capturedScreenshot` in memory.
-    func handoffFromPureOCR(to slot: PopupActionSlot, forceVLMDirect: Bool = false) {
+    /// Applies selection-prioritized Pure OCR text handoff (if `pureOCRSelectedText` is non-empty)
+    /// while preserving `capturedScreenshot` in memory.
+    private func applyPureOCRSelectionHandoffIfNeeded() {
         let selectedTrimmed = pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveText = selectedTrimmed.isEmpty ? sourceText : selectedTrimmed
+        guard !selectedTrimmed.isEmpty else { return }
 
-        if effectiveText != sourceText, !effectiveText.isEmpty {
-            sourceText = effectiveText
+        if selectedTrimmed != sourceText {
+            sourceText = selectedTrimmed
             sessionCache.removeAll()
             providerStates = [:]
             explainState = .idle
             askSummaryState = .idle
             askTurns = []
         }
+        pureOCRSelectedText = ""
+    }
+
+    /// Handoff from Pure OCR to `翻译` / `解释` / `询问` inside the same popup panel,
+    /// prioritizing non-empty `pureOCRSelectedText` and preserving `capturedScreenshot` in memory.
+    func handoffFromPureOCR(to slot: PopupActionSlot, forceVLMDirect: Bool = false) {
+        applyPureOCRSelectionHandoffIfNeeded()
 
         if slot == .ask {
             askInputMode = forceVLMDirect || (ocrResult?.isEmpty == true && capturedScreenshot != nil)
@@ -877,9 +884,14 @@ final class TranslationCoordinator {
     }
 
     /// Switches the active slot in the 4-slot popup top bar (`⌘1` ~ `⌘4`).
+    /// When leaving `.pureOCR` with a non-empty selection, automatically hands off the selected text
+    /// while retaining `capturedScreenshot` in memory.
     /// Hits `SessionResultCache` in 0ms when already computed for the current content & model.
     func selectAction(_ slot: PopupActionSlot) {
         guard phase == .active else { return }
+        if activeAction == .pureOCR && slot != .pureOCR {
+            applyPureOCRSelectionHandoffIfNeeded()
+        }
         if activeAction != slot {
             cancelActionTasks()
         }

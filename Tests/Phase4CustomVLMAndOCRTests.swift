@@ -56,9 +56,10 @@ private final class Phase4MockVLMProvider: ParallelModelProvider, @unchecked Sen
     let responseChunks: [String]
     let failError: Error?
 
-    private let state = OSAllocatedUnfairLock(initialState: (calls: 0, lastImage: Data?.none, lastSystemPrompt: String?.none))
+    private let state = OSAllocatedUnfairLock(initialState: (calls: 0, lastText: String?.none, lastImage: Data?.none, lastSystemPrompt: String?.none))
 
     var callCount: Int { state.withLock { $0.calls } }
+    var lastText: String? { state.withLock { $0.lastText } }
     var lastImagePayload: Data? { state.withLock { $0.lastImage } }
     var lastSystemPrompt: String? { state.withLock { $0.lastSystemPrompt } }
 
@@ -96,6 +97,7 @@ private final class Phase4MockVLMProvider: ParallelModelProvider, @unchecked Sen
         let systemPrompt = TranslationRequestContext.systemPromptOverride
         state.withLock {
             $0.calls += 1
+            $0.lastText = text
             $0.lastImage = imagePayload
             $0.lastSystemPrompt = systemPrompt
         }
@@ -1237,5 +1239,420 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
         panel.resignKey()
         XCTAssertFalse(panel.isUserResizing, "resignKey() must reset isUserResizing")
         XCTAssertEqual(panel.suppressNextMoveSave, 0, "resignKey() must reset suppressNextMoveSave")
+    }
+
+    // MARK: - Phase 4.1 Slim PureOCR UI, Selection Auto-Handoff & R2 P2 Hardening
+
+    @MainActor
+    func testSelectActionFromPureOCRAutoHandsOffSelectionAndPreservesScreenshotAcrossTranslateExplainAsk() async throws {
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x77, 0xFF, 0xD9]), pixelWidth: 800, pixelHeight: 600)
+        let fullOCRText = "First paragraph line\nSelected key phrase\nThird line"
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        func makeSession() async -> (TranslationCoordinator, Phase4MockVLMProvider) {
+            let llm = Phase4MockVLMProvider(
+                id: "phase41_handoff_llm",
+                displayName: "Phase41 LLM",
+                modelID: "gpt-4o",
+                responseChunks: ["Processed result"]
+            )
+            let registry = TranslationProviderRegistry(
+                providers: [llm],
+                enabledProviderIDs: { [llm.id] },
+                providerOrder: { [llm.id] },
+                onDemandProviderIDs: { [] }
+            )
+            let coordinator = TranslationCoordinator(
+                permissionManager: Phase4StubPermissionManager(),
+                registry: registry,
+                captureScreenshot: { screenshot },
+                ocrProvider: Phase4StubOCRProvider(
+                    engineKind: .appleVision,
+                    result: OCRResult(text: fullOCRText, engine: .appleVision, durationMs: 35)
+                ),
+                ocrPasteboard: pasteboard,
+                modelTierConfigProvider: {
+                    ModelTierConfig(
+                        fast: ModelRouteTarget(providerID: llm.id),
+                        advanced: ModelRouteTarget(providerID: llm.id),
+                        vision: ModelRouteTarget(providerID: llm.id)
+                    )
+                }
+            )
+            let outcome = await coordinator.performPureOCR(silentCopyPreferred: false)
+            XCTAssertEqual(outcome, .presentPopup)
+            XCTAssertEqual(coordinator.activeAction, .pureOCR)
+            XCTAssertEqual(coordinator.capturedScreenshot, screenshot)
+            return (coordinator, llm)
+        }
+
+        // 1. Selection handoff via selectAction(.translate)
+        do {
+            let (coordinator, llm) = await makeSession()
+            coordinator.pureOCRSelectedText = "  Selected key phrase  "
+            coordinator.selectAction(.translate)
+
+            let deadline = Date().addingTimeInterval(2.0)
+            while llm.callCount == 0 && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            XCTAssertEqual(coordinator.activeAction, .translate)
+            XCTAssertEqual(coordinator.sourceText, "Selected key phrase")
+            XCTAssertEqual(coordinator.pureOCRSelectedText, "")
+            XCTAssertEqual(coordinator.capturedScreenshot, screenshot)
+            XCTAssertEqual(llm.lastText, "Selected key phrase")
+        }
+
+        // 2. Selection handoff via selectAction(.explain)
+        do {
+            let (coordinator, llm) = await makeSession()
+            coordinator.pureOCRSelectedText = "Selected key phrase"
+            coordinator.selectAction(.explain)
+
+            let deadline = Date().addingTimeInterval(2.0)
+            while (coordinator.explainState.isStreaming || coordinator.explainState == .idle) && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            XCTAssertEqual(coordinator.activeAction, .explain)
+            XCTAssertEqual(coordinator.sourceText, "Selected key phrase")
+            XCTAssertEqual(coordinator.pureOCRSelectedText, "")
+            XCTAssertEqual(coordinator.capturedScreenshot, screenshot)
+            XCTAssertGreaterThanOrEqual(llm.callCount, 1)
+            XCTAssertTrue(llm.lastText?.contains("Selected key phrase") == true)
+        }
+
+        // 3. Selection handoff via selectAction(.ask)
+        do {
+            let (coordinator, llm) = await makeSession()
+            coordinator.pureOCRSelectedText = "Selected key phrase"
+            coordinator.selectAction(.ask)
+
+            let deadline = Date().addingTimeInterval(2.0)
+            while (coordinator.askSummaryState.isStreaming || coordinator.askSummaryState == .idle) && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            XCTAssertEqual(coordinator.activeAction, .ask)
+            XCTAssertEqual(coordinator.sourceText, "Selected key phrase")
+            XCTAssertEqual(coordinator.pureOCRSelectedText, "")
+            XCTAssertEqual(coordinator.capturedScreenshot, screenshot)
+            XCTAssertGreaterThanOrEqual(llm.callCount, 1)
+            XCTAssertTrue(llm.lastText?.contains("Selected key phrase") == true)
+        }
+
+        // 4. Without selection (empty / whitespace), selectAction keeps full OCR text and retains screenshot in memory
+        for targetSlot in [PopupActionSlot.translate, .explain, .ask] {
+            let (coordinator, _) = await makeSession()
+            coordinator.pureOCRSelectedText = "   \n  "
+            coordinator.selectAction(targetSlot)
+            XCTAssertEqual(coordinator.activeAction, targetSlot)
+            XCTAssertEqual(coordinator.sourceText, fullOCRText)
+            XCTAssertEqual(coordinator.capturedScreenshot, screenshot)
+        }
+
+        // 5. Re-selecting .pureOCR while already in .pureOCR keeps active selection intact
+        do {
+            let (coordinator, _) = await makeSession()
+            coordinator.pureOCRSelectedText = "Selected key phrase"
+            coordinator.selectAction(.pureOCR)
+            XCTAssertEqual(coordinator.sourceText, fullOCRText)
+            XCTAssertEqual(coordinator.pureOCRSelectedText, "Selected key phrase")
+        }
+    }
+
+    @MainActor
+    func testActionSlotBarViewPureOCRRecaptureModeZeroClipAcrossBreakpoints() {
+        XCTAssertTrue(ActionSlotBarView.showsRecaptureButton(activeSlot: .pureOCR, hasRecaptureHandler: true))
+        XCTAssertFalse(ActionSlotBarView.showsRecaptureButton(activeSlot: .pureOCR, hasRecaptureHandler: false))
+        XCTAssertFalse(ActionSlotBarView.showsRecaptureButton(activeSlot: .translate, hasRecaptureHandler: true))
+        XCTAssertFalse(ActionSlotBarView.showsRecaptureButton(activeSlot: .explain, hasRecaptureHandler: true))
+        XCTAssertFalse(ActionSlotBarView.showsRecaptureButton(activeSlot: .ask, hasRecaptureHandler: true))
+
+        let widths: [CGFloat] = [280, 320, 360, 380, 384, 388, 420, 440]
+        for width in widths {
+            let pureOCRBar = ActionSlotBarView(
+                activeSlot: .pureOCR,
+                isPinned: false,
+                canCopy: true,
+                copyButtonTitle: "复制",
+                containerWidth: width,
+                onSelectSlot: { _ in },
+                onQuickCopy: {},
+                onRecaptureOCR: {},
+                onOpenHistory: {},
+                onTogglePin: {},
+                onOpenSettings: {}
+            )
+            .preferredColorScheme(.light)
+
+            let translateBar = ActionSlotBarView(
+                activeSlot: .translate,
+                isPinned: false,
+                canCopy: true,
+                copyButtonTitle: "复制",
+                containerWidth: width,
+                onSelectSlot: { _ in },
+                onQuickCopy: {},
+                onRecaptureOCR: {},
+                onOpenHistory: {},
+                onTogglePin: {},
+                onOpenSettings: {}
+            )
+            .preferredColorScheme(.light)
+
+            let pureHosting = NSHostingView(rootView: pureOCRBar)
+            pureHosting.frame = NSRect(x: 0, y: 0, width: width, height: 30)
+            pureHosting.layoutSubtreeIfNeeded()
+
+            let translateHosting = NSHostingView(rootView: translateBar)
+            translateHosting.frame = NSRect(x: 0, y: 0, width: width, height: 30)
+            translateHosting.layoutSubtreeIfNeeded()
+
+            let pureFitting = pureHosting.fittingSize
+            let translateFitting = translateHosting.fittingSize
+            XCTAssertLessThanOrEqual(
+                pureFitting.width,
+                width + 0.5,
+                "PureOCR ActionSlotBarView overflowed at width \(width)pt (fittingWidth=\(pureFitting.width))"
+            )
+            XCTAssertLessThanOrEqual(
+                pureFitting.height,
+                32,
+                "PureOCR ActionSlotBarView wrapped at width \(width)pt (fittingHeight=\(pureFitting.height))"
+            )
+            XCTAssertLessThanOrEqual(
+                pureFitting.width,
+                translateFitting.width + 2.0,
+                "PureOCR recapture icon must not inflate top bar width at \(width)pt"
+            )
+        }
+    }
+
+    @MainActor
+    func testPureOCRDisplayPolicyPrivacyRedlineZeroLatencyAndOffscreenRender() async {
+        // 1. Privacy visibility redline: Apple Vision silent, all non-local/outbound engines explicitly badged
+        XCTAssertNil(PureOCRDisplayPolicy.outboundPrivacyBadgeKind(for: nil))
+        XCTAssertNil(
+            PureOCRDisplayPolicy.outboundPrivacyBadgeKind(
+                for: OCRResult(text: "Local text", engine: .appleVision, durationMs: 42)
+            ),
+            "Default on-device Apple Vision must stay silent without a badge"
+        )
+        XCTAssertEqual(
+            PureOCRDisplayPolicy.outboundPrivacyBadgeKind(
+                for: OCRResult(text: "Indra", engine: .gatewayIndra, durationMs: 120)
+            ),
+            .selfHostedGateway(label: String(localized: "自有网关 · Indra"))
+        )
+        XCTAssertEqual(
+            PureOCRDisplayPolicy.outboundPrivacyBadgeKind(
+                for: OCRResult(text: "Rapid", engine: .gatewayRapidOCR, durationMs: 95)
+            ),
+            .selfHostedGateway(label: String(localized: "自有网关 · RapidOCR"))
+        )
+        XCTAssertEqual(
+            PureOCRDisplayPolicy.outboundPrivacyBadgeKind(
+                for: OCRResult(text: "Custom", engine: .gatewayCustom, durationMs: 90)
+            ),
+            .selfHostedGateway(label: String(localized: "自有网关"))
+        )
+        XCTAssertEqual(
+            PureOCRDisplayPolicy.outboundPrivacyBadgeKind(
+                for: OCRResult(text: "Remote", engine: .remoteGateway, durationMs: 90)
+            ),
+            .selfHostedGateway(label: String(localized: "自有网关"))
+        )
+        XCTAssertEqual(
+            PureOCRDisplayPolicy.outboundPrivacyBadgeKind(
+                for: OCRResult(text: "Local VLM", engine: .vlmModel, durationMs: 200, endpointURL: "http://127.0.0.1:11434/v1")
+            ),
+            .localModel
+        )
+        XCTAssertEqual(
+            PureOCRDisplayPolicy.outboundPrivacyBadgeKind(
+                for: OCRResult(text: "Self-hosted VLM", engine: .vlmModel, durationMs: 200, endpointURL: "https://llm.ause.cc/v1")
+            ),
+            .selfHostedGateway(label: String(localized: "自有网关 · VLM"))
+        )
+        XCTAssertEqual(
+            PureOCRDisplayPolicy.outboundPrivacyBadgeKind(
+                for: OCRResult(text: "Cloud VLM", engine: .vlmModel, durationMs: 200, endpointURL: "https://api.openai.com/v1")
+            ),
+            .vlmImageOutbound
+        )
+
+        // 2. Character count formatting (zero ms timing noise) & responsive compact threshold
+        XCTAssertNil(PureOCRDisplayPolicy.characterCountLabel(selectedCount: 0, totalCount: 0, containerWidth: 420))
+        let totalLabel = PureOCRDisplayPolicy.characterCountLabel(selectedCount: 0, totalCount: 42, containerWidth: 420)
+        XCTAssertEqual(totalLabel, String(localized: "共 42 字"))
+        XCTAssertFalse(totalLabel?.lowercased().contains("ms") == true)
+
+        let wideSelLabel = PureOCRDisplayPolicy.characterCountLabel(selectedCount: 8, totalCount: 42, containerWidth: 400)
+        XCTAssertEqual(wideSelLabel, String(localized: "已选 8 / 42 字"))
+        XCTAssertFalse(wideSelLabel?.lowercased().contains("ms") == true)
+
+        let narrowSelLabel = PureOCRDisplayPolicy.characterCountLabel(selectedCount: 8, totalCount: 42, containerWidth: 340)
+        XCTAssertEqual(narrowSelLabel, String(localized: "已选 8 字"))
+
+        XCTAssertFalse(PureOCRDisplayPolicy.showsCleanLineBreakTitle(containerWidth: 359))
+        XCTAssertTrue(PureOCRDisplayPolicy.showsCleanLineBreakTitle(containerWidth: 360))
+        XCTAssertFalse(PureOCRDisplayPolicy.showsOriginalImageTitle(containerWidth: 319))
+        XCTAssertTrue(PureOCRDisplayPolicy.showsOriginalImageTitle(containerWidth: 320))
+        XCTAssertEqual(PureOCRDisplayPolicy.primaryCopyTitle(hasSelection: false), String(localized: "复制"))
+        XCTAssertEqual(PureOCRDisplayPolicy.primaryCopyTitle(hasSelection: true), String(localized: "复制选区"))
+        XCTAssertEqual(PureOCRDisplayPolicy.primaryCopyTooltip(hasSelection: false), String(localized: "复制全部 (⌘⇧C)"))
+        XCTAssertEqual(PureOCRDisplayPolicy.primaryCopyTooltip(hasSelection: true), String(localized: "复制选区 (⌘C)"))
+
+        // 3. Original image preview metadata remains available on CapturedScreenshot
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x11, 0xFF, 0xD9]), pixelWidth: 1280, pixelHeight: 720)
+        XCTAssertEqual(screenshot.dimensionsLabel, "1280 × 720")
+
+        // 4. Offscreen render smoke test across 280..440pt for PureOCRView (local & outbound & empty guide) and ExplainResultView
+        let registry = TranslationProviderRegistry(providers: [])
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry,
+            captureScreenshot: { screenshot },
+            ocrProvider: Phase4StubOCRProvider(
+                engineKind: .vlmModel,
+                result: OCRResult(
+                    text: "Sample OCR content line 1\nLine 2",
+                    engine: .vlmModel,
+                    durationMs: 240,
+                    endpointURL: "https://api.openai.com/v1"
+                )
+            )
+        )
+        _ = await coordinator.performPureOCR(silentCopyPreferred: false)
+
+        for width in [CGFloat(280), 320, 360, 400, 440] {
+            let pureHost = NSHostingView(
+                rootView: PureOCRView(
+                    coordinator: coordinator,
+                    containerWidth: width,
+                    onShowCopyToast: { _ in }
+                )
+                .preferredColorScheme(.light)
+            )
+            pureHost.frame = NSRect(x: 0, y: 0, width: width, height: 260)
+            pureHost.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThan(pureHost.frame.height, 0)
+        }
+
+        let explainHost = NSHostingView(
+            rootView: ExplainResultView(
+                coordinator: coordinator,
+                onCopy: {},
+                onOpenSettings: {}
+            )
+            .preferredColorScheme(.light)
+        )
+        explainHost.frame = NSRect(x: 0, y: 0, width: 420, height: 240)
+        explainHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(explainHost.frame.height, 0)
+    }
+
+    func testProviderEndpointURLRejectsLeadingZeroIPv4OctetsFailClosed() {
+        // PHASE4-R2-P2-01: Multi-digit leading-zero IPv4 octets must fail closed (prevent POSIX inet_aton octal ambiguity)
+        let leadingZeroURLs = [
+            "http://010.0.0.1:8080/v1",
+            "http://0127.0.0.1:11434/v1",
+            "http://127.00.0.1:11434/v1",
+            "http://192.168.001.1:8080/v1",
+            "http://10.0.0.01/v1",
+        ]
+        for url in leadingZeroURLs {
+            XCTAssertFalse(ProviderEndpointURL.isLoopbackHost(url), "Leading-zero IPv4 must NOT classify as loopback: \(url)")
+            XCTAssertFalse(ProviderEndpointURL.isLocalOrPrivateNetwork(url), "Leading-zero IPv4 must NOT classify as private: \(url)")
+            XCTAssertFalse(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint(url), "Leading-zero IPv4 must NOT classify as self-hosted: \(url)")
+            XCTAssertEqual(
+                PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL: url),
+                .vlmImageOutbound,
+                "Leading-zero IPv4 must fail closed to .vlmImageOutbound: \(url)"
+            )
+        }
+
+        // Valid single-digit "0" octets remain intact
+        XCTAssertTrue(ProviderEndpointURL.isLoopbackHost("http://127.0.0.1:11434/v1"))
+        XCTAssertTrue(ProviderEndpointURL.isLocalOrPrivateNetwork("http://127.0.0.1:11434/v1"))
+        XCTAssertFalse(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://127.0.0.1:11434/v1"))
+
+        XCTAssertFalse(ProviderEndpointURL.isLoopbackHost("http://0.0.0.0:11434/v1"))
+        XCTAssertTrue(ProviderEndpointURL.isLocalOrPrivateNetwork("http://0.0.0.0:11434/v1"))
+        XCTAssertTrue(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://0.0.0.0:11434/v1"))
+
+        XCTAssertTrue(ProviderEndpointURL.isLocalOrPrivateNetwork("http://10.0.0.1:8080/v1"))
+        XCTAssertTrue(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://10.0.0.1:8080/v1"))
+    }
+
+    func testSensitiveContentGuardRedactsJSONQuotedAuthHeadersLinearTime() {
+        // PHASE4-R2-P2-02: JSON-quoted auth headers must be detected & redacted with zero ReDoS
+        let samples: [(label: String, text: String, forbidden: [String])] = [
+            ("JSON X-Gw-Token", #"{"X-Gw-Token":"gw-json-secret-9988"}"#, ["gw-json-secret-9988"]),
+            ("JSON x-api-key spaced", #"{"x-api-key" : "sk_json_key_12345"}"#, ["sk_json_key_12345"]),
+            ("Single-quoted api-key", #"{'api-key': 'single_quoted_key_77'}"#, ["single_quoted_key_77"]),
+            ("JSON x-auth-token", #"{"x-auth-token":"tok_json_auth_6655"}"#, ["tok_json_auth_6655"]),
+            ("JSON Authorization Basic", #"{"Authorization":"Basic dXNlcjpzZWNyZXQ="}"#, ["dXNlcjpzZWNyZXQ="]),
+            ("JSON Authorization Bearer", #"{"Authorization": "Bearer ey_json_bearer_token_42"}"#, ["ey_json_bearer_token_42"]),
+            ("Single-quoted Authorization Token", #"{'Authorization': 'Token tok_json_9999'}"#, ["tok_json_9999"]),
+            ("Equals-quoted Authorization", #"Authorization="Basic dXNlcjpwYXNz""#, ["dXNlcjpwYXNz"]),
+        ]
+
+        for sample in samples {
+            XCTAssertTrue(
+                SensitiveContentGuard.containsSensitiveSecret(sample.text),
+                "Expected sensitive match for \(sample.label)"
+            )
+            let redacted = SensitiveContentGuard.redactSensitiveSecrets(in: sample.text)
+            for secret in sample.forbidden {
+                XCTAssertFalse(
+                    redacted.contains(secret),
+                    "Redacted output for \(sample.label) leaked '\(secret)': \(redacted)"
+                )
+            }
+        }
+
+        // Benign / empty JSON headers must not trigger false positives
+        for benign in [#"{"X-Gw-Token": ""}"#, #"{"Authorization": ""}"#, #"{"note": "Basic overview"}"#] {
+            XCTAssertFalse(SensitiveContentGuard.containsSensitiveSecret(benign), "Unexpected false positive: \(benign)")
+        }
+
+        // 10KB adversarial quoted JSON inputs must stay linear (< 20ms)
+        let adversarial = [
+            #"{"X-Gw-Token": ""# + String(repeating: " ", count: 10_000) + #""}"#,
+            #"{"Authorization": ""# + String(repeating: " ", count: 10_000) + #"Basic"}"#,
+            #"{"x-api-key": ""# + String(repeating: "a", count: 10_000) + #""}"#,
+        ]
+        for input in adversarial {
+            let start = CFAbsoluteTimeGetCurrent()
+            _ = SensitiveContentGuard.redactSensitiveSecrets(in: input)
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+            XCTAssertLessThan(elapsedMs, 20.0, "ReDoS budget exceeded on JSON-quoted adversarial input (\(elapsedMs)ms)")
+        }
+    }
+
+    func testVLMOCRProviderIncrementalCounterLinearCapBoundary() async throws {
+        // PHASE4-R2-P2-03: Incremental O(n) character accumulator across thousands of chunks + exact 100k boundary
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x88, 0xFF, 0xD9]), pixelWidth: 400, pixelHeight: 300)
+
+        // Exact boundary: 2,000 chunks * 50 chars = 100,000 chars
+        let exactChunks = Array(repeating: String(repeating: "B", count: 50), count: 2_000)
+        let exactProvider = VLMOCRProvider(providerResolver: {
+            Phase4MockVLMProvider(id: "exact_100k_vlm", displayName: "Exact VLM", modelID: "vlm-exact", responseChunks: exactChunks)
+        })
+        let exactResult = try await exactProvider.recognize(screenshot: screenshot)
+        XCTAssertEqual(exactResult.text.count, VLMOCRProvider.maxExtractedCharacters)
+
+        // Overflow via 12,000 tiny chunks (120,000 chars > 100,000): strictly capped in linear time
+        let manySmallChunks = Array(repeating: "0123456789", count: 12_000)
+        let overflowProvider = VLMOCRProvider(providerResolver: {
+            Phase4MockVLMProvider(id: "many_chunk_vlm", displayName: "ManyChunk VLM", modelID: "vlm-many", responseChunks: manySmallChunks)
+        })
+        let start = CFAbsoluteTimeGetCurrent()
+        let overflowResult = try await overflowProvider.recognize(screenshot: screenshot)
+        let elapsedSeconds = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertEqual(overflowResult.text.count, VLMOCRProvider.maxExtractedCharacters)
+        XCTAssertLessThan(elapsedSeconds, 2.0, "Incremental O(n) stream cap took too long: \(elapsedSeconds)s")
     }
 }

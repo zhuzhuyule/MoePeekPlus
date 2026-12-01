@@ -101,6 +101,7 @@ struct VLMOCRProvider: OCRProvider {
                     try await TranslationRequestContext.$userPromptOverride.withValue(Self.ocrUserPrompt) {
                         try await TranslationRequestContext.$timeoutIntervalOverride.withValue(timeoutInterval) {
                             var accumulated = ""
+                            var accumulatedCount = 0
                             let stream = resolved.provider.translateStream(
                                 Self.ocrUserPrompt,
                                 from: nil,
@@ -109,15 +110,18 @@ struct VLMOCRProvider: OCRProvider {
                             for try await chunk in stream {
                                 try Task.checkCancellation()
                                 guard !chunk.isEmpty else { continue }
-                                let remaining = Self.maxExtractedCharacters - accumulated.count
+                                let remaining = Self.maxExtractedCharacters - accumulatedCount
                                 if remaining <= 0 {
                                     break
                                 }
-                                if chunk.count >= remaining {
+                                let chunkCount = chunk.count
+                                if chunkCount >= remaining {
                                     accumulated += String(chunk.prefix(remaining))
+                                    accumulatedCount += remaining
                                     break
                                 }
                                 accumulated += chunk
+                                accumulatedCount += chunkCount
                             }
                             return accumulated
                         }
