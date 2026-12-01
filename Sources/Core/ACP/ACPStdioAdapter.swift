@@ -33,6 +33,7 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
         var turnWaiters: [CheckedContinuation<Void, Error>] = []
         var activeEventContinuation: AsyncThrowingStream<UnifiedAcpEvent, Error>.Continuation?
         var activeTurnReceivedText: Bool = false
+        var currentModelId: String?
         var isClosed: Bool = false
 
         init(sessionId: String, config: ACPSessionConfig, process: ACPManagedProcess) {
@@ -211,6 +212,7 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
             // Re-index existing SessionState cleanly under the real sessionId without restarting stdout reader.
             stateIDBySessionID.removeValue(forKey: bootstrapId)
             state.sessionId = sessionInfo.sessionId
+            state.currentModelId = sessionInfo.currentModelId
             stateIDBySessionID[sessionInfo.sessionId] = state.stateID
 
             // Apply model selection if requested; NEVER change `mode` away from `"default"` (Guardrail B).
@@ -255,6 +257,9 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
         )
         if let errCode = response.errorCode {
             throw mapRPCError(code: errCode, message: response.errorMessage ?? "session/set_config_option failed")
+        }
+        if optionId.lowercased() == "model" {
+            state.currentModelId = value
         }
     }
 
@@ -321,7 +326,8 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
         }
 
         if let requestedModel = modelId?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !requestedModel.isEmpty
+           !requestedModel.isEmpty,
+           requestedModel != state.currentModelId
         {
             try await setConfigOption(sessionId: sessionId, optionId: "model", value: requestedModel)
         }
@@ -342,12 +348,22 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
             ],
         ]
 
-        let response = try await sendRPCRequest(
-            state: state,
-            method: "session/prompt",
-            params: params,
-            timeout: timeout
-        )
+        let response: RPCResponse
+        do {
+            response = try await sendRPCRequest(
+                state: state,
+                method: "session/prompt",
+                params: params,
+                timeout: timeout
+            )
+        } catch {
+            if case ACPError.timeout = error {
+                await cancelTurn(sessionId: sessionId)
+            } else if error is CancellationError || Task.isCancelled {
+                await cancelTurn(sessionId: sessionId)
+            }
+            throw error
+        }
 
         try Task.checkCancellation()
 
@@ -457,8 +473,9 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
         }
 
         if let errCode = response.errorCode {
+            let safeMessage = ACPErrorSanitizer.sanitize(response.errorMessage ?? "unknown")
             throw ACPError.handshakeFailed(
-                message: "initialize error \(errCode): \(response.errorMessage ?? "unknown")"
+                message: "initialize error \(errCode): \(safeMessage)"
             )
         }
 
@@ -478,6 +495,25 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
                 title: info["title"] as? String,
                 version: info["version"] as? String
             )
+        }
+
+        // Runtime minimum-version enforcement on initialize handshake (fail closed).
+        if let minVersion = state.config.agent.minVersion {
+            let reportedRaw = agentInfo?.version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let parsedReported = ACPSemanticVersion.parse(from: reportedRaw) else {
+                throw ACPError.versionBelowMinimum(
+                    provider: state.config.agent.id,
+                    detected: reportedRaw.isEmpty ? "unknown" : ACPErrorSanitizer.sanitize(reportedRaw, maxLength: 64),
+                    required: minVersion.description
+                )
+            }
+            if parsedReported < minVersion {
+                throw ACPError.versionBelowMinimum(
+                    provider: state.config.agent.id,
+                    detected: parsedReported.description,
+                    required: minVersion.description
+                )
+            }
         }
 
         var authMethods: [ACPAuthMethod] = []
@@ -677,7 +713,7 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
                     state.pendingResponses.removeValue(forKey: idKey)
                     continuation.resume(throwing: ACPError.processExited(
                         code: state.process.currentExitStatus?.code ?? -1,
-                        stderr: state.process.capturedStderr
+                        stderr: ACPErrorSanitizer.sanitize(state.process.capturedStderr)
                     ))
                 }
             }

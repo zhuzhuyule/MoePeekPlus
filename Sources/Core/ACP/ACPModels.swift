@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // MARK: - Core Enums
@@ -571,15 +572,21 @@ enum ACPComplianceValidator: Sendable {
                     reason: "Antigravity (`agy`) must include both `--stdio` and `--disable-telemetry`."
                 )
             }
-            if let required = config.agent.minVersion,
-               let detected = config.agent.detectedVersion,
-               detected < required
-            {
-                throw ACPError.versionBelowMinimum(
-                    provider: .antigravity,
-                    detected: detected.description,
-                    required: required.description
-                )
+            if let required = config.agent.minVersion {
+                guard let detected = config.agent.detectedVersion else {
+                    throw ACPError.versionBelowMinimum(
+                        provider: .antigravity,
+                        detected: "unknown",
+                        required: required.description
+                    )
+                }
+                if detected < required {
+                    throw ACPError.versionBelowMinimum(
+                        provider: .antigravity,
+                        detected: detected.description,
+                        required: required.description
+                    )
+                }
             }
 
         case .opencode:
@@ -624,6 +631,28 @@ enum ACPComplianceValidator: Sendable {
                     reason: "Codex Track B must include `exec -s read-only --ephemeral --json`."
                 )
             }
+        }
+
+        // 5. Working directory isolation: reject `/`, `$HOME`, and symbolic links.
+        let rawCWDPath = config.cwd.path
+        let standardizedCWD = config.cwd.standardizedFileURL.path
+        let resolvedCWD = config.cwd.resolvingSymlinksInPath().standardizedFileURL.path
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let standardizedHome = homeURL.standardizedFileURL.path
+        let resolvedHome = homeURL.resolvingSymlinksInPath().standardizedFileURL.path
+
+        if standardizedCWD.isEmpty || standardizedCWD == "/" || resolvedCWD == "/" {
+            throw ACPError.complianceViolation(reason: "Session cwd must not be filesystem root `/`.")
+        }
+        if standardizedCWD == standardizedHome || resolvedCWD == resolvedHome {
+            throw ACPError.complianceViolation(reason: "Session cwd must not be user home directory ($HOME).")
+        }
+        let lstatPath = rawCWDPath.count > 1 && rawCWDPath.hasSuffix("/")
+            ? String(rawCWDPath.dropLast())
+            : rawCWDPath
+        var statBuf = stat()
+        if Darwin.lstat(lstatPath, &statBuf) == 0, (statBuf.st_mode & S_IFMT) == S_IFLNK {
+            throw ACPError.complianceViolation(reason: "Session cwd must not be a symbolic link.")
         }
     }
 

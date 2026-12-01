@@ -185,7 +185,7 @@ final class ACPLocalAgentConnectionManager {
 
                 self.testResult = .success(
                     protocolVersion: result.protocolVersion,
-                    agentName: result.agentInfo?.name,
+                    agentName: result.agentInfo.map { ACPErrorSanitizer.sanitize($0.name, maxLength: 120) },
                     latencyMs: result.latencyMs
                 )
             } catch is CancellationError {
@@ -194,7 +194,7 @@ final class ACPLocalAgentConnectionManager {
                 return
             } catch let urlError as URLError where urlError.code == .timedOut {
                 guard let self, self.testToken == token else { return }
-                self.testResult = .failure(message: ACPError.timeout(operation: "只读握手").localizedDescription)
+                self.testResult = .failure(message: ACPErrorSanitizer.sanitize(ACPError.timeout(operation: "只读握手").localizedDescription))
             } catch {
                 guard let self, self.testToken == token else { return }
                 self.testResult = .failure(message: ACPErrorSanitizer.sanitize(error.localizedDescription))

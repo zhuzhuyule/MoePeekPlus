@@ -367,13 +367,14 @@ enum ParallelModelEntryKeychainGuard: Sendable {
     static func shouldPersist(
         hasLoadedSecret: Bool,
         isDeleted: Bool,
+        inheritPrimaryAPI: Bool = false,
         pendingKey: String,
         lastPersistedKey: String,
         targetEntryID: UUID,
         activeEntryID: UUID,
         isEntryPresent: (UUID) -> Bool
     ) -> Bool {
-        guard hasLoadedSecret, !isDeleted else { return false }
+        guard hasLoadedSecret, !isDeleted, !inheritPrimaryAPI else { return false }
         guard pendingKey != lastPersistedKey else { return false }
         guard targetEntryID == activeEntryID else { return false }
         guard isEntryPresent(targetEntryID) else { return false }
@@ -421,10 +422,13 @@ private struct ParallelModelEntryRow: View {
             get: { entry.inheritPrimaryAPI },
             set: { newValue in
                 if newValue {
-                    // SEC-R3-P2-02: cancel any pending debounced Keychain write when reverting to inherited primary API.
+                    // SEC-R3-P2-02 / PHASE3-P2-01: cancel pending debounced Keychain write and
+                    // discard unpersisted draft text when reverting to inherited primary API.
                     apiKeyPersistTask?.cancel()
                     apiKeyPersistTask = nil
+                    overrideAPIKeyText = lastPersistedAPIKey
                 }
+                loadedEntry?.inheritPrimaryAPI = newValue
                 withAnimation(.easeInOut(duration: 0.16)) {
                     entry.inheritPrimaryAPI = newValue
                 }
@@ -595,12 +599,14 @@ private struct ParallelModelEntryRow: View {
             scheduleAPIKeyPersist()
         }
         .onChange(of: isAPIKeyFocused) { _, focused in
-            if !focused {
+            if !focused, !entry.inheritPrimaryAPI {
                 flushAPIKeyPersist(for: loadedEntry ?? entry)
             }
         }
         .onDisappear {
-            flushAPIKeyPersist(for: loadedEntry ?? entry)
+            if !entry.inheritPrimaryAPI {
+                flushAPIKeyPersist(for: loadedEntry ?? entry)
+            }
         }
     }
 
@@ -621,9 +627,13 @@ private struct ParallelModelEntryRow: View {
             loadedProviderID: loadedProviderID,
             currentProviderID: providerID
         )
+        let effectiveInheritPrimaryAPI = targetEntry.id == entry.id
+            ? entry.inheritPrimaryAPI
+            : targetEntry.inheritPrimaryAPI
         guard ParallelModelEntryKeychainGuard.shouldPersist(
             hasLoadedSecret: hasLoadedSecret,
             isDeleted: isDeleted,
+            inheritPrimaryAPI: effectiveInheritPrimaryAPI,
             pendingKey: overrideAPIKeyText,
             lastPersistedKey: lastPersistedAPIKey,
             targetEntryID: targetEntry.id,
@@ -635,9 +645,13 @@ private struct ParallelModelEntryRow: View {
         apiKeyPersistTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
+            let currentInheritPrimaryAPI = targetEntry.id == entry.id
+                ? entry.inheritPrimaryAPI
+                : targetEntry.inheritPrimaryAPI
             guard ParallelModelEntryKeychainGuard.shouldPersist(
                 hasLoadedSecret: hasLoadedSecret,
                 isDeleted: isDeleted,
+                inheritPrimaryAPI: currentInheritPrimaryAPI,
                 pendingKey: pending,
                 lastPersistedKey: lastPersistedAPIKey,
                 targetEntryID: targetEntry.id,
@@ -656,9 +670,13 @@ private struct ParallelModelEntryRow: View {
             loadedProviderID: loadedProviderID,
             currentProviderID: providerID
         )
+        let effectiveInheritPrimaryAPI = targetEntry.id == entry.id
+            ? entry.inheritPrimaryAPI
+            : targetEntry.inheritPrimaryAPI
         guard ParallelModelEntryKeychainGuard.shouldPersist(
             hasLoadedSecret: hasLoadedSecret,
             isDeleted: isDeleted,
+            inheritPrimaryAPI: effectiveInheritPrimaryAPI,
             pendingKey: overrideAPIKeyText,
             lastPersistedKey: lastPersistedAPIKey,
             targetEntryID: targetEntry.id,

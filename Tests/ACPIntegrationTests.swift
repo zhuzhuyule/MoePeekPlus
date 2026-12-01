@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Defaults
 import Foundation
+import os
 import SwiftUI
 import XCTest
 @testable import MoePeekPlus
@@ -394,7 +395,8 @@ final class ACPIntegrationTests: XCTestCase {
         let validAgy = ACPAgentDescriptor(
             id: .antigravity,
             executablePath: "/opt/homebrew/bin/agy",
-            args: ACPProviderID.antigravity.canonicalArgs()
+            args: ACPProviderID.antigravity.canonicalArgs(),
+            detectedVersion: ACPSemanticVersion(major: 1, minor: 5, patch: 20)
         )
         for spoof in ["zed", "ZED", "JetBrains", "XCode"] {
             let spoofCfg = ACPSessionConfig(
@@ -460,7 +462,10 @@ final class ACPIntegrationTests: XCTestCase {
             msg = json.loads(line)
             method = msg.get("method")
             if method == "initialize":
-                send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                    "protocolVersion": 1,
+                    "agentInfo": {"name": "Mock Antigravity", "version": "1.5.20"}
+                }})
             elif method == "session/new":
                 send({"jsonrpc": "2.0", "id": msg["id"], "result": {
                     "sessionId": "ses_guard",
@@ -1191,4 +1196,785 @@ final class ACPIntegrationTests: XCTestCase {
         hosting.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
         hosting.layoutSubtreeIfNeeded()
     }
+
+    // MARK: - Fix Round #1 Regression & Chaos Tests (P0-01, P1-01/02, P2-01..P2-08)
+
+    private func makeTempArtifactURL(name: String) -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("acp_r1_\(UUID().uuidString)_\(name)")
+        tempScriptURLs.append(url)
+        return url
+    }
+
+    func testProcessRunnerWaitForExitTimeoutCancellationAndSIGKILLEscalationUnderCancelledTask() async throws {
+        // PHASE3-P0-01 + PHASE3-P2-03:
+        // Child ignores stdin EOF, traps SIGTERM, spawns a grandchild in the same process group,
+        // and blocks indefinitely until SIGKILL.
+        let pidFile = makeTempArtifactURL(name: "grandchild.pid")
+        let script = try makeExecutablePythonScript(name: "stubborn_child.py", body: """
+        import os, signal, subprocess, sys, time
+
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        gc = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"])
+        with open(\(String(reflecting: pidFile.path)), "w", encoding="utf-8") as f:
+            f.write(str(gc.pid))
+        sys.stdout.write("READY\\n")
+        sys.stdout.flush()
+        time.sleep(60)
+        """)
+
+        let cwd = try ACPProcessRunner.makeIsolatedReadOnlyCWD()
+        let process = try ACPProcessRunner.spawn(
+            executablePath: script.path,
+            arguments: [],
+            cwd: cwd,
+            ownsCWD: true
+        )
+
+        // Wait for child + grandchild to boot.
+        for try await lineData in process.stdoutLines {
+            if String(data: lineData, encoding: .utf8) == "READY" { break }
+        }
+
+        // 1. waitForExit(timeout:) must return nil promptly without blocking on stubborn child.
+        let t0 = ContinuousClock.now
+        let timedOut = await process.waitForExit(timeout: .milliseconds(120))
+        let waitElapsed = ContinuousClock.now - t0
+        XCTAssertNil(timedOut)
+        XCTAssertLessThan(waitElapsed, Duration.seconds(1), "waitForExit(timeout:) must not block waiting for child exit")
+
+        // 2. Cancelling a Task awaiting waitForExit(timeout:) must return promptly too.
+        let cancelStart = ContinuousClock.now
+        let cancelTask = Task<ACPManagedProcess.ExitStatus?, Never> {
+            await process.waitForExit(timeout: .seconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        cancelTask.cancel()
+        let cancelledResult = await cancelTask.value
+        let cancelElapsed = ContinuousClock.now - cancelStart
+        XCTAssertNil(cancelledResult)
+        XCTAssertLessThan(cancelElapsed, Duration.seconds(1), "waitForExit(timeout:) must immediately unwind on task cancellation")
+
+        // 3. terminateGracefully() called inside an ALREADY CANCELLED Task must still honor
+        //    non-cancellable gracefulWait + sigtermWait windows and escalate to SIGKILL(-pid).
+        let terminateStart = ContinuousClock.now
+        let shutdownTask = Task {
+            await process.terminateGracefully(
+                gracefulWait: .milliseconds(150),
+                sigtermWait: .milliseconds(120)
+            )
+        }
+        shutdownTask.cancel()
+        await shutdownTask.value
+        let terminateElapsed = ContinuousClock.now - terminateStart
+
+        XCTAssertGreaterThanOrEqual(
+            terminateElapsed,
+            Duration.milliseconds(200),
+            "PHASE3-P2-03: cancelled caller task must not collapse gracefulWait/sigtermWait into instant SIGKILL"
+        )
+        XCTAssertLessThan(terminateElapsed, Duration.seconds(4))
+        XCTAssertFalse(process.isRunning)
+        XCTAssertEqual(process.currentExitStatus?.signal, SIGKILL)
+        XCTAssertNotEqual(Darwin.kill(process.pid, 0), 0, "Child process must be completely dead and reaped")
+        XCTAssertNotEqual(Darwin.kill(-process.pid, 0), 0, "Entire child process group must be terminated")
+        if let gcRaw = try? String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           let gcPid = pid_t(gcRaw)
+        {
+            XCTAssertNotEqual(Darwin.kill(gcPid, 0), 0, "Grandchild in process group must not survive SIGKILL")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cwd.path), "Owned isolated CWD must be removed")
+    }
+
+    func testRunQuickOutputReturnsNilPromptlyWhenChildHangsAndCleansUpTempCWD() async throws {
+        // PHASE3-P0-01: stalled `runQuickOutput` must return nil promptly and terminate the stubborn child.
+        let pidFile = makeTempArtifactURL(name: "quick_stalled.pid")
+        let script = try makeExecutablePythonScript(name: "quick_stall.py", body: """
+        import os, signal, sys, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        with open(\(String(reflecting: pidFile.path)), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+        time.sleep(30)
+        """)
+
+        let start = ContinuousClock.now
+        let output = await ACPProcessRunner.runQuickOutput(
+            executablePath: script.path,
+            arguments: [],
+            timeout: .milliseconds(200)
+        )
+        let elapsed = ContinuousClock.now - start
+
+        XCTAssertNil(output)
+        XCTAssertLessThan(elapsed, Duration.seconds(3), "runQuickOutput must not hang when child ignores EOF & SIGTERM")
+        if let raw = try? String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           let pid = pid_t(raw)
+        {
+            XCTAssertNotEqual(Darwin.kill(pid, 0), 0, "Stalled quick-probe subprocess must be terminated")
+        }
+    }
+
+    func testTier1PromptTimeoutSendsSessionCancelAndRecoversSubsequentTurnAndSkipsRedundantModelConfig() async throws {
+        // PHASE3-P2-02 + PHASE3-P2-05:
+        // 1. Timeout on turn 1 sends `session/cancel` before releasing turn mutex so turn 2 succeeds.
+        // 2. Requesting the already-active `currentModelId` does NOT send redundant `session/set_config_option`.
+        let logFile = makeTempArtifactURL(name: "tier1_timeout_cancel.jsonl")
+        let script = try makeExecutablePythonScript(name: "mock_acp_timeout_cancel.py", body: """
+        import json, sys, time
+
+        log_path = \(String(reflecting: logFile.path))
+        def log(obj):
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(obj) + "\\n")
+
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n")
+            sys.stdout.flush()
+
+        cancelled_first = False
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            msg = json.loads(line)
+            log(msg)
+            method = msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                    "protocolVersion": 1,
+                    "agentInfo": {"name": "Mock OpenCode", "version": "1.2.3"}
+                }})
+            elif method == "session/new":
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                    "sessionId": "ses_cancel_test",
+                    "models": {
+                        "currentModelId": "model-a",
+                        "availableModels": [
+                            {"modelId": "model-a", "name": "Model A"},
+                            {"modelId": "model-b", "name": "Model B"}
+                        ]
+                    },
+                    "modes": {"currentModeId": "default"}
+                }})
+            elif method == "session/set_config_option":
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {"ok": True}})
+            elif method == "session/cancel":
+                cancelled_first = True
+            elif method == "session/prompt":
+                text = msg["params"]["prompt"][0]["text"]
+                if text == "HANG_TURN":
+                    continue
+                elif text == "SECOND_TURN":
+                    if not cancelled_first:
+                        send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "A foreground turn is already active"}})
+                    else:
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": "ses_cancel_test",
+                            "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "RECOVERED_OK"}}
+                        }})
+                        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn"}})
+        """)
+
+        let adapter = ACPStdioAdapter(id: .opencode)
+        let cwd = try ACPProcessRunner.makeIsolatedReadOnlyCWD()
+        defer { ACPProcessRunner.removeIsolatedCWD(cwd) }
+
+        let config = ACPSessionConfig(
+            agent: ACPAgentDescriptor(
+                id: .opencode,
+                executablePath: script.path,
+                args: ACPProviderID.opencode.canonicalArgs()
+            ),
+            cwd: cwd,
+            modelID: "model-a"
+        )
+        let info = try await adapter.openSession(config: config)
+        defer {
+            Task { await adapter.closeSession(sessionId: info.sessionId) }
+        }
+
+        // Turn 1 hangs and must throw ACPError.timeout AND dispatch session/cancel.
+        do {
+            for try await _ in adapter.prompt(
+                sessionId: info.sessionId,
+                prompt: "HANG_TURN",
+                modelId: "model-a",
+                timeout: .milliseconds(180)
+            ) {}
+            XCTFail("Expected ACPError.timeout on hanging Tier 1 turn")
+        } catch let error as ACPError {
+            if case .timeout = error { } else {
+                XCTFail("Expected ACPError.timeout, got \(error)")
+            }
+        }
+
+        // Turn 2 switches to model-b and must succeed cleanly because session/cancel was sent.
+        var recovered = ""
+        for try await event in adapter.prompt(
+            sessionId: info.sessionId,
+            prompt: "SECOND_TURN",
+            modelId: "model-b",
+            timeout: .seconds(3)
+        ) {
+            if case let .textDelta(chunk) = event {
+                recovered += chunk
+            }
+        }
+        XCTAssertEqual(recovered, "RECOVERED_OK")
+
+        // Turn 3 reuses model-b -> must NOT emit another session/set_config_option.
+        var third = ""
+        for try await event in adapter.prompt(
+            sessionId: info.sessionId,
+            prompt: "SECOND_TURN",
+            modelId: "model-b",
+            timeout: .seconds(3)
+        ) {
+            if case let .textDelta(chunk) = event {
+                third += chunk
+            }
+        }
+        XCTAssertEqual(third, "RECOVERED_OK")
+
+        let messages = try String(contentsOf: logFile, encoding: .utf8)
+            .split(separator: "\n")
+            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        let methods = messages.compactMap { $0["method"] as? String }
+        XCTAssertTrue(methods.contains("session/cancel"), "PHASE3-P2-02: timeout must send session/cancel")
+
+        let setConfigCalls = messages.filter { ($0["method"] as? String) == "session/set_config_option" }
+        XCTAssertEqual(setConfigCalls.count, 1, "PHASE3-P2-05: set_config_option should fire only once when switching model-a -> model-b")
+        XCTAssertEqual((setConfigCalls.first?["params"] as? [String: Any])?["value"] as? String, "model-b")
+    }
+
+    func testTier2TimeoutThrowsACPErrorTimeoutAndChaosCrashMalformedAndChunkedJSON() async throws {
+        // PHASE3-P1-02 + PHASE3-P2-04:
+        // 1. Hanging Tier 2 process throws ACPError.timeout (never .done or .processExited).
+        let hangScript = try makeExecutablePythonScript(name: "mock_claude_hang.py", body: """
+        import sys, time
+        _ = sys.stdin.read()
+        time.sleep(30)
+        """)
+
+        let adapter = ACPTier2StreamAdapter(id: .claude)
+        let cwd = try ACPProcessRunner.makeIsolatedReadOnlyCWD()
+        defer { ACPProcessRunner.removeIsolatedCWD(cwd) }
+
+        let hangConfig = ACPSessionConfig(
+            agent: ACPAgentDescriptor(
+                id: .claude,
+                executablePath: hangScript.path,
+                args: ACPProviderID.claude.canonicalArgs()
+            ),
+            cwd: cwd
+        )
+        let hangSession = try await adapter.openSession(config: hangConfig)
+        var emittedDone = false
+        do {
+            for try await event in adapter.prompt(sessionId: hangSession.sessionId, prompt: "hello", timeout: .milliseconds(200)) {
+                if case .done = event { emittedDone = true }
+            }
+            XCTFail("Expected ACPError.timeout for hanging Tier 2 process")
+        } catch let error as ACPError {
+            if case .timeout = error { } else {
+                XCTFail("Expected ACPError.timeout, got \(error)")
+            }
+        }
+        XCTAssertFalse(emittedDone, "PHASE3-P1-02: timed-out Tier 2 turn must never emit .done")
+        await adapter.closeSession(sessionId: hangSession.sessionId)
+
+        // 2. Non-zero exit crash throws ACPError.processExited with sanitized stderr.
+        let crashScript = try makeExecutablePythonScript(name: "mock_claude_crash.py", body: """
+        import sys
+        _ = sys.stdin.read()
+        sys.stderr.write("fatal crash Authorization: Bearer sk-secret-crash-token-99999999\\n")
+        sys.stderr.flush()
+        sys.exit(42)
+        """)
+        let crashConfig = ACPSessionConfig(
+            agent: ACPAgentDescriptor(
+                id: .claude,
+                executablePath: crashScript.path,
+                args: ACPProviderID.claude.canonicalArgs()
+            ),
+            cwd: cwd
+        )
+        let crashSession = try await adapter.openSession(config: crashConfig)
+        do {
+            for try await _ in adapter.prompt(sessionId: crashSession.sessionId, prompt: "hi", timeout: .seconds(5)) {}
+            XCTFail("Expected ACPError.processExited on non-zero exit")
+        } catch let error as ACPError {
+            if case let .processExited(code, stderr) = error {
+                XCTAssertEqual(code, 42)
+                XCTAssertFalse(stderr.contains("sk-secret-crash-token"), "Stderr must be redacted")
+            } else {
+                XCTFail("Expected processExited, got \(error)")
+            }
+        }
+        await adapter.closeSession(sessionId: crashSession.sessionId)
+
+        // 3. Malformed JSON lines + split/half-packet chunked writes still stream valid text cleanly.
+        let chaosScript = try makeExecutablePythonScript(name: "mock_claude_chaos.py", body: """
+        import json, sys, time
+        _ = sys.stdin.read()
+        sys.stdout.write("NOT_VALID_JSON_LINE\\n")
+        sys.stdout.flush()
+        line = json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "HALF_PACKET_OK"}}}) + "\\n"
+        mid = len(line) // 2
+        sys.stdout.write(line[:mid])
+        sys.stdout.flush()
+        time.sleep(0.05)
+        sys.stdout.write(line[mid:])
+        sys.stdout.flush()
+        sys.stdout.write("{truncated_json_at_eof")
+        sys.stdout.flush()
+        """)
+        let chaosConfig = ACPSessionConfig(
+            agent: ACPAgentDescriptor(
+                id: .claude,
+                executablePath: chaosScript.path,
+                args: ACPProviderID.claude.canonicalArgs()
+            ),
+            cwd: cwd
+        )
+        let chaosSession = try await adapter.openSession(config: chaosConfig)
+        var textOut = ""
+        for try await event in adapter.prompt(sessionId: chaosSession.sessionId, prompt: "hi", timeout: .seconds(5)) {
+            if case let .textDelta(chunk) = event {
+                textOut += chunk
+            }
+        }
+        XCTAssertEqual(textOut, "HALF_PACKET_OK")
+        await adapter.closeSession(sessionId: chaosSession.sessionId)
+    }
+
+    func testTier2ResolvedArgumentsReplacesExistingModelFlagsAndModelSlotInheritsACPSystemPrompt() throws {
+        // PHASE3-P2-05: Tier 2 model flag replacement without duplicates or stale values.
+        let claudeArgs1 = ACPTier2StreamAdapter.resolvedArguments(
+            baseArgs: ["-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--no-session-persistence", "--model", "old-claude"],
+            provider: .claude,
+            modelID: "new-claude"
+        )
+        XCTAssertEqual(claudeArgs1.filter { $0 == "--model" }.count, 1)
+        XCTAssertFalse(claudeArgs1.contains("old-claude"))
+        XCTAssertEqual(Array(claudeArgs1.suffix(2)), ["--model", "new-claude"])
+
+        let claudeArgs2 = ACPTier2StreamAdapter.resolvedArguments(
+            baseArgs: ["-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--no-session-persistence", "--model=old-eq"],
+            provider: .claude,
+            modelID: "new-eq"
+        )
+        XCTAssertFalse(claudeArgs2.contains("--model=old-eq"))
+        XCTAssertEqual(Array(claudeArgs2.suffix(2)), ["--model", "new-eq"])
+
+        let codexArgs1 = ACPTier2StreamAdapter.resolvedArguments(
+            baseArgs: ["exec", "-s", "read-only", "--ephemeral", "--json", "--skip-git-repo-check", "-m", "old-codex", "-"],
+            provider: .codex,
+            modelID: "new-codex"
+        )
+        XCTAssertEqual(codexArgs1.filter { $0 == "-m" }.count, 1)
+        XCTAssertFalse(codexArgs1.contains("old-codex"))
+        XCTAssertEqual(codexArgs1.last, "-", "Codex stdin sentinel `-` must remain last")
+        XCTAssertEqual(Array(codexArgs1.suffix(3)), ["-m", "new-codex", "-"])
+
+        let codexArgs2 = ACPTier2StreamAdapter.resolvedArguments(
+            baseArgs: ["exec", "-s", "read-only", "--ephemeral", "--json", "--skip-git-repo-check", "--model=old-m", "-"],
+            provider: .codex,
+            modelID: "new-m"
+        )
+        XCTAssertFalse(codexArgs2.contains("--model=old-m"))
+        XCTAssertEqual(Array(codexArgs2.suffix(3)), ["-m", "new-m", "-"])
+
+        // PHASE3-P2-05: ModelSlotProvider wrapping ACPLocalAgentProvider inherits Defaults[acp.systemPromptKey].
+        let acpProvider = ACPLocalAgentProvider(acpProviderID: .opencode)
+        let originalPrompt = Defaults[acpProvider.systemPromptKey]
+        defer { Defaults[acpProvider.systemPromptKey] = originalPrompt }
+        Defaults[acpProvider.systemPromptKey] = "CUSTOM_ACP_SYSTEM_PROMPT for {targetLang}"
+
+        let inheritedSlot = ModelSlotProvider(inner: acpProvider, modelOverride: "claude-sonnet-4")
+        XCTAssertFalse(inheritedSlot.supportsVisionImageInput, "Slot inheriting localCLI must remain non-vision")
+
+        let overrideSlot = ModelSlotProvider(
+            inner: acpProvider,
+            modelOverride: "gpt-4o",
+            endpointOverride: ParallelEndpointOverride(
+                entryID: UUID(),
+                baseURL: "https://api.example.com/v1",
+                apiKeyAccount: "test-override-account",
+                providerKind: .openAICompatible
+            )
+        )
+        XCTAssertTrue(overrideSlot.supportsVisionImageInput, "Slot with HTTP endpoint override supports vision")
+        let req = try overrideSlot.buildOverrideRequest(text: "hello", sourceLang: "en", targetLang: "zh-Hans")
+        let body = try XCTUnwrap(req.httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let messages = try XCTUnwrap(json["messages"] as? [[String: Any]])
+        let systemContent = messages.first?["content"] as? String
+        XCTAssertEqual(systemContent, "CUSTOM_ACP_SYSTEM_PROMPT for Simplified Chinese")
+    }
+
+    @MainActor
+    func testVLMDirectModeBlocksLocalCLIWithZeroSubprocessSpawnAndExcludesFromVisionCandidates() async throws {
+        // PHASE3-P1-01 + PHASE3-P2-04:
+        // Even when an ACPLocalAgentProvider uses model IDs matching vision patterns ("claude-sonnet-4", "gemini-2.5-pro", "gpt-4o"),
+        // VLM Direct mode MUST trigger VisionGuardState with zero subprocess/adapter invocations.
+        let spawnCounter = OSAllocatedUnfairLock(initialState: 0)
+        let acpProvider = ACPLocalAgentProvider(
+            acpProviderID: .claude,
+            adapterFactory: { id in
+                spawnCounter.withLock { $0 += 1 }
+                return ACPNoopAdapter(id: id)
+            }
+        )
+        let origPath = Defaults[acpProvider.cachedExecutablePathKey]
+        let origVer = Defaults[acpProvider.cachedVersionKey]
+        let origUsable = Defaults[acpProvider.cachedUsableKey]
+        let origModel = Defaults[acpProvider.modelKey]
+        defer {
+            Defaults[acpProvider.cachedExecutablePathKey] = origPath
+            Defaults[acpProvider.cachedVersionKey] = origVer
+            Defaults[acpProvider.cachedUsableKey] = origUsable
+            Defaults[acpProvider.modelKey] = origModel
+        }
+
+        acpProvider.applyDiscoveryResult(ACPDiscoveredAgent(
+            providerID: .claude,
+            executablePath: "/usr/local/bin/claude",
+            resolvedPath: "/usr/local/bin/claude",
+            versionString: "2.1.0",
+            parsedVersion: ACPSemanticVersion(major: 2, minor: 1, patch: 0),
+            meetsMinimumVersion: true,
+            upgradeHint: nil,
+            isShadowedByPATH: false,
+            shadowedPATHBinary: nil
+        ))
+        Defaults[acpProvider.modelKey] = "claude-sonnet-4"
+
+        XCTAssertFalse(acpProvider.supportsVisionImageInput)
+        for visionLookingModel in ["claude-sonnet-4", "gemini-2.5-pro", "gpt-4o"] {
+            XCTAssertFalse(
+                VisionCapabilityChecker.supportsVision(provider: acpProvider, modelID: visionLookingModel),
+                "Local CLI provider must NEVER pass VisionCapabilityChecker for \(visionLookingModel)"
+            )
+        }
+
+        let visionMockLLM = ACPMockVisionLLMProvider(id: "mock-vision-llm", displayName: "Mock Vision LLM", modelID: "gpt-4o")
+        let registry = TranslationProviderRegistry(
+            providers: [acpProvider, visionMockLLM],
+            enabledProviderIDs: { [acpProvider.id] },
+            providerOrder: { [acpProvider.id, visionMockLLM.id] },
+            onDemandProviderIDs: { [] }
+        )
+
+        let candidates = VisionCapabilityChecker.configuredVisionProviders(in: registry)
+        XCTAssertFalse(candidates.contains(where: { $0.id == acpProvider.id }), "configuredVisionProviders must exclude .localCLI")
+        XCTAssertTrue(candidates.contains(where: { $0.id == visionMockLLM.id }))
+
+        // End-to-end TranslationCoordinator VLM Direct guard check (0 subprocesses spawned).
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0xFF, 0xD9]), pixelWidth: 400, pixelHeight: 300)
+
+        let coordinator = TranslationCoordinator(
+            permissionManager: ACPTestPermissions(),
+            registry: registry,
+            captureScreenshot: { screenshot },
+            ocrProvider: ACPTestOCRProvider(result: OCRResult(text: "", engine: .appleVision, durationMs: 10)),
+            ocrPasteboard: pasteboard
+        )
+
+        let outcome = await coordinator.performPureOCR(silentCopyPreferred: true)
+        XCTAssertEqual(outcome, .presentEmptyImageGuide)
+        XCTAssertEqual(coordinator.askInputMode, .vlmDirect)
+
+        coordinator.selectVisionProvider(id: acpProvider.id)
+        coordinator.selectAction(.ask)
+        let guardState = try XCTUnwrap(coordinator.visionGuardState, "Selecting .localCLI in VLM direct mode must trigger VisionGuardState")
+        XCTAssertEqual(guardState.currentProviderName, acpProvider.displayName)
+        XCTAssertEqual(guardState.currentModelID, "claude-sonnet-4")
+        XCTAssertEqual(guardState.availableVisionProviders.map(\.providerID), [visionMockLLM.id])
+        XCTAssertEqual(coordinator.askSummaryState, .idle)
+        XCTAssertEqual(spawnCounter.withLock { $0 }, 0, "Zero ACP adapters/subprocesses may be spawned when VisionGuard blocks VLM direct")
+
+        // Follow-up in VLM direct mode must also guard without spawning.
+        coordinator.submitAskFollowUp("What is in this screenshot?")
+        XCTAssertNotNil(coordinator.visionGuardState)
+        XCTAssertEqual(spawnCounter.withLock { $0 }, 0)
+    }
+
+    func testFailClosedMinimumVersionInValidatorProviderAndHandshakePlusCWDIsolation() async throws {
+        // PHASE3-P2-06: Fail closed when detectedVersion is nil for Antigravity (minVersion 1.5.14).
+        let cwd = try ACPProcessRunner.makeIsolatedReadOnlyCWD()
+        defer { ACPProcessRunner.removeIsolatedCWD(cwd) }
+
+        let unknownVersionAgy = ACPAgentDescriptor(
+            id: .antigravity,
+            executablePath: "/opt/homebrew/bin/agy",
+            args: ACPProviderID.antigravity.canonicalArgs(),
+            detectedVersion: nil
+        )
+        XCTAssertThrowsError(
+            try ACPComplianceValidator.assertCompliantSessionConfig(ACPSessionConfig(agent: unknownVersionAgy, cwd: cwd)),
+            "PHASE3-P2-06: Antigravity with nil detectedVersion must fail closed"
+        )
+
+        // PHASE3-P2-06: Runtime initialize handshake rejects missing/low agentInfo.version for Antigravity.
+        let lowVerScript = try makeExecutablePythonScript(name: "mock_agy_old_handshake.py", body: """
+        import json, sys
+        for raw in sys.stdin:
+            msg = json.loads(raw.strip())
+            if msg.get("method") == "initialize":
+                sys.stdout.write(json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentInfo": {"name": "Antigravity", "version": "1.4.9"}
+                    }
+                }) + "\\n")
+                sys.stdout.flush()
+        """)
+        let agyAdapter = ACPStdioAdapter(id: .antigravity)
+        let claimedValidDesc = ACPAgentDescriptor(
+            id: .antigravity,
+            executablePath: lowVerScript.path,
+            args: ACPProviderID.antigravity.canonicalArgs(),
+            detectedVersion: ACPSemanticVersion(major: 1, minor: 5, patch: 20)
+        )
+        do {
+            _ = try await agyAdapter.probe(agent: claimedValidDesc, client: .moePeekPlus, timeout: .seconds(5))
+            XCTFail("Expected ACPError.versionBelowMinimum when handshake reports 1.4.9")
+        } catch let error as ACPError {
+            if case let .versionBelowMinimum(provider, detected, required) = error {
+                XCTAssertEqual(provider, .antigravity)
+                XCTAssertEqual(detected, "1.4.9")
+                XCTAssertEqual(required, "1.5.1")
+            } else {
+                XCTFail("Expected versionBelowMinimum, got \(error)")
+            }
+        }
+
+        // PHASE3-P2-06: ACPLocalAgentProvider falls through to live discovery when cachedVersion is empty for .antigravity.
+        let probeCalled = OSAllocatedUnfairLock(initialState: false)
+        let liveProbe = ACPTestEnvProbe(
+            executables: ["/opt/homebrew/bin/agy"],
+            versions: ["/opt/homebrew/bin/agy": "agy 1.4.9"],
+            onReadVersion: { probeCalled.withLock { $0 = true } }
+        )
+        let liveDiscovery = ACPDiscovery(probe: liveProbe)
+        let agyProvider = ACPLocalAgentProvider(acpProviderID: .antigravity, discovery: liveDiscovery)
+        let origPath = Defaults[agyProvider.cachedExecutablePathKey]
+        let origVer = Defaults[agyProvider.cachedVersionKey]
+        let origUsable = Defaults[agyProvider.cachedUsableKey]
+        defer {
+            Defaults[agyProvider.cachedExecutablePathKey] = origPath
+            Defaults[agyProvider.cachedVersionKey] = origVer
+            Defaults[agyProvider.cachedUsableKey] = origUsable
+        }
+        Defaults[agyProvider.cachedExecutablePathKey] = "/opt/homebrew/bin/agy"
+        Defaults[agyProvider.cachedVersionKey] = "" // Missing/empty cached version must NOT bypass check
+        Defaults[agyProvider.cachedUsableKey] = true
+
+        do {
+            for try await _ in agyProvider.translateStream("hi", from: nil, to: "zh") {}
+            XCTFail("Expected versionBelowMinimum from live discovery fallback")
+        } catch let error as ACPError {
+            if case .versionBelowMinimum = error { } else {
+                XCTFail("Expected versionBelowMinimum, got \(error)")
+            }
+        }
+        XCTAssertTrue(probeCalled.withLock { $0 }, "Empty cachedVersion for minVersion provider must trigger live discovery")
+
+        // PHASE3-P2-07: CWD validator rejects `/`, `$HOME`, and symlinks; makeIsolatedReadOnlyCWD has 0o500.
+        let attrs = try FileManager.default.attributesOfItem(atPath: cwd.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(perms, 0o500)
+
+        let validOpenCode = ACPAgentDescriptor(
+            id: .opencode,
+            executablePath: "/usr/local/bin/opencode",
+            args: ACPProviderID.opencode.canonicalArgs()
+        )
+        XCTAssertThrowsError(
+            try ACPComplianceValidator.assertCompliantSessionConfig(
+                ACPSessionConfig(agent: validOpenCode, cwd: URL(fileURLWithPath: "/", isDirectory: true))
+            ),
+            "PHASE3-P2-07: `/` must be rejected as cwd"
+        )
+        XCTAssertThrowsError(
+            try ACPComplianceValidator.assertCompliantSessionConfig(
+                ACPSessionConfig(agent: validOpenCode, cwd: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+            ),
+            "PHASE3-P2-07: $HOME must be rejected as cwd"
+        )
+        let symlinkURL = makeTempArtifactURL(name: "cwd_symlink")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: cwd)
+        XCTAssertThrowsError(
+            try ACPComplianceValidator.assertCompliantSessionConfig(
+                ACPSessionConfig(agent: validOpenCode, cwd: symlinkURL)
+            ),
+            "PHASE3-P2-07: symlink cwd must be rejected"
+        )
+    }
+
+    @MainActor
+    func testSanitizationInStdioWriteFailureConnectionManagerAndInheritPrimaryAPIKeychainGuard() async throws {
+        // PHASE3-P2-08: ACPLocalAgentConnectionManager sanitizes agentName & errors.
+        let manager = ACPLocalAgentConnectionManager(providerID: .opencode)
+        await manager.testConnection {
+            ACPProbeResult(
+                protocolVersion: 1,
+                agentInfo: ACPAgentInfo(
+                    name: "Agent Authorization: Bearer sk-verysecret-token-1234567890",
+                    title: nil,
+                    version: "1.0.0"
+                ),
+                authMethods: [],
+                latencyMs: 5
+            )
+        }
+        if case let .success(_, agentName, _) = manager.testResult {
+            let safeName = try XCTUnwrap(agentName)
+            XCTAssertFalse(safeName.contains("sk-verysecret-token"), "agentName must be sanitized")
+            XCTAssertTrue(safeName.contains("[REDACTED]"))
+        } else {
+            XCTFail("Expected .success testResult, got \(String(describing: manager.testResult))")
+        }
+
+        // PHASE3-P2-08: ACPStdioAdapter writeLine failure sanitizes stderr.
+        let exitImmediatelyScript = try makeExecutablePythonScript(name: "mock_exit_stderr.py", body: """
+        import sys
+        sys.stderr.write("error token=ya29.super_secret_oauth_token_abcdefg user@example.com\\n")
+        sys.stderr.flush()
+        sys.exit(2)
+        """)
+        let adapter = ACPStdioAdapter(id: .opencode)
+        let desc = ACPAgentDescriptor(
+            id: .opencode,
+            executablePath: exitImmediatelyScript.path,
+            args: ACPProviderID.opencode.canonicalArgs()
+        )
+        do {
+            _ = try await adapter.probe(agent: desc, client: .moePeekPlus, timeout: .seconds(5))
+            XCTFail("Expected failure when process exits immediately")
+        } catch let error as ACPError {
+            let description = error.localizedDescription
+            XCTAssertFalse(description.contains("ya29.super_secret"), "OAuth token must be redacted in error")
+            XCTAssertFalse(description.contains("user@example.com"), "Email must be redacted in error")
+        }
+
+        // PHASE3-P2-01: inheritPrimaryAPI == true suppresses Keychain persistence on blur/disappear.
+        let entry = ParallelModelEntry(
+            modelID: "gpt-4o",
+            inheritPrimaryAPI: true,
+            providerKind: .openAICompatible,
+            overrideBaseURL: "https://api.example.com/v1"
+        )
+        XCTAssertFalse(
+            ParallelModelEntryKeychainGuard.shouldPersist(
+                hasLoadedSecret: true,
+                isDeleted: false,
+                inheritPrimaryAPI: true,
+                pendingKey: "sk-unsaved-draft-key-999999",
+                lastPersistedKey: "",
+                targetEntryID: entry.id,
+                activeEntryID: entry.id,
+                isEntryPresent: { $0 == entry.id }
+            ),
+            "PHASE3-P2-01: inheritPrimaryAPI == true must suppress Keychain persistence"
+        )
+    }
+}
+
+private actor ACPNoopAdapter: UnifiedAcpAdapter {
+    let id: ACPProviderID
+    let tier: ACPAdapterTier
+
+    init(id: ACPProviderID) {
+        self.id = id
+        self.tier = id.tier
+    }
+
+    func probe(agent _: ACPAgentDescriptor, client _: ACPClientIdentity, timeout _: Duration) async throws -> ACPProbeResult {
+        ACPProbeResult(protocolVersion: 1, agentInfo: nil, authMethods: [], latencyMs: 1)
+    }
+
+    func openSession(config _: ACPSessionConfig) async throws -> ACPSessionInfo {
+        ACPSessionInfo(sessionId: "noop", currentModelId: nil, availableModels: [], currentModeId: "default", configOptions: [])
+    }
+
+    func setConfigOption(sessionId _: String, optionId _: String, value _: String) async throws {}
+
+    nonisolated func prompt(sessionId _: String, prompt _: String, modelId _: String?, timeout _: Duration) -> AsyncThrowingStream<UnifiedAcpEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func cancelTurn(sessionId _: String) async {}
+    func closeSession(sessionId _: String) async {}
+}
+
+private struct ACPTestEnvProbe: ACPEnvironmentProbing {
+    let homeDirectory: String = "/Users/tester"
+    let pathEnvironment: String = "/opt/homebrew/bin:/usr/bin:/bin"
+    let executables: Set<String>
+    let versions: [String: String]
+    let onReadVersion: @Sendable () -> Void
+
+    func isExecutableFile(atPath path: String) -> Bool {
+        executables.contains(path)
+    }
+
+    func resolveSymlink(atPath path: String) -> String {
+        path
+    }
+
+    func runVersionCommand(executablePath: String, args _: [String], timeout _: Duration) async -> String? {
+        onReadVersion()
+        return versions[executablePath]
+    }
+}
+
+@MainActor
+private final class ACPTestPermissions: PermissionChecking {
+    let isAccessibilityGranted = true
+    let isScreenRecordingGranted = true
+}
+
+private struct ACPTestOCRProvider: OCRProvider {
+    let engineKind: OCREngineKind = .appleVision
+    let result: OCRResult
+
+    func recognize(screenshot _: CapturedScreenshot) async throws -> OCRResult {
+        result
+    }
+}
+
+private struct ACPMockVisionLLMProvider: ParallelModelProvider {
+    let id: String
+    let displayName: String
+    let iconSystemName: String = "sparkles"
+    let category: ProviderCategory = .llm
+    let supportsStreaming: Bool = true
+    let isAvailable: Bool = true
+    @MainActor var isConfigured: Bool { true }
+    let modelKey: Defaults.Key<String>
+    let enabledModelsKey: Defaults.Key<Set<String>>
+
+    init(id: String, displayName: String, modelID: String) {
+        self.id = id
+        self.displayName = displayName
+        self.modelKey = Defaults.Key<String>("test_acp_vision_\(id)_model", default: modelID)
+        self.enabledModelsKey = Defaults.Key<Set<String>>("test_acp_vision_\(id)_enabled", default: [])
+        Defaults[self.modelKey] = modelID
+    }
+
+    func translateStream(_: String, from _: String?, to _: String) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func translateStream(_: String, from _: String?, to _: String, model _: String) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    @MainActor func makeSettingsView() -> AnyView { AnyView(EmptyView()) }
 }

@@ -23,6 +23,18 @@ enum VisionCapabilityChecker {
         return provider.id
     }
 
+    /// Provider-aware pre-flight vision check: rejects providers that cannot accept binary
+    /// screenshot payloads (such as Phase 3 text-only `.localCLI` ACP agents) before checking `modelID`.
+    @MainActor
+    static func supportsVision(
+        provider: any TranslationProvider,
+        modelID: String,
+        metadataService: ModelMetadataService = .shared
+    ) -> Bool {
+        guard provider.supportsVisionImageInput else { return false }
+        return supportsVision(modelID: modelID, metadataService: metadataService)
+    }
+
     /// Returns whether `modelID` supports image/vision input.
     /// Uses `ModelMetadataService` when metadata is available, falling back to an offline
     /// curated model-family table so pre-flight checks work offline and immediately at launch.
@@ -146,7 +158,7 @@ enum VisionCapabilityChecker {
         // Prefer enabled slots first, then all configured LLM/custom providers.
         let orderedPool: [any TranslationProvider] = registry.enabledSlots + registry.providers
         for provider in orderedPool {
-            guard provider.acceptsMarkdownInput, provider.isConfigured else { continue }
+            guard provider.acceptsMarkdownInput, provider.supportsVisionImageInput, provider.isConfigured else { continue }
             guard !seenIDs.contains(provider.id) else { continue }
             let model = modelID(for: provider)
             if supportsVision(modelID: model, metadataService: metadataService) {

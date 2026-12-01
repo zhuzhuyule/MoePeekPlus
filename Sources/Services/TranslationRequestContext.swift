@@ -57,4 +57,10 @@ extension TranslationProvider {
     var acceptsMarkdownInput: Bool {
         category == .llm || category == .custom || category == .localCLI
     }
+
+    /// Whether this provider accepts binary screenshot image payloads (`TranslationRequestContext.imagePayload`)
+    /// in VLM Direct mode. Local ACP CLI providers are text-only in Phase 3 and must trigger `VisionGuardState`.
+    var supportsVisionImageInput: Bool {
+        category == .llm || category == .custom
+    }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Tier 2 Lightweight Native CLI Stream Adapter for `claude` (`stream-json`) and `codex` (`exec --json`).
 /// - Strictly enforces read-only Track B compliance flags (`ACPComplianceValidator`)
@@ -196,7 +197,7 @@ actor ACPTier2StreamAdapter: UnifiedAcpAdapter {
         let effectiveModel = modelId?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? record.selectedModelId?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let args = resolvedArguments(baseArgs: record.config.agent.args, provider: record.config.agent.id, modelID: effectiveModel)
+        let args = Self.resolvedArguments(baseArgs: record.config.agent.args, provider: record.config.agent.id, modelID: effectiveModel)
         let validatedAgent = ACPAgentDescriptor(
             id: record.config.agent.id,
             displayName: record.config.agent.displayName,
@@ -234,9 +235,11 @@ actor ACPTier2StreamAdapter: UnifiedAcpAdapter {
         }
         process.closeStdin()
 
+        let didTimeout = OSAllocatedUnfairLock(initialState: false)
         let timeoutTask = Task {
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
+            didTimeout.withLock { $0 = true }
             await process.terminateGracefully()
         }
         defer {
@@ -289,12 +292,19 @@ actor ACPTier2StreamAdapter: UnifiedAcpAdapter {
         } catch {
             await process.terminateGracefully()
             record.activeProcess = nil
+            if didTimeout.withLock({ $0 }) {
+                throw ACPError.timeout(operation: "session/prompt")
+            }
             throw error
         }
 
         let exitStatus = await process.waitForExit(timeout: .seconds(2))
         await process.terminateGracefully()
         record.activeProcess = nil
+
+        if didTimeout.withLock({ $0 }) {
+            throw ACPError.timeout(operation: "session/prompt")
+        }
 
         if Task.isCancelled {
             throw ACPError.cancelled
@@ -335,25 +345,40 @@ actor ACPTier2StreamAdapter: UnifiedAcpAdapter {
 
     // MARK: - Helpers
 
-    private func resolvedArguments(
+    static func resolvedArguments(
         baseArgs: [String],
         provider: ACPProviderID,
         modelID: String?
     ) -> [String] {
         guard let modelID, !modelID.isEmpty else { return baseArgs }
-        var args = baseArgs
+
+        // Strip any pre-existing model flags (`--model <v>`, `--model=<v>`, `-m <v>`, `-m=<v>`)
+        // so per-turn model switches override cleanly without duplicating or keeping stale values.
+        var args: [String] = []
+        args.reserveCapacity(baseArgs.count + 2)
+        var i = 0
+        while i < baseArgs.count {
+            let token = baseArgs[i]
+            if token == "--model" || (provider == .codex && token == "-m") {
+                i += 2
+                continue
+            }
+            if token.hasPrefix("--model=") || (provider == .codex && token.hasPrefix("-m=")) {
+                i += 1
+                continue
+            }
+            args.append(token)
+            i += 1
+        }
+
         switch provider {
         case .claude:
-            if !args.contains("--model") {
-                args.append(contentsOf: ["--model", modelID])
-            }
+            args.append(contentsOf: ["--model", modelID])
         case .codex:
-            if !args.contains("-m"), !args.contains("--model") {
-                if args.last == "-" {
-                    args.insert(contentsOf: ["-m", modelID], at: args.count - 1)
-                } else {
-                    args.append(contentsOf: ["-m", modelID])
-                }
+            if args.last == "-" {
+                args.insert(contentsOf: ["-m", modelID], at: args.count - 1)
+            } else {
+                args.append(contentsOf: ["-m", modelID])
             }
         default:
             break

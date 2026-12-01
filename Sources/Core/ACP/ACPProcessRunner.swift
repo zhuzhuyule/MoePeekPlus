@@ -35,7 +35,11 @@ enum ACPProcessRunner: Sendable {
     static func makeIsolatedReadOnlyCWD() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("moepeekplus-acp-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o500]
+        )
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
         return dir
     }
@@ -136,40 +140,65 @@ enum ACPProcessRunner: Sendable {
         }
         process.closeStdin()
 
-        let result: String? = await withTaskGroup(of: String?.self) { group in
-            group.addTask {
-                var lines: [String] = []
-                var totalBytes = 0
-                do {
-                    for try await lineData in process.stdoutLines {
-                        totalBytes += lineData.count
-                        if let line = String(data: lineData, encoding: .utf8) {
-                            lines.append(line)
-                        }
-                        if totalBytes >= maxBytes { break }
-                    }
-                } catch {
-                    // Best-effort version probe; fall through to partial/stderr output.
-                }
-                _ = await process.waitForExit(timeout: .milliseconds(500))
-                let combined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !combined.isEmpty {
-                    return combined
-                }
-                let stderrText = process.capturedStderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                return stderrText.isEmpty ? nil : stderrText
+        let didTimeout = OSAllocatedUnfairLock(initialState: false)
+        let timeoutTask = Task {
+            do {
+                try await Task.sleep(for: timeout)
+            } catch {
+                return
             }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
+            didTimeout.withLock { $0 = true }
+            await process.terminateGracefully(
+                gracefulWait: .milliseconds(50),
+                sigtermWait: .milliseconds(100)
+            )
+        }
+        defer { timeoutTask.cancel() }
+
+        let captured: String? = await withTaskCancellationHandler {
+            var lines: [String] = []
+            var totalBytes = 0
+            do {
+                for try await lineData in process.stdoutLines {
+                    if Task.isCancelled || didTimeout.withLock({ $0 }) { break }
+                    totalBytes += lineData.count
+                    if let line = String(data: lineData, encoding: .utf8) {
+                        lines.append(line)
+                    }
+                    if totalBytes >= maxBytes { break }
+                }
+            } catch {
+                // Best-effort version probe; fall through to partial/stderr output.
+            }
+            if didTimeout.withLock({ $0 }) || Task.isCancelled {
                 return nil
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+            _ = await process.waitForExit(timeout: .milliseconds(250))
+            if didTimeout.withLock({ $0 }) || Task.isCancelled {
+                return nil
+            }
+            let combined = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !combined.isEmpty {
+                return combined
+            }
+            let stderrText = process.capturedStderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return stderrText.isEmpty ? nil : stderrText
+        } onCancel: {
+            timeoutTask.cancel()
+            Task {
+                await process.terminateGracefully(
+                    gracefulWait: .milliseconds(50),
+                    sigtermWait: .milliseconds(100)
+                )
+            }
         }
 
-        await process.terminateGracefully()
-        return result
+        timeoutTask.cancel()
+        await process.terminateGracefully(
+            gracefulWait: .milliseconds(50),
+            sigtermWait: .milliseconds(100)
+        )
+        return didTimeout.withLock({ $0 }) ? nil : captured
     }
 }
 
@@ -184,7 +213,8 @@ final class ACPManagedProcess: @unchecked Sendable {
     private struct MutableState {
         var stdinFD: Int32
         var exitStatus: ExitStatus?
-        var exitWaiters: [CheckedContinuation<ExitStatus, Never>] = []
+        var exitWaiters: [UUID: CheckedContinuation<ExitStatus?, Never>] = [:]
+        var cancelledWaiters: Set<UUID> = []
         var stderrBuffer = Data()
         var stderrTruncated = false
         var didCleanCWD = false
@@ -443,9 +473,9 @@ final class ACPManagedProcess: @unchecked Sendable {
                 status = ExitStatus(code: 128 + sig, signal: sig)
             }
 
-            let waiters: [CheckedContinuation<ExitStatus, Never>] = stateLock.withLock { s in
+            let waiters: [CheckedContinuation<ExitStatus?, Never>] = stateLock.withLock { s in
                 s.exitStatus = status
-                let pending = s.exitWaiters
+                let pending = Array(s.exitWaiters.values)
                 s.exitWaiters.removeAll()
                 return pending
             }
@@ -522,40 +552,156 @@ final class ACPManagedProcess: @unchecked Sendable {
 
     /// Awaits child termination (immediately returns if already reaped).
     func waitForExit() async -> ExitStatus {
-        await withCheckedContinuation { continuation in
+        let waiterID = UUID()
+        let result: ExitStatus? = await withCheckedContinuation { continuation in
             let immediate: ExitStatus? = state.withLock { s in
                 if let status = s.exitStatus {
                     return status
                 }
-                s.exitWaiters.append(continuation)
+                s.exitWaiters[waiterID] = continuation
                 return nil
             }
             if let immediate {
                 continuation.resume(returning: immediate)
             }
         }
+        return result ?? currentExitStatus ?? ExitStatus(code: -1, signal: nil)
     }
 
-    /// Awaits child exit up to `timeout`; returns `nil` if still running when timeout expires.
+    /// Awaits child exit up to `timeout`; returns `nil` immediately when `timeout` expires
+    /// or when the calling `Task` is cancelled, without blocking on child termination.
     func waitForExit(timeout: Duration) async -> ExitStatus? {
+        await waitForExitInternal(timeout: timeout, honorTaskCancellation: true)
+    }
+
+    /// Non-cancellable timed exit wait used during Guardrail D teardown so cancelled caller
+    /// tasks cannot collapse graceful shutdown windows into immediate `SIGKILL`.
+    private func waitForExitUncancellable(timeout: Duration) async -> ExitStatus? {
+        await waitForExitInternal(timeout: timeout, honorTaskCancellation: false)
+    }
+
+    private enum WaitRegistration {
+        case alreadyExited(ExitStatus)
+        case cancelledBeforeRegister
+        case registered
+    }
+
+    private final class SendableWorkItem: @unchecked Sendable {
+        private let workItem: DispatchWorkItem
+
+        init(_ block: @escaping @Sendable () -> Void) {
+            self.workItem = DispatchWorkItem(block: block)
+        }
+
+        func schedule(on queue: DispatchQueue, after interval: DispatchTimeInterval) {
+            queue.asyncAfter(deadline: .now() + interval, execute: workItem)
+        }
+
+        func cancel() {
+            workItem.cancel()
+        }
+    }
+
+    private func waitForExitInternal(
+        timeout: Duration,
+        honorTaskCancellation: Bool
+    ) async -> ExitStatus? {
         if let status = currentExitStatus { return status }
-        return await withTaskGroup(of: ExitStatus?.self) { group in
-            group.addTask { [self] in
-                await self.waitForExit()
+        if honorTaskCancellation, Task.isCancelled { return currentExitStatus }
+
+        let waiterID = UUID()
+        let stateLock = self.state
+        let interval = Self.dispatchTimeInterval(from: timeout)
+        let timerQueue = DispatchQueue.global(qos: .utility)
+
+        let timer = SendableWorkItem {
+            let cont: CheckedContinuation<ExitStatus?, Never>? = stateLock.withLock { s in
+                s.exitWaiters.removeValue(forKey: waiterID)
             }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
+            cont?.resume(returning: nil)
+        }
+
+        let performWait: @Sendable () async -> ExitStatus? = {
+            await withCheckedContinuation { continuation in
+                let outcome: WaitRegistration = stateLock.withLock { s in
+                    if let status = s.exitStatus {
+                        s.cancelledWaiters.remove(waiterID)
+                        return .alreadyExited(status)
+                    }
+                    if honorTaskCancellation && (Task.isCancelled || s.cancelledWaiters.remove(waiterID) != nil) {
+                        return .cancelledBeforeRegister
+                    }
+                    s.exitWaiters[waiterID] = continuation
+                    return .registered
+                }
+
+                switch outcome {
+                case let .alreadyExited(status):
+                    timer.cancel()
+                    continuation.resume(returning: status)
+                case .cancelledBeforeRegister:
+                    timer.cancel()
+                    continuation.resume(returning: nil)
+                case .registered:
+                    timer.schedule(on: timerQueue, after: interval)
+                }
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+        }
+
+        let result: ExitStatus?
+        if honorTaskCancellation {
+            result = await withTaskCancellationHandler {
+                await performWait()
+            } onCancel: {
+                timer.cancel()
+                let cont: CheckedContinuation<ExitStatus?, Never>? = stateLock.withLock { s in
+                    if let pending = s.exitWaiters.removeValue(forKey: waiterID) {
+                        return pending
+                    }
+                    s.cancelledWaiters.insert(waiterID)
+                    return nil
+                }
+                cont?.resume(returning: nil)
+            }
+        } else {
+            result = await performWait()
+        }
+
+        timer.cancel()
+        _ = stateLock.withLock { $0.cancelledWaiters.remove(waiterID) }
+        return result
+    }
+
+    private static func dispatchTimeInterval(from duration: Duration) -> DispatchTimeInterval {
+        let (seconds, attoseconds) = duration.components
+        if seconds <= 0 && attoseconds <= 0 {
+            return .nanoseconds(0)
+        }
+        let secNanos = seconds.multipliedReportingOverflow(by: 1_000_000_000)
+        let fracNanos = attoseconds / 1_000_000_000
+        if secNanos.overflow {
+            return .nanoseconds(Int.max)
+        }
+        let total = secNanos.partialValue.addingReportingOverflow(fracNanos)
+        if total.overflow || total.partialValue > Int64(Int.max) {
+            return .nanoseconds(Int.max)
+        }
+        return .nanoseconds(max(0, Int(total.partialValue)))
+    }
+
+    private static func sleepUncancellable(for duration: Duration) async {
+        let interval = dispatchTimeInterval(from: duration)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + interval) {
+                continuation.resume()
+            }
         }
     }
 
     /// Guardrail D deterministic process-tree teardown:
     /// optional `session/cancel` -> close stdin -> wait 400ms -> process-group `SIGTERM` ->
     /// grace wait -> process-group `SIGKILL` -> reap child (0 zombies) -> clean isolated cwd.
+    /// All shutdown waits are decoupled from parent `Task` cancellation.
     func terminateGracefully(
         cancelLine: String? = nil,
         gracefulWait: Duration = ACPProcessRunner.gracefulShutdownWait,
@@ -567,7 +713,7 @@ final class ACPManagedProcess: @unchecked Sendable {
             return true
         }
         if !shouldRun {
-            _ = await waitForExit(timeout: .seconds(1))
+            _ = await waitForExitUncancellable(timeout: .seconds(1))
             cleanupOwnedCWDIfNeeded()
             return
         }
@@ -577,11 +723,11 @@ final class ACPManagedProcess: @unchecked Sendable {
         }
         closeStdin()
 
-        if await waitForExit(timeout: gracefulWait) == nil {
+        if await waitForExitUncancellable(timeout: gracefulWait) == nil {
             signalProcessGroup(SIGTERM)
-            if await waitForExit(timeout: sigtermWait) == nil {
+            if await waitForExitUncancellable(timeout: sigtermWait) == nil {
                 signalProcessGroup(SIGKILL)
-                _ = await waitForExit(timeout: .seconds(1))
+                _ = await waitForExitUncancellable(timeout: .seconds(1))
             }
         }
 
@@ -591,7 +737,7 @@ final class ACPManagedProcess: @unchecked Sendable {
             _ = Darwin.kill(-pid, SIGTERM)
             for _ in 0..<4 {
                 if Darwin.kill(-pid, 0) != 0 { break }
-                try? await Task.sleep(for: .milliseconds(50))
+                await Self.sleepUncancellable(for: .milliseconds(50))
             }
             if Darwin.kill(-pid, 0) == 0 {
                 _ = Darwin.kill(-pid, SIGKILL)

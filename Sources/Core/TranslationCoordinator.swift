@@ -1044,8 +1044,8 @@ final class TranslationCoordinator {
                 return
             }
 
-            // Pre-flight non-vision guard: 0 network requests when model lacks vision support!
-            if !VisionCapabilityChecker.supportsVision(modelID: modelID, metadataService: metadataService) {
+            // Pre-flight non-vision guard: 0 network requests / 0 subprocess spawns when provider or model lacks vision support!
+            if !VisionCapabilityChecker.supportsVision(provider: provider, modelID: modelID, metadataService: metadataService) {
                 cancelAskTask()
                 let visionProviders = VisionCapabilityChecker.configuredVisionProviders(
                     in: registry,
@@ -1166,7 +1166,7 @@ final class TranslationCoordinator {
         }
 
         if askInputMode == .vlmDirect, let screenshot = capturedScreenshot {
-            if !VisionCapabilityChecker.supportsVision(modelID: modelID, metadataService: metadataService) {
+            if !VisionCapabilityChecker.supportsVision(provider: provider, modelID: modelID, metadataService: metadataService) {
                 startAskSummary()
                 return
             }

@@ -37,6 +37,8 @@ protocol TranslationProvider: Sendable {
     var category: ProviderCategory { get }
     /// Whether this provider supports streaming output.
     var supportsStreaming: Bool { get }
+    /// Whether this provider accepts binary screenshot image inputs in VLM Direct mode.
+    var supportsVisionImageInput: Bool { get }
     /// Whether this provider is available on the current system.
     var isAvailable: Bool { get }
     /// Whether the provider has been configured (e.g. API key set).
@@ -214,6 +216,7 @@ struct ModelSlotProvider: TranslationProvider {
     var iconAssetName: String? { inner.iconAssetName }
     var category: ProviderCategory { inner.category }
     var supportsStreaming: Bool { inner.supportsStreaming }
+    var supportsVisionImageInput: Bool { endpointOverride != nil || inner.supportsVisionImageInput }
     var isAvailable: Bool { inner.isAvailable }
 
     /// Effective endpoint base URL actually targeted at runtime.
@@ -413,6 +416,9 @@ struct ModelSlotProvider: TranslationProvider {
         }
         if let lmStudio = inner as? LMStudioProvider {
             return Defaults[lmStudio.systemPromptKey]
+        }
+        if let acp = inner as? ACPLocalAgentProvider {
+            return Defaults[acp.systemPromptKey]
         }
         return ActionPromptTemplates.defaultTranslationSystemPrompt
     }

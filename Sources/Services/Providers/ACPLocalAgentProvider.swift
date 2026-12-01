@@ -17,6 +17,7 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
     let iconSystemName: String = "terminal.fill"
     let category: ProviderCategory = .localCLI
     let supportsStreaming: Bool = true
+    let supportsVisionImageInput: Bool = false
     let isAvailable: Bool = true
 
     let cachedExecutablePathKey: Defaults.Key<String>
@@ -315,19 +316,32 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
     ) async throws -> ACPAgentDescriptor {
         if !cachedPath.isEmpty, cachedUsable {
             let parsed = ACPSemanticVersion.parse(from: cachedVersion)
-            if let minVer = providerID.minimumVersion, let parsed, parsed < minVer {
-                throw ACPError.versionBelowMinimum(
-                    provider: providerID,
-                    detected: parsed.description,
-                    required: minVer.description
+            if let minVer = providerID.minimumVersion {
+                if let parsed {
+                    if parsed < minVer {
+                        throw ACPError.versionBelowMinimum(
+                            provider: providerID,
+                            detected: parsed.description,
+                            required: minVer.description
+                        )
+                    }
+                    return ACPAgentDescriptor(
+                        id: providerID,
+                        executablePath: cachedPath,
+                        args: providerID.canonicalArgs(modelID: modelID),
+                        detectedVersion: parsed
+                    )
+                }
+                // Fail closed when a minimum version is required but cachedVersion is empty/unparseable:
+                // fall through to live discovery instead of trusting stale cache.
+            } else {
+                return ACPAgentDescriptor(
+                    id: providerID,
+                    executablePath: cachedPath,
+                    args: providerID.canonicalArgs(modelID: modelID),
+                    detectedVersion: parsed
                 )
             }
-            return ACPAgentDescriptor(
-                id: providerID,
-                executablePath: cachedPath,
-                args: providerID.canonicalArgs(modelID: modelID),
-                detectedVersion: parsed
-            )
         }
 
         let discovered = await discovery.discover(providerID)
