@@ -121,6 +121,9 @@ struct ParallelModelsList: View {
                             primaryBaseURL: primaryBaseURL,
                             entry: $entry,
                             metaMatch: metaService.meta(for: entry.trimmedModelID),
+                            isEntryPresent: { targetID in
+                                entries.contains(where: { $0.id == targetID })
+                            },
                             onDelete: { deleteEntry(entry) }
                         )
                     }
@@ -359,17 +362,42 @@ struct ParallelModelsList: View {
 
 // MARK: - Per-Entry Card Row
 
+/// Testable persistence guard implementing SEC-R3-P2-01 / 02 / 03 invariants for `ParallelModelEntryRow`.
+enum ParallelModelEntryKeychainGuard: Sendable {
+    static func shouldPersist(
+        hasLoadedSecret: Bool,
+        isDeleted: Bool,
+        pendingKey: String,
+        lastPersistedKey: String,
+        targetEntryID: UUID,
+        activeEntryID: UUID,
+        isEntryPresent: (UUID) -> Bool
+    ) -> Bool {
+        guard hasLoadedSecret, !isDeleted else { return false }
+        guard pendingKey != lastPersistedKey else { return false }
+        guard targetEntryID == activeEntryID else { return false }
+        guard isEntryPresent(targetEntryID) else { return false }
+        return true
+    }
+
+    static func effectiveProviderID(loadedProviderID: String, currentProviderID: String) -> String {
+        loadedProviderID.isEmpty ? currentProviderID : loadedProviderID
+    }
+}
+
 private struct ParallelModelEntryRow: View {
     let providerID: String
     let primaryBaseURL: String
     @Binding var entry: ParallelModelEntry
     let metaMatch: ModelMetadataService.MetaMatch?
+    let isEntryPresent: (UUID) -> Bool
     let onDelete: () -> Void
 
     @State private var overrideAPIKeyText: String = ""
     @State private var lastPersistedAPIKey: String = ""
     @State private var hasLoadedSecret = false
     @State private var loadedEntry: ParallelModelEntry?
+    @State private var loadedProviderID: String = ""
     @State private var isDeleted = false
     @State private var apiKeyPersistTask: Task<Void, Never>?
     @FocusState private var isAPIKeyFocused: Bool
@@ -392,6 +420,11 @@ private struct ParallelModelEntryRow: View {
         Binding(
             get: { entry.inheritPrimaryAPI },
             set: { newValue in
+                if newValue {
+                    // SEC-R3-P2-02: cancel any pending debounced Keychain write when reverting to inherited primary API.
+                    apiKeyPersistTask?.cancel()
+                    apiKeyPersistTask = nil
+                }
                 withAnimation(.easeInOut(duration: 0.16)) {
                     entry.inheritPrimaryAPI = newValue
                 }
@@ -549,6 +582,15 @@ private struct ParallelModelEntryRow: View {
             isDeleted = false
             loadSecretIfNeeded()
         }
+        .onChange(of: providerID) { _, _ in
+            // SEC-R3-P2-03: flush under the captured `loadedProviderID` before reloading for the new provider.
+            if let previous = loadedEntry {
+                flushAPIKeyPersist(for: previous)
+            }
+            hasLoadedSecret = false
+            isDeleted = false
+            loadSecretIfNeeded()
+        }
         .onChange(of: overrideAPIKeyText) { _, _ in
             scheduleAPIKeyPersist()
         }
@@ -565,6 +607,7 @@ private struct ParallelModelEntryRow: View {
     private func loadSecretIfNeeded() {
         guard !hasLoadedSecret else { return }
         loadedEntry = entry
+        loadedProviderID = providerID
         let stored = entry.overrideAPIKey(providerID: providerID)
         lastPersistedAPIKey = stored
         overrideAPIKeyText = stored
@@ -573,25 +616,56 @@ private struct ParallelModelEntryRow: View {
 
     private func scheduleAPIKeyPersist() {
         apiKeyPersistTask?.cancel()
-        guard hasLoadedSecret, !isDeleted, overrideAPIKeyText != lastPersistedAPIKey else { return }
-        let pending = overrideAPIKeyText
         let targetEntry = loadedEntry ?? entry
+        let targetProviderID = ParallelModelEntryKeychainGuard.effectiveProviderID(
+            loadedProviderID: loadedProviderID,
+            currentProviderID: providerID
+        )
+        guard ParallelModelEntryKeychainGuard.shouldPersist(
+            hasLoadedSecret: hasLoadedSecret,
+            isDeleted: isDeleted,
+            pendingKey: overrideAPIKeyText,
+            lastPersistedKey: lastPersistedAPIKey,
+            targetEntryID: targetEntry.id,
+            activeEntryID: loadedEntry?.id ?? entry.id,
+            isEntryPresent: isEntryPresent
+        ) else { return }
+
+        let pending = overrideAPIKeyText
         apiKeyPersistTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled, !isDeleted,
-                  pending != lastPersistedAPIKey,
-                  targetEntry.id == (loadedEntry?.id ?? entry.id)
-            else { return }
+            guard !Task.isCancelled else { return }
+            guard ParallelModelEntryKeychainGuard.shouldPersist(
+                hasLoadedSecret: hasLoadedSecret,
+                isDeleted: isDeleted,
+                pendingKey: pending,
+                lastPersistedKey: lastPersistedAPIKey,
+                targetEntryID: targetEntry.id,
+                activeEntryID: loadedEntry?.id ?? entry.id,
+                isEntryPresent: isEntryPresent
+            ) else { return }
             lastPersistedAPIKey = pending
-            targetEntry.setOverrideAPIKey(pending, providerID: providerID)
+            targetEntry.setOverrideAPIKey(pending, providerID: targetProviderID)
         }
     }
 
     private func flushAPIKeyPersist(for targetEntry: ParallelModelEntry) {
         apiKeyPersistTask?.cancel()
         apiKeyPersistTask = nil
-        guard hasLoadedSecret, !isDeleted, overrideAPIKeyText != lastPersistedAPIKey else { return }
+        let targetProviderID = ParallelModelEntryKeychainGuard.effectiveProviderID(
+            loadedProviderID: loadedProviderID,
+            currentProviderID: providerID
+        )
+        guard ParallelModelEntryKeychainGuard.shouldPersist(
+            hasLoadedSecret: hasLoadedSecret,
+            isDeleted: isDeleted,
+            pendingKey: overrideAPIKeyText,
+            lastPersistedKey: lastPersistedAPIKey,
+            targetEntryID: targetEntry.id,
+            activeEntryID: targetEntry.id,
+            isEntryPresent: isEntryPresent
+        ) else { return }
         lastPersistedAPIKey = overrideAPIKeyText
-        targetEntry.setOverrideAPIKey(overrideAPIKeyText, providerID: providerID)
+        targetEntry.setOverrideAPIKey(overrideAPIKeyText, providerID: targetProviderID)
     }
 }

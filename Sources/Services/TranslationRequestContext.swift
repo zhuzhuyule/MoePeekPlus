@@ -55,6 +55,6 @@ extension TranslationProvider {
 
     /// LLM-style providers follow formatting instructions; machine translation APIs cannot.
     var acceptsMarkdownInput: Bool {
-        category == .llm || category == .custom
+        category == .llm || category == .custom || category == .localCLI
     }
 }

@@ -70,6 +70,9 @@ enum LightThemeTokens: Sendable {
     static let indraBadgeBackgroundToken = LightRGBToken(hex: "#EEF2FF", r: 0xEE, g: 0xF2, b: 0xFF)
     static let indraBadgeTextToken = LightRGBToken(hex: "#4338CA", r: 0x43, g: 0x38, b: 0xCA)
 
+    static let localCLIBadgeBackgroundToken = LightRGBToken(hex: "#F5F3FF", r: 0xF5, g: 0xF3, b: 0xFF)
+    static let localCLIBadgeTextToken = LightRGBToken(hex: "#5B21B6", r: 0x5B, g: 0x21, b: 0xB6)
+
     static let pinnedAccentToken = LightRGBToken(hex: "#2563EB", r: 0x25, g: 0x63, b: 0xEB)
     static let pinnedAccentHeight: CGFloat = 2.0
 
@@ -114,6 +117,9 @@ enum LightThemeTokens: Sendable {
 
     static var indraBadgeBackground: Color { indraBadgeBackgroundToken.color() }
     static var indraBadgeText: Color { indraBadgeTextToken.color() }
+
+    static var localCLIBadgeBackground: Color { localCLIBadgeBackgroundToken.color() }
+    static var localCLIBadgeText: Color { localCLIBadgeTextToken.color() }
 
     static var pinnedAccent: Color { pinnedAccentToken.color() }
 

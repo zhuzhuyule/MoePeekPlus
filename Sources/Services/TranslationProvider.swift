@@ -5,12 +5,13 @@ import SwiftUI
 // MARK: - Provider Category
 
 enum ProviderCategory: String, CaseIterable {
-    case freeTranslation, traditional, llm, custom, system
+    case freeTranslation, traditional, llm, localCLI, custom, system
 
     var displayName: String {
         switch self {
         case .freeTranslation: String(localized: "Free Translation")
         case .llm: String(localized: "LLM Services")
+        case .localCLI: String(localized: "本地 AI CLI (ACP)")
         case .traditional: String(localized: "Translation APIs")
         case .custom: String(localized: "Custom")
         case .system: String(localized: "System")

@@ -10,6 +10,8 @@ enum SensitiveContentGuard: Sendable {
         #"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}"#,
         // Google API keys
         #"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{20,}"#,
+        // Google OAuth2 access tokens (ya29.*)
+        #"(?<![A-Za-z0-9_-])ya29\.[0-9A-Za-z._-]{16,}"#,
         // GitHub personal / OAuth / fine-grained tokens
         #"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})"#,
         // Slack tokens

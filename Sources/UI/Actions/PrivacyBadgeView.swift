@@ -6,6 +6,7 @@ enum PrivacyBadgeKind: Equatable, Sendable {
     case localVision
     case selfHostedGateway(label: String?)
     case localModel
+    case localCLIAccount(label: String?)
     case cloudLLM
     case vlmImageOutbound
 
@@ -17,6 +18,8 @@ enum PrivacyBadgeKind: Equatable, Sendable {
             return label ?? String(localized: "自有网关")
         case .localModel:
             return String(localized: "本地模型")
+        case let .localCLIAccount(label):
+            return label ?? String(localized: "本地 CLI · 已登录账号")
         case .cloudLLM:
             return String(localized: "外部 LLM")
         case .vlmImageOutbound:
@@ -28,6 +31,8 @@ enum PrivacyBadgeKind: Equatable, Sendable {
         switch self {
         case .localVision, .localModel:
             return "lock.fill"
+        case .localCLIAccount:
+            return "terminal.fill"
         case .selfHostedGateway:
             return "house.fill"
         case .cloudLLM:
@@ -41,6 +46,8 @@ enum PrivacyBadgeKind: Equatable, Sendable {
         switch self {
         case .localVision, .localModel:
             return LightThemeTokens.localBadgeText
+        case .localCLIAccount:
+            return LightThemeTokens.localCLIBadgeText
         case .selfHostedGateway:
             return LightThemeTokens.indraBadgeText
         case .cloudLLM:
@@ -54,6 +61,8 @@ enum PrivacyBadgeKind: Equatable, Sendable {
         switch self {
         case .localVision, .localModel:
             return LightThemeTokens.localBadgeBackground
+        case .localCLIAccount:
+            return LightThemeTokens.localCLIBadgeBackground
         case .selfHostedGateway:
             return LightThemeTokens.indraBadgeBackground
         case .cloudLLM:
@@ -102,6 +111,9 @@ enum PrivacyBadgeKind: Equatable, Sendable {
         }
 
         if let base = baseProvider {
+            if let acp = base as? ACPLocalAgentProvider {
+                return .localCLIAccount(label: String(localized: "本地 CLI · \(acp.acpProviderID.shortLabel)"))
+            }
             if base.id == "apple" {
                 return .localModel
             }

@@ -241,6 +241,13 @@ final class TranslationProviderRegistry {
             AnthropicProvider(),
             OllamaProvider(),
             LMStudioProvider(),
+
+            // Local AI CLI (ACP Read-Only)
+            ACPLocalAgentProvider(acpProviderID: .antigravity),
+            ACPLocalAgentProvider(acpProviderID: .opencode),
+            ACPLocalAgentProvider(acpProviderID: .gemini),
+            ACPLocalAgentProvider(acpProviderID: .claude),
+            ACPLocalAgentProvider(acpProviderID: .codex),
         ]
 
         // System
