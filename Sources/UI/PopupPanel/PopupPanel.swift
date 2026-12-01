@@ -168,6 +168,8 @@ final class PopupPanel: NSPanel {
         if activeResizeRegion != nil {
             finishActiveResize()
         } else {
+            isUserResizing = false
+            suppressNextMoveSave = 0
             resetResizeCursorIfNeeded()
         }
         super.resignKey()

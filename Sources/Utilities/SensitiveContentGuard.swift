@@ -18,12 +18,20 @@ enum SensitiveContentGuard: Sendable {
         #"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}"#,
         // AWS Access Key IDs (long-term AKIA & temporary STS ASIA)
         #"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"#,
-        // HTTP Bearer authorization credentials
-        #"(?i)(?<![A-Za-z0-9])Bearer[ \t]+[A-Za-z0-9._~+/=-]{12,}"#,
+        // HTTP Authorization header credentials (Basic / Bearer / Token)
+        ##"(?i)(?<![A-Za-z0-9-])Authorization[ \t]{0,8}:[ \t]{0,8}(?:Basic|Bearer|Token)[ \t]{1,8}[^\s,;'"`]{4,1024}"##,
+        // Standalone HTTP Bearer authorization credentials
+        #"(?i)(?<![A-Za-z0-9])Bearer[ \t]{1,16}[A-Za-z0-9._~+/=-]{12,2048}"#,
+        // Echoed API / gateway auth headers (X-Gw-Token, x-api-key, api-key, x-auth-token)
+        ##"(?i)(?<![A-Za-z0-9-])(?:x-gw-token|x-api-key|api-key|x-auth-token)[ \t]{0,8}[:=][ \t]{0,8}[^\s,;'"`]{4,512}"##,
         // PEM private / secret key headers (strictly bounded character class, zero nested quantifiers)
         #"-----BEGIN [A-Z0-9 ]{0,48}KEY-----"#,
         // JSON Web Tokens (header.payload.signature)
         #"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])"#,
+        // Credentialed HTTP(S)/WS(S) URLs with embedded userinfo (user:pass@host or token@host)
+        ##"(?i)\b(?:https?|wss?)://[^\s/@"'<>]{1,256}@[^\s/@"'<>]{1,256}"##,
+        // Sensitive URL query parameters (?key=..., &api_key=..., &token=..., &secret=..., &password=...)
+        ##"(?i)[?&](?:key|api_key|apikey|token|access_token|secret|auth|password|passwd)=[^&\s#"'<>]{1,512}"##,
         // Credentialed database / message-broker connection URIs (user:pass@host or :pass@host)
         #"(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^:\s/@]{0,128}:[^\s/@]{1,256}@[^\s/@]{1,256}"#,
     ].compactMap { try? NSRegularExpression(pattern: $0, options: []) }

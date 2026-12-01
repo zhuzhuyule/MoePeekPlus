@@ -56,6 +56,7 @@ struct OCRServiceRouter: OCRProvider {
             return try await localProvider.recognize(screenshot: screenshot)
 
         case .gatewayFirst:
+            try Task.checkCancellation()
             let preset = presetProvider()
             let endpoint = preset.defaultEndpointURLString ?? customURLProvider()
             let token = tokenProvider()
@@ -72,8 +73,11 @@ struct OCRServiceRouter: OCRProvider {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    throw CancellationError()
+                }
                 let localResult = try await localProvider.recognize(screenshot: screenshot)
-                let reason = TranslationError.sanitizedErrorMessage(error.localizedDescription, maxLength: 160)
+                let reason = Self.sanitizedFallbackReason(error.localizedDescription)
                 let notice = String(localized: "\(preset.engineKind.displayName)不可用（\(reason)），已自动回退至本地 Apple Vision")
                 return OCRResult(
                     text: localResult.text,
@@ -84,6 +88,7 @@ struct OCRServiceRouter: OCRProvider {
             }
 
         case .vlmFirst:
+            try Task.checkCancellation()
             guard let vlmProvider else {
                 let localResult = try await localProvider.recognize(screenshot: screenshot)
                 let reason = VLMOCRError.noVisionModelConfigured.localizedDescription
@@ -101,8 +106,11 @@ struct OCRServiceRouter: OCRProvider {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    throw CancellationError()
+                }
                 let localResult = try await localProvider.recognize(screenshot: screenshot)
-                let reason = TranslationError.sanitizedErrorMessage(error.localizedDescription, maxLength: 160)
+                let reason = Self.sanitizedFallbackReason(error.localizedDescription)
                 let notice = String(localized: "VLM 模型 OCR 不可用（\(reason)），已自动回退至本地 Apple Vision")
                 return OCRResult(
                     text: localResult.text,
@@ -112,5 +120,27 @@ struct OCRServiceRouter: OCRProvider {
                 )
             }
         }
+    }
+
+    private static let rawURLRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: ##"(?i)\b(?:https?|wss?)://[^\s"'<>\)\]]{1,2048}"##,
+        options: []
+    )
+
+    /// Strips raw URLs (which may contain userinfo, query secrets, or internal LAN IPs/ports)
+    /// before delegating to `TranslationError.sanitizedErrorMessage` so UI fallback banners
+    /// never leak credentials or private network topology.
+    static func sanitizedFallbackReason(_ raw: String) -> String {
+        var stripped = raw
+        if let regex = rawURLRegex, !stripped.isEmpty {
+            let range = NSRange(stripped.startIndex..<stripped.endIndex, in: stripped)
+            stripped = regex.stringByReplacingMatches(
+                in: stripped,
+                options: [],
+                range: range,
+                withTemplate: "[REDACTED_URL]"
+            )
+        }
+        return TranslationError.sanitizedErrorMessage(stripped, maxLength: 160)
     }
 }

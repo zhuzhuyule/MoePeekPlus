@@ -58,8 +58,8 @@ enum GatewayOCRError: LocalizedError, Sendable, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case let .invalidEndpointURL(raw):
-            return String(localized: "OCR 网关地址无效：\(raw)")
+        case .invalidEndpointURL:
+            return String(localized: "OCR 网关地址无效")
         case .invalidResponse:
             return String(localized: "OCR 网关响应异常")
         case let .httpError(statusCode, message):

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Normalizes user-supplied API base URLs without restricting protocol to HTTPS or limiting hosts,
@@ -128,11 +129,58 @@ enum ProviderEndpointURL {
         return rawHost
     }
 
-    /// Strictly returns `true` only for local loopback hosts (`localhost`, `127.0.0.1`, `::1`).
+    /// Parses a strict dotted-quad IPv4 address where every label is non-empty ASCII digits
+    /// with no sign prefix and integer value strictly within `0...255`.
+    private static func parseStrictIPv4Octets(_ host: String) -> (Int, Int, Int, Int)? {
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count == 4 else { return nil }
+
+        var octets: [Int] = []
+        octets.reserveCapacity(4)
+        for label in labels {
+            guard !label.isEmpty,
+                  label.unicodeScalars.allSatisfy({ (0x30...0x39).contains($0.value) }),
+                  let value = Int(label),
+                  (0...255).contains(value)
+            else {
+                return nil
+            }
+            octets.append(value)
+        }
+        return (octets[0], octets[1], octets[2], octets[3])
+    }
+
+    /// Strictly checks whether `host` parses as the IPv6 loopback address (`::1` in any canonical/expanded form,
+    /// e.g. `0:0:0:0:0:0:0:1`, `0000:0000:0000:0000:0000:0000:0000:0001`, `::0001`, or IPv4-mapped `::ffff:127.0.0.0/8`).
+    private static func isStrictIPv6Loopback(_ host: String) -> Bool {
+        guard host.contains(":"), !host.contains("%") else { return false }
+        var addr = in6_addr()
+        let result = host.withCString { inet_pton(AF_INET6, $0, &addr) }
+        guard result == 1 else { return false }
+
+        return withUnsafeBytes(of: &addr) { rawBytes in
+            guard rawBytes.count == 16 else { return false }
+            let isStandardLoopback = rawBytes[0..<15].allSatisfy({ $0 == 0 }) && rawBytes[15] == 1
+            if isStandardLoopback { return true }
+            let isIPv4MappedLoopback = rawBytes[0..<10].allSatisfy({ $0 == 0 })
+                && rawBytes[10] == 0xFF
+                && rawBytes[11] == 0xFF
+                && rawBytes[12] == 127
+            return isIPv4MappedLoopback
+        }
+    }
+
+    /// Strictly returns `true` only for local loopback hosts (`localhost`, full `127.0.0.0/8`, and IPv6 loopback `::1`).
     /// `0.0.0.0`, LAN RFC1918, Tailscale CGNAT (`100.64.0.0/10`), and `.local` explicitly return `false`.
     static func isLoopbackHost(_ raw: String) -> Bool {
         guard let host = normalizedHost(raw) else { return false }
-        return host == "localhost" || host == "127.0.0.1" || host == "::1"
+        if host == "localhost" {
+            return true
+        }
+        if let octets = parseStrictIPv4Octets(host) {
+            return octets.0 == 127
+        }
+        return isStrictIPv6Loopback(host)
     }
 
     /// Returns `true` when the URL targets a non-loopback private/LAN/Tailscale/`.local` endpoint
@@ -149,15 +197,20 @@ enum ProviderEndpointURL {
     static func isLocalOrPrivateNetwork(_ raw: String) -> Bool {
         guard let host = normalizedHost(raw) else { return false }
 
-        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" || host.hasSuffix(".local") {
+        if isLoopbackHost(raw) || host == "0.0.0.0" {
             return true
         }
-        let octets = host.split(separator: ".").compactMap { Int($0) }
-        if octets.count == 4 {
-            if octets[0] == 10 || octets[0] == 127 { return true }
-            if octets[0] == 192 && octets[1] == 168 { return true }
-            if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
-            if octets[0] == 100 && (64...127).contains(octets[1]) { return true }
+        if host.hasSuffix(".local") {
+            let prefix = host.dropLast(".local".count)
+            if !prefix.isEmpty && !prefix.hasSuffix(".") {
+                return true
+            }
+        }
+        if let octets = parseStrictIPv4Octets(host) {
+            if octets.0 == 10 || octets.0 == 127 { return true }
+            if octets.0 == 192 && octets.1 == 168 { return true }
+            if octets.0 == 172 && (16...31).contains(octets.1) { return true }
+            if octets.0 == 100 && (64...127).contains(octets.1) { return true }
         }
         return false
     }

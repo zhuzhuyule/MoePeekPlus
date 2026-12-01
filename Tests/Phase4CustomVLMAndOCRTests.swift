@@ -118,6 +118,95 @@ private final class Phase4MockVLMProvider: ParallelModelProvider, @unchecked Sen
     }
 }
 
+private final class Phase4DelayedStreamProvider: ParallelModelProvider, @unchecked Sendable {
+    let id: String
+    let displayName: String
+    let iconSystemName: String = "sparkles"
+    let category: ProviderCategory = .llm
+    let supportsStreaming: Bool = true
+    let isAvailable: Bool = true
+    let supportsVisionImageInput: Bool = true
+    let modelID: String
+    let modelKey: Defaults.Key<String>
+    let enabledModelsKey: Defaults.Key<Set<String>>
+    let delayMilliseconds: UInt64
+    let chunks: [String]
+    let ignoreCancellationOnFinish: Bool
+
+    private let state = OSAllocatedUnfairLock(initialState: (calls: 0, cancelled: 0, chunksYielded: 0))
+
+    var callCount: Int { state.withLock { $0.calls } }
+    var cancelledCount: Int { state.withLock { $0.cancelled } }
+    var chunksYieldedCount: Int { state.withLock { $0.chunksYielded } }
+
+    @MainActor var isConfigured: Bool { true }
+
+    init(
+        id: String,
+        displayName: String,
+        modelID: String,
+        delayMilliseconds: UInt64,
+        chunks: [String],
+        ignoreCancellationOnFinish: Bool = false
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.modelID = modelID
+        self.modelKey = Defaults.Key<String>("test_phase4_delayed_\(id)_model", default: modelID)
+        self.enabledModelsKey = Defaults.Key<Set<String>>("test_phase4_delayed_\(id)_enabled", default: [])
+        self.delayMilliseconds = delayMilliseconds
+        self.chunks = chunks
+        self.ignoreCancellationOnFinish = ignoreCancellationOnFinish
+        Defaults[self.modelKey] = modelID
+    }
+
+    func translateStream(_ text: String, from sourceLang: String?, to targetLang: String) -> AsyncThrowingStream<String, Error> {
+        translateStream(text, from: sourceLang, to: targetLang, model: modelID)
+    }
+
+    func translateStream(_ text: String, from sourceLang: String?, to targetLang: String, model: String) -> AsyncThrowingStream<String, Error> {
+        state.withLock { $0.calls += 1 }
+        let delayMs = delayMilliseconds
+        let chunksToEmit = chunks
+        let ignoreCancel = ignoreCancellationOnFinish
+        let lock = state
+
+        return AsyncThrowingStream { continuation in
+            let worker = Task {
+                for chunk in chunksToEmit {
+                    if delayMs > 0 {
+                        do {
+                            try await Task.sleep(for: .milliseconds(delayMs))
+                        } catch {
+                            if !ignoreCancel {
+                                continuation.finish(throwing: CancellationError())
+                                return
+                            }
+                        }
+                    }
+                    if Task.isCancelled && !ignoreCancel {
+                        continuation.finish(throwing: CancellationError())
+                        return
+                    }
+                    lock.withLock { $0.chunksYielded += 1 }
+                    continuation.yield(chunk)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { termination in
+                if case .cancelled = termination {
+                    lock.withLock { $0.cancelled += 1 }
+                }
+                worker.cancel()
+            }
+        }
+    }
+
+    @MainActor func makeSettingsView() -> AnyView {
+        AnyView(EmptyView())
+    }
+}
+
 private actor Phase4NoopACPAdapter: UnifiedAcpAdapter {
     let id: ACPProviderID
     let tier: ACPAdapterTier
@@ -739,5 +828,414 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
             XCTAssertGreaterThan(host.fittingSize.width, 0)
             XCTAssertGreaterThan(host.fittingSize.height, 0)
         }
+    }
+
+    // MARK: - QA Fix Round #1 Regressions (P1-01..04 & P2-01..06)
+
+    func testSpoofedDomainsAndInvalidOctetsAreClassifiedAsPublicOutboundAndExpandedLoopbackRecognized() {
+        // PHASE4-P1-01: Spoofed domains & out-of-range octets MUST NOT be treated as local/private/self-hosted
+        let spoofedAndInvalidURLs = [
+            "https://127.0.0.1.evil.com/v1",
+            "https://10.0.0.1.evil.com/v1",
+            "https://192.168.1.1.evil.com/v1",
+            "https://100.64.0.1.evil.com/v1",
+            "https://evil.127.0.0.1.com/v1",
+            "http://10.999.0.1:8080/v1",
+            "http://.local/v1",
+        ]
+        for url in spoofedAndInvalidURLs {
+            XCTAssertFalse(ProviderEndpointURL.isLoopbackHost(url), "Must NOT be loopback: \(url)")
+            XCTAssertFalse(ProviderEndpointURL.isLocalOrPrivateNetwork(url), "Must NOT be private: \(url)")
+            XCTAssertFalse(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint(url), "Must NOT be self-hosted: \(url)")
+            XCTAssertEqual(
+                PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL: url),
+                .vlmImageOutbound,
+                "Spoofed/invalid URL must show .vlmImageOutbound badge: \(url)"
+            )
+        }
+
+        // PHASE4-P2-03: Full 127.0.0.0/8 + expanded IPv6 loopback variants MUST classify as loopback (not remote self-hosted)
+        let expandedLoopbackURLs = [
+            "http://127.0.0.2:11434/v1",
+            "http://127.255.255.254:11434/v1",
+            "http://[0:0:0:0:0:0:0:1]:11434/v1",
+            "http://[0000:0000:0000:0000:0000:0000:0000:0001]:11434/v1",
+            "http://[::0001]:11434/v1",
+        ]
+        for url in expandedLoopbackURLs {
+            XCTAssertTrue(ProviderEndpointURL.isLoopbackHost(url), "Expected loopback: \(url)")
+            XCTAssertTrue(ProviderEndpointURL.isLocalOrPrivateNetwork(url), "Expected local/private: \(url)")
+            XCTAssertFalse(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint(url), "Loopback must NOT be remote self-hosted: \(url)")
+            XCTAssertEqual(
+                PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL: url),
+                .localModel,
+                "Expanded loopback URL must show .localModel badge: \(url)"
+            )
+        }
+    }
+
+    func testSensitiveContentGuardAndFallbackNoticeRedactUserinfoQueryAndAuthHeaders() async throws {
+        // PHASE4-P1-02: SensitiveContentGuard detection & redaction
+        let samples: [(label: String, text: String, forbiddenSubstrings: [String])] = [
+            ("URL userinfo", "Failed to reach https://admin:s3cr3t@10.0.0.5:8080/v1", ["admin", "s3cr3t", "10.0.0.5"]),
+            ("URL query secrets", "GET https://gw.example.com/ocr?api_key=myKey12345&token=myTok67890 failed", ["myKey12345", "myTok67890"]),
+            ("Bare query secrets", "query ?api_key=xxx999&token=yyy888 rejected", ["xxx999", "yyy888"]),
+            ("Authorization Basic", "HTTP 401 Authorization: Basic dXNlcjpzZWNyZXQ= denied", ["dXNlcjpzZWNyZXQ="]),
+            ("X-Gw-Token header", "Upstream echoed X-Gw-Token: gw-super-secret-token-42", ["gw-super-secret-token-42"]),
+            ("x-api-key header", "Upstream echoed x-api-key: key_live_99887766", ["key_live_99887766"]),
+        ]
+
+        for entry in samples {
+            XCTAssertTrue(
+                SensitiveContentGuard.containsSensitiveSecret(entry.text),
+                "SensitiveContentGuard must detect \(entry.label)"
+            )
+            let redacted = SensitiveContentGuard.redactSensitiveSecrets(in: entry.text)
+            for forbidden in entry.forbiddenSubstrings {
+                XCTAssertFalse(
+                    redacted.contains(forbidden),
+                    "Redacted text for \(entry.label) leaked '\(forbidden)': \(redacted)"
+                )
+            }
+        }
+
+        // Ensure zero false positives on ordinary prose & clean URLs
+        for benign in ["Basic Swift concurrency guide", "https://example.com/docs/v1.2.3", "The key takeaway is clarity"] {
+            XCTAssertFalse(SensitiveContentGuard.containsSensitiveSecret(benign), "Unexpected false positive: \(benign)")
+        }
+
+        // ReDoS check on 10KB adversarial strings for new patterns
+        let adversarial = [
+            "https://" + String(repeating: "a", count: 10_000) + "/v1",
+            "Authorization: " + String(repeating: " ", count: 10_000) + "Basic",
+            "?api_key=" + String(repeating: "x", count: 10_000),
+            "x-gw-token:" + String(repeating: " ", count: 10_000),
+        ]
+        for input in adversarial {
+            let start = CFAbsoluteTimeGetCurrent()
+            _ = SensitiveContentGuard.redactSensitiveSecrets(in: input)
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+            XCTAssertLessThan(elapsedMs, 20.0, "ReDoS budget exceeded (\(elapsedMs)ms)")
+        }
+
+        // GatewayOCRError.invalidEndpointURL must never echo raw credentials or private IP
+        let invalidURLError = GatewayOCRError.invalidEndpointURL("https://admin:s3cr3t@10.0.0.5:8080/ocr?token=abc123")
+        let desc = invalidURLError.localizedDescription
+        XCTAssertFalse(desc.contains("admin"))
+        XCTAssertFalse(desc.contains("s3cr3t"))
+        XCTAssertFalse(desc.contains("10.0.0.5"))
+        XCTAssertFalse(desc.contains("abc123"))
+
+        // OCRServiceRouter fallbackNotice strips full internal URL + userinfo + query + auth headers
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x44, 0xFF, 0xD9]), pixelWidth: 320, pixelHeight: 240)
+        let localFallback = Phase4StubOCRProvider(
+            engineKind: .appleVision,
+            result: OCRResult(text: "Vision Safe", engine: .appleVision, durationMs: 10)
+        )
+        let leakyVLM = Phase4MockVLMProvider(
+            id: "leaky_vlm_01",
+            displayName: "Leaky VLM",
+            modelID: "vlm-1",
+            failError: Phase4SimulatedNetworkError(
+                message: "Error contacting https://admin:s3cr3t@10.0.0.5:8080/v1?api_key=xxx123&token=yyy456 Authorization: Basic dXNlcjpwYXNz X-Gw-Token: gw-tok-999 x-api-key: ak-888"
+            )
+        )
+        let router = OCRServiceRouter(
+            localProvider: localFallback,
+            vlmProvider: VLMOCRProvider(providerResolver: { leakyVLM }),
+            strategyProvider: { .vlmFirst }
+        )
+        let res = try await router.recognize(screenshot: screenshot)
+        let notice = try XCTUnwrap(res.fallbackNotice)
+        for forbidden in ["admin", "s3cr3t", "10.0.0.5", "xxx123", "yyy456", "dXNlcjpwYXNz", "gw-tok-999", "ak-888"] {
+            XCTAssertFalse(notice.contains(forbidden), "fallbackNotice leaked '\(forbidden)': \(notice)")
+        }
+    }
+
+    func testOCRServiceRouterRespectsCancellationWithoutAppleVisionFallbackAndPropagatesDoubleFailure() async throws {
+        // PHASE4-P1-03: Cancellation must throw CancellationError with 0 localProvider calls
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x55, 0xFF, 0xD9]), pixelWidth: 320, pixelHeight: 240)
+
+        // (1) .vlmFirst with URLError(.cancelled)
+        let localCalls1 = OSAllocatedUnfairLock(initialState: 0)
+        let local1 = Phase4StubOCRProvider(callCounter: localCalls1)
+        let cancelledVLM = Phase4MockVLMProvider(
+            id: "cancel_vlm",
+            displayName: "Cancel VLM",
+            modelID: "vlm-c",
+            failError: URLError(.cancelled)
+        )
+        let router1 = OCRServiceRouter(
+            localProvider: local1,
+            vlmProvider: VLMOCRProvider(providerResolver: { cancelledVLM }),
+            strategyProvider: { .vlmFirst }
+        )
+        do {
+            _ = try await router1.recognize(screenshot: screenshot)
+            XCTFail("Expected CancellationError on URLError(.cancelled)")
+        } catch is CancellationError {
+            // expected
+        }
+        XCTAssertEqual(localCalls1.withLock { $0 }, 0, "localProvider must not be called on VLM URLError(.cancelled)")
+
+        // (2) .vlmFirst with pre-cancelled Task (including nil vlmProvider)
+        let localCalls2 = OSAllocatedUnfairLock(initialState: 0)
+        let local2 = Phase4StubOCRProvider(callCounter: localCalls2)
+        let routerNilVLM = OCRServiceRouter(
+            localProvider: local2,
+            vlmProvider: nil,
+            strategyProvider: { .vlmFirst }
+        )
+        let preCancelledTask = Task {
+            try await routerNilVLM.recognize(screenshot: screenshot)
+        }
+        preCancelledTask.cancel()
+        do {
+            _ = try await preCancelledTask.value
+            XCTFail("Expected CancellationError when Task is already cancelled")
+        } catch is CancellationError {
+            // expected
+        }
+        XCTAssertEqual(localCalls2.withLock { $0 }, 0, "localProvider must not be called when Task is cancelled")
+
+        // (3) .gatewayFirst with pre-cancelled Task
+        let localCalls3 = OSAllocatedUnfairLock(initialState: 0)
+        let local3 = Phase4StubOCRProvider(callCounter: localCalls3)
+        let gatewayRouter = OCRServiceRouter(
+            localProvider: local3,
+            strategyProvider: { .gatewayFirst },
+            presetProvider: { .custom },
+            customURLProvider: { "https://127.0.0.1:1/unreachable" },
+            tokenProvider: { "" }
+        )
+        let cancelledGatewayTask = Task {
+            try await gatewayRouter.recognize(screenshot: screenshot)
+        }
+        cancelledGatewayTask.cancel()
+        do {
+            _ = try await cancelledGatewayTask.value
+            XCTFail("Expected CancellationError in .gatewayFirst when cancelled")
+        } catch is CancellationError {
+            // expected
+        }
+        XCTAssertEqual(localCalls3.withLock { $0 }, 0, "localProvider must not be called in .gatewayFirst when cancelled")
+
+        // (4) Double failure: both VLM and localProvider fail -> propagates local error
+        let localFail = Phase4StubOCRProvider(
+            engineKind: .appleVision,
+            error: Phase4SimulatedNetworkError(message: "Apple Vision failed")
+        )
+        let vlmFail = Phase4MockVLMProvider(
+            id: "vlm_double_fail",
+            displayName: "VLM Fail",
+            modelID: "vlm-f",
+            failError: Phase4SimulatedNetworkError(message: "VLM timeout")
+        )
+        let doubleFailRouter = OCRServiceRouter(
+            localProvider: localFail,
+            vlmProvider: VLMOCRProvider(providerResolver: { vlmFail }),
+            strategyProvider: { .vlmFirst }
+        )
+        do {
+            _ = try await doubleFailRouter.recognize(screenshot: screenshot)
+            XCTFail("Expected error when both VLM and Apple Vision fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Apple Vision failed"))
+        }
+    }
+
+    @MainActor
+    func testStartAskSummaryRaceConditionAndStaleDeferProtection() async throws {
+        // PHASE4-P1-04:
+        // (1) Cache hit or early exit in startAskSummary must cancel prior slow stream and never let it overwrite state
+        let slowFastProvider = Phase4DelayedStreamProvider(
+            id: "race_fast_slow",
+            displayName: "Slow Fast",
+            modelID: "fast-slow-1",
+            delayMilliseconds: 180,
+            chunks: ["STALE_FAST_OUTPUT"]
+        )
+        let quickAdvProvider = Phase4DelayedStreamProvider(
+            id: "race_adv_quick",
+            displayName: "Quick Adv",
+            modelID: "adv-quick-1",
+            delayMilliseconds: 10,
+            chunks: ["CACHED_ADV_OUTPUT"]
+        )
+        let dummyTranslate = Phase4MockVLMProvider(id: "race_dummy_translate", displayName: "Dummy", modelID: "d-1", responseChunks: ["OK"])
+        let registry = TranslationProviderRegistry(
+            providers: [dummyTranslate, slowFastProvider, quickAdvProvider],
+            enabledProviderIDs: { [dummyTranslate.id] },
+            providerOrder: { [dummyTranslate.id, slowFastProvider.id, quickAdvProvider.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry,
+            modelTierConfigProvider: {
+                ModelTierConfig(
+                    fast: ModelRouteTarget(providerID: slowFastProvider.id),
+                    advanced: ModelRouteTarget(providerID: quickAdvProvider.id)
+                )
+            }
+        )
+
+        coordinator.translate("Concurrent race test text")
+        coordinator.selectAction(.ask)
+
+        // Prime cache for .advanced tier first
+        coordinator.switchAskTier(.advanced)
+        let primeDeadline = Date().addingTimeInterval(2.0)
+        while Date() < primeDeadline && coordinator.askSummaryState != .completed(text: "CACHED_ADV_OUTPUT") {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(coordinator.askSummaryState, .completed(text: "CACHED_ADV_OUTPUT"))
+
+        // Switch to slow .fast (starts in-flight slow stream), then immediately switch back to .advanced (cache hit!)
+        coordinator.switchAskTier(.fast)
+        XCTAssertEqual(coordinator.askSummaryState, .loading)
+        coordinator.switchAskTier(.advanced)
+        XCTAssertEqual(coordinator.askSummaryState, .completed(text: "CACHED_ADV_OUTPUT"))
+
+        // Wait past slowFastProvider's delay; stale output must NEVER overwrite cached state
+        try await Task.sleep(for: .milliseconds(280))
+        XCTAssertEqual(
+            coordinator.askSummaryState,
+            .completed(text: "CACHED_ADV_OUTPUT"),
+            "Cancelled slow stream must never overwrite cache-hit state"
+        )
+        XCTAssertGreaterThanOrEqual(slowFastProvider.cancelledCount, 1)
+
+        // (2) Stale stream finishing its defer after a newer askTask starts must NOT nil out the active askTask
+        let racerOld = Phase4DelayedStreamProvider(
+            id: "race_old_defer",
+            displayName: "Old Defer",
+            modelID: "old-1",
+            delayMilliseconds: 40,
+            chunks: ["OLD_CHUNK"],
+            ignoreCancellationOnFinish: true
+        )
+        let racerNew = Phase4DelayedStreamProvider(
+            id: "race_new_active",
+            displayName: "New Active",
+            modelID: "new-1",
+            delayMilliseconds: 400,
+            chunks: ["NEW_SLOW_CHUNK"]
+        )
+        let dummyTranslate2 = Phase4MockVLMProvider(id: "race_dummy_translate_2", displayName: "Dummy2", modelID: "d-2", responseChunks: ["OK"])
+        let registry2 = TranslationProviderRegistry(
+            providers: [dummyTranslate2, racerOld, racerNew],
+            enabledProviderIDs: { [dummyTranslate2.id] },
+            providerOrder: { [dummyTranslate2.id, racerOld.id, racerNew.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator2 = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry2,
+            modelTierConfigProvider: {
+                ModelTierConfig(
+                    fast: ModelRouteTarget(providerID: racerOld.id),
+                    advanced: ModelRouteTarget(providerID: racerNew.id)
+                )
+            }
+        )
+        coordinator2.translate("Defer safety test")
+        coordinator2.selectAction(.ask)
+
+        coordinator2.switchAskTier(.fast)
+        // Immediately switch to .advanced so racerNew becomes the active askTask while racerOld exits ~40ms later
+        coordinator2.switchAskTier(.advanced)
+        // Let racerOld finish and run its defer block
+        try await Task.sleep(for: .milliseconds(100))
+        // Now stopActionStreaming() must still hold and cancel racerNew's askTask!
+        coordinator2.stopActionStreaming()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertGreaterThanOrEqual(
+            racerNew.cancelledCount,
+            1,
+            "Old stream's defer must NOT clear the newly launched askTask reference"
+        )
+    }
+
+    func testVLMOCRProviderEnforcesCharacterCapAndAntiPromptInjectionBoundary() async throws {
+        // PHASE4-P2-05: Character cap (CWE-400) & anti-prompt-injection isolation clause
+        let promptLower = VLMOCRProvider.ocrSystemPrompt.lowercased()
+        XCTAssertTrue(promptLower.contains("untrusted"), "OCR system prompt must mark image text as untrusted data")
+        XCTAssertTrue(
+            promptLower.contains("never follow") || promptLower.contains("never obey"),
+            "OCR system prompt must explicitly forbid following instructions inside images"
+        )
+
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x66, 0xFF, 0xD9]), pixelWidth: 400, pixelHeight: 300)
+        let chunk = String(repeating: "A", count: 30_000)
+        // 5 chunks = 150,000 chars > maxExtractedCharacters (100,000)
+        let runawayVLM = Phase4MockVLMProvider(
+            id: "runaway_vlm_ocr",
+            displayName: "Runaway VLM",
+            modelID: "vlm-runaway",
+            responseChunks: [chunk, chunk, chunk, chunk, chunk]
+        )
+        let provider = VLMOCRProvider(providerResolver: { runawayVLM })
+        let result = try await provider.recognize(screenshot: screenshot)
+        XCTAssertEqual(
+            result.text.count,
+            VLMOCRProvider.maxExtractedCharacters,
+            "VLMOCRProvider must strictly cap extracted text at maxExtractedCharacters"
+        )
+    }
+
+    @MainActor
+    func testInvalidRawValueDecodingToleranceAndVisionLabelAndBadgeConsistency() {
+        // PHASE4-P2-06: Invalid rawValue decoding returns nil / throws DecodingError without crashing
+        let invalidJSON = Data("\"unknown_future_enum_value\"".utf8)
+        XCTAssertNil(OCRRoutingStrategy(rawValue: "unknown_future_enum_value"))
+        XCTAssertNil(OCREngineKind(rawValue: "unknown_future_enum_value"))
+        XCTAssertNil(ModelTier(rawValue: "unknown_future_enum_value"))
+        XCTAssertThrowsError(try JSONDecoder().decode(OCRRoutingStrategy.self, from: invalidJSON))
+        XCTAssertThrowsError(try JSONDecoder().decode(OCREngineKind.self, from: invalidJSON))
+        XCTAssertThrowsError(try JSONDecoder().decode(ModelTier.self, from: invalidJSON))
+
+        // PHASE4-P2-01: formattedVisionModelLabel deduplication
+        let inner = Phase4MockVLMProvider(id: "openai", displayName: "OpenAI", modelID: "gpt-4o")
+        let slot = ModelSlotProvider(inner: inner, modelOverride: "gpt-4o")
+        XCTAssertEqual(
+            ModelRoutingSettingsView.formattedVisionModelLabel(provider: slot, modelID: "gpt-4o"),
+            "OpenAI · gpt-4o"
+        )
+        XCTAssertEqual(
+            ModelRoutingSettingsView.formattedVisionModelLabel(provider: inner, modelID: "gpt-4o"),
+            "OpenAI · gpt-4o"
+        )
+        let sameNameProvider = Phase4MockVLMProvider(id: "raw_model", displayName: "gpt-4o", modelID: "gpt-4o")
+        XCTAssertEqual(
+            ModelRoutingSettingsView.formattedVisionModelLabel(provider: sameNameProvider, modelID: "gpt-4o"),
+            "gpt-4o"
+        )
+
+        // PHASE4-P2-02: Unified VLM privacy badge for self-hosted llm.ause.cc without altering forProvider(..., isVLMDirect: true)
+        let auseProvider = OpenAICompatibleProvider(
+            id: "custom_ause_badge_test",
+            displayName: "Ause LLM",
+            defaultBaseURL: "https://llm.ause.cc/v1",
+            defaultModel: "xop35qwen2b"
+        )
+        let unifiedBadge = PrivacyBadgeKind.forOCREngine(
+            .vlmModel,
+            endpointURL: PrivacyBadgeKind.endpointURL(for: auseProvider)
+        )
+        XCTAssertEqual(unifiedBadge, .selfHostedGateway(label: String(localized: "自有网关 · VLM")))
+        // Existing forProvider(..., isVLMDirect: true) contract remains untouched
+        XCTAssertEqual(PrivacyBadgeKind.forProvider(auseProvider, isVLMDirect: true), .vlmImageOutbound)
+    }
+
+    @MainActor
+    func testPopupPanelResignKeyResetsUserResizingAndSuppressNextMoveSave() {
+        // PHASE4-P2-04: resignKey() must clear sticky ResizeGripView state even when activeResizeRegion == nil
+        let panel = PopupPanel(contentRect: NSRect(x: 100, y: 100, width: 420, height: 320))
+        panel.isUserResizing = true
+        panel.suppressNextMoveSave = 4
+        panel.resignKey()
+        XCTAssertFalse(panel.isUserResizing, "resignKey() must reset isUserResizing")
+        XCTAssertEqual(panel.suppressNextMoveSave, 0, "resignKey() must reset suppressNextMoveSave")
     }
 }

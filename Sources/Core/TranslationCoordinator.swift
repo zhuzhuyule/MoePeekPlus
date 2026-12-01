@@ -927,6 +927,7 @@ final class TranslationCoordinator {
 
     /// Switches Ask's LLM provider to a configured vision model from the 3-way guard card and immediately retries VLM.
     func selectVisionProvider(id providerID: String) {
+        cancelAskTask()
         askProviderOverrideID = providerID
         visionGuardState = nil
         askInputMode = .vlmDirect
@@ -964,6 +965,10 @@ final class TranslationCoordinator {
     // MARK: - Explain & Ask Streaming
 
     func startExplain(forceRefresh: Bool = false) {
+        cancelExplainTask()
+        actionGeneration &+= 1
+        let gen = actionGeneration
+
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             explainState = .error(message: String(localized: "暂无可解释的文本内容"))
@@ -979,7 +984,7 @@ final class TranslationCoordinator {
         }
 
         let modelID = VisionCapabilityChecker.modelID(for: provider)
-        explainModelName = "\(provider.displayName) · \(modelID)"
+        explainModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
         let style = activePromptStyle
         let cacheKey = SessionResultCache.Key(
             contentHash: SessionResultCache.contentHash(for: trimmed),
@@ -993,9 +998,6 @@ final class TranslationCoordinator {
             return
         }
 
-        cancelExplainTask()
-        actionGeneration &+= 1
-        let gen = actionGeneration
         explainState = .loading
 
         let systemPrompt: String
@@ -1025,6 +1027,10 @@ final class TranslationCoordinator {
     }
 
     func startAskSummary(forceRefresh: Bool = false) {
+        cancelAskTask()
+        actionGeneration &+= 1
+        let gen = actionGeneration
+
         if askInputMode == .vlmDirect {
             guard let screenshot = capturedScreenshot else {
                 askInputMode = .ocrToLLM
@@ -1036,7 +1042,6 @@ final class TranslationCoordinator {
             tierFallbackNotice = resolution.fallbackNotice
 
             guard let provider = resolution.provider else {
-                cancelAskTask()
                 let textFallback = resolveActionLLMResolution(tier: askTier, allowAskOverride: false).provider
                 let fallbackModelID = textFallback.map { VisionCapabilityChecker.modelID(for: $0) } ?? ""
                 askModelName = textFallback.map { Self.formattedAskModelName(provider: $0, modelID: fallbackModelID) } ?? ""
@@ -1055,7 +1060,6 @@ final class TranslationCoordinator {
 
             // Pre-flight non-vision guard: 0 network requests / 0 subprocess spawns when provider or model lacks vision support!
             if !VisionCapabilityChecker.supportsVision(provider: provider, modelID: modelID, metadataService: metadataService) {
-                cancelAskTask()
                 let visionProviders = VisionCapabilityChecker.configuredVisionProviders(
                     in: registry,
                     metadataService: metadataService
@@ -1089,9 +1093,6 @@ final class TranslationCoordinator {
                 return
             }
 
-            cancelAskTask()
-            actionGeneration &+= 1
-            let gen = actionGeneration
             askSummaryState = .loading
 
             askTask = Task { [weak self] in
@@ -1143,9 +1144,6 @@ final class TranslationCoordinator {
             return
         }
 
-        cancelAskTask()
-        actionGeneration &+= 1
-        let gen = actionGeneration
         askSummaryState = .loading
 
         askTask = Task { [weak self] in
@@ -1509,10 +1507,13 @@ final class TranslationCoordinator {
 
     func switchAskTier(_ tier: ModelTier) {
         guard tier == .fast || tier == .advanced else { return }
+        cancelAskTask()
         askTier = tier
         askProviderOverrideID = nil
         if activeAction == .ask {
             startAskSummary(forceRefresh: false)
+        } else {
+            actionGeneration &+= 1
         }
     }
 
@@ -1602,7 +1603,9 @@ final class TranslationCoordinator {
         generation: Int
     ) async {
         defer {
-            if !Task.isCancelled { explainTask = nil }
+            if actionGeneration == generation {
+                explainTask = nil
+            }
         }
         do {
             let result = try await runLLMStream(
@@ -1642,7 +1645,9 @@ final class TranslationCoordinator {
         generation: Int
     ) async {
         defer {
-            if !Task.isCancelled { askTask = nil }
+            if actionGeneration == generation {
+                askTask = nil
+            }
         }
         do {
             let result = try await runLLMStream(
@@ -1682,7 +1687,9 @@ final class TranslationCoordinator {
         generation: Int
     ) async {
         defer {
-            if !Task.isCancelled { askTask = nil }
+            if actionGeneration == generation {
+                askTask = nil
+            }
         }
         do {
             let result = try await runLLMStream(

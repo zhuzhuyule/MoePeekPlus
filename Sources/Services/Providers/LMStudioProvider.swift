@@ -49,7 +49,6 @@ struct LMStudioProvider: ParallelModelProvider {
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                let baseURL = resolvedBaseURL
                 do {
                     let request = try buildRequest(
                         text,
@@ -64,7 +63,7 @@ struct LMStudioProvider: ParallelModelProvider {
                 } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .timedOut {
                     continuation.finish(throwing: TranslationError.apiError(
                         statusCode: 0,
-                        message: String(localized: "LM Studio server not running at \(baseURL)")
+                        message: String(localized: "LM Studio server not running")
                     ))
                 } catch {
                     continuation.finish(throwing: error)

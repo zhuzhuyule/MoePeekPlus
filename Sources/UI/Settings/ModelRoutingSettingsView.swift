@@ -213,6 +213,15 @@ struct ModelRoutingSettingsView: View {
         }
     }
 
+    static func formattedVisionModelLabel(provider: any TranslationProvider, modelID: String) -> String {
+        let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else { return provider.displayName }
+        if provider.displayName.hasSuffix(" · \(trimmedModel)") || provider.displayName == trimmedModel {
+            return provider.displayName
+        }
+        return "\(provider.displayName) · \(trimmedModel)"
+    }
+
     @ViewBuilder
     private var visionAutoStatusRow: some View {
         let autoResolution = ModelTierRouter.resolveVision(
@@ -226,12 +235,17 @@ struct ModelRoutingSettingsView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 11.5))
                     .foregroundStyle(LightThemeTokens.toastCheckmark)
-                Text("当前自动匹配：\(provider.displayName) · \(modelID)")
+                Text("当前自动匹配：\(Self.formattedVisionModelLabel(provider: provider, modelID: modelID))")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(LightThemeTokens.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                PrivacyBadgeView(kind: PrivacyBadgeKind.forProvider(provider, isVLMDirect: true))
+                PrivacyBadgeView(
+                    kind: PrivacyBadgeKind.forOCREngine(
+                        .vlmModel,
+                        endpointURL: PrivacyBadgeKind.endpointURL(for: provider)
+                    )
+                )
             }
         } else {
             HStack(spacing: 6) {
@@ -280,7 +294,12 @@ struct ModelRoutingSettingsView: View {
             .labelsHidden()
 
             if let selectedProvider {
-                PrivacyBadgeView(kind: PrivacyBadgeKind.forProvider(selectedProvider, isVLMDirect: true))
+                PrivacyBadgeView(
+                    kind: PrivacyBadgeKind.forOCREngine(
+                        .vlmModel,
+                        endpointURL: PrivacyBadgeKind.endpointURL(for: selectedProvider)
+                    )
+                )
             }
         }
 
