@@ -1703,7 +1703,7 @@ final class ACPIntegrationTests: XCTestCase {
     }
 
     func testFailClosedMinimumVersionInValidatorProviderAndHandshakePlusCWDIsolation() async throws {
-        // PHASE3-P2-06: Fail closed when detectedVersion is nil for Antigravity (minVersion 1.5.14).
+        // PHASE3-P2-06: Fail closed when detectedVersion is nil for Antigravity (minVersion 1.5.1).
         let cwd = try ACPProcessRunner.makeIsolatedReadOnlyCWD()
         defer { ACPProcessRunner.removeIsolatedCWD(cwd) }
 
@@ -1882,6 +1882,132 @@ final class ACPIntegrationTests: XCTestCase {
                 isEntryPresent: { $0 == entry.id }
             ),
             "PHASE3-P2-01: inheritPrimaryAPI == true must suppress Keychain persistence"
+        )
+    }
+
+    func testSpawnFromActorClearsInheritedSignalMaskAndExitsGracefullyOnSIGTERM() async throws {
+        // PHASE3-R2-P1-01:
+        // Spawning from a Swift actor / cooperative pool thread must clear inherited libdispatch
+        // signal masks (notably SIGTERM and SIGCHLD) and reset signal dispositions so child CLIs
+        // receive SIGTERM and exit cleanly with code 0 instead of escalating to SIGKILL.
+        let markerFile = makeTempArtifactURL(name: "sigterm_marker.json")
+        let script = try makeExecutablePythonScript(name: "actor_sigmask_graceful_sigterm.py", body: """
+        import json, signal, sys, time
+
+        marker_path = \(String(reflecting: markerFile.path))
+        blocked = sorted(int(s) for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))
+        sigterm_num = int(signal.SIGTERM)
+        sigchld_num = int(signal.SIGCHLD)
+
+        def on_sigterm(signum, _frame):
+            with open(marker_path, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"received_signal": int(signum)}))
+                f.flush()
+            sys.stdout.write(json.dumps({"event": "sigterm_received", "signal": int(signum)}) + "\\n")
+            sys.stdout.flush()
+            sys.exit(0)
+
+        signal.signal(signal.SIGTERM, on_sigterm)
+
+        # Do not read stdin so stdin EOF cannot cause an early exit; shutdown must go via SIGTERM.
+        sys.stdout.write(json.dumps({
+            "event": "ready",
+            "blocked": blocked,
+            "sigterm_blocked": sigterm_num in blocked,
+            "sigchld_blocked": sigchld_num in blocked,
+        }) + "\\n")
+        sys.stdout.flush()
+
+        while True:
+            time.sleep(0.5)
+        """)
+
+        let cwd = try ACPProcessRunner.makeIsolatedReadOnlyCWD()
+        let harness = ACPActorSpawnHarness()
+        let process: ACPManagedProcess
+        do {
+            process = try await Task.detached(priority: .utility) {
+                try await harness.spawn(executablePath: script.path, cwd: cwd)
+            }.value
+        } catch {
+            ACPProcessRunner.removeIsolatedCWD(cwd)
+            throw error
+        }
+
+        var readyPayload: [String: Any]?
+        do {
+            for try await lineData in process.stdoutLines {
+                if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                   obj["event"] as? String == "ready"
+                {
+                    readyPayload = obj
+                    break
+                }
+            }
+        } catch {
+            await process.terminateGracefully(
+                gracefulWait: .milliseconds(50),
+                sigtermWait: .milliseconds(1000)
+            )
+            throw error
+        }
+
+        await process.terminateGracefully(
+            gracefulWait: .milliseconds(50),
+            sigtermWait: .milliseconds(1000)
+        )
+
+        let ready = try XCTUnwrap(readyPayload, "Child process must emit ready payload with its pthread_sigmask")
+        let blockedSignals = try XCTUnwrap(ready["blocked"] as? [Int], "ready payload must contain blocked signal list")
+        XCTAssertEqual(
+            ready["sigterm_blocked"] as? Bool,
+            false,
+            "PHASE3-R2-P1-01: SIGTERM must not be blocked in child spawned from actor (blocked=\(blockedSignals))"
+        )
+        XCTAssertEqual(
+            ready["sigchld_blocked"] as? Bool,
+            false,
+            "PHASE3-R2-P1-01: SIGCHLD must not be blocked in child spawned from actor (blocked=\(blockedSignals))"
+        )
+        XCTAssertFalse(blockedSignals.contains(Int(SIGTERM)), "SIGTERM(\(SIGTERM)) must be absent from child sigmask")
+        XCTAssertFalse(blockedSignals.contains(Int(SIGCHLD)), "SIGCHLD(\(SIGCHLD)) must be absent from child sigmask")
+
+        let markerData = try Data(contentsOf: markerFile)
+        let markerJSON = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: markerData) as? [String: Any],
+            "Child SIGTERM handler must record marker before exiting"
+        )
+        XCTAssertEqual(
+            markerJSON["received_signal"] as? Int,
+            Int(SIGTERM),
+            "Child must have received SIGTERM rather than exiting on stdin EOF or SIGKILL"
+        )
+
+        let exitStatus = await process.waitForExit()
+        XCTAssertEqual(
+            exitStatus,
+            ACPManagedProcess.ExitStatus(code: 0, signal: nil),
+            "Child must exit cleanly with exit(0) after handling SIGTERM (must not escalate to SIGKILL)"
+        )
+        XCTAssertEqual(process.currentExitStatus, ACPManagedProcess.ExitStatus(code: 0, signal: nil))
+        XCTAssertNotEqual(exitStatus.signal, SIGKILL)
+        XCTAssertFalse(process.isRunning)
+        XCTAssertNotEqual(Darwin.kill(process.pid, 0), 0, "Child process must be completely dead and reaped")
+        XCTAssertNotEqual(Darwin.kill(-process.pid, 0), 0, "Child process group must have no surviving processes")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: cwd.path),
+            "Owned isolated CWD must be removed after terminateGracefully"
+        )
+    }
+}
+
+private actor ACPActorSpawnHarness {
+    func spawn(executablePath: String, cwd: URL) throws -> ACPManagedProcess {
+        try ACPProcessRunner.spawn(
+            executablePath: executablePath,
+            arguments: [],
+            cwd: cwd,
+            ownsCWD: true
         )
     }
 }

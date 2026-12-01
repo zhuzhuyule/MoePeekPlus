@@ -295,14 +295,73 @@ final class ACPManagedProcess: @unchecked Sendable {
 
         // Put child into its own POSIX process group (pgid == pid) so Guardrail D can cleanly
         // terminate the entire process tree via `kill(-pid, SIGTERM/SIGKILL)`.
+        // Also clear inherited signal masks and reset signal dispositions: Swift Concurrency
+        // actors run on libdispatch worker threads that block SIGTERM/SIGCHLD by default, and
+        // `posix_spawn` inherits the calling thread's `pthread_sigmask` unless explicitly reset.
         var spawnAttr: posix_spawnattr_t?
-        posix_spawnattr_init(&spawnAttr)
+        let initAttrResult = posix_spawnattr_init(&spawnAttr)
+        guard initAttrResult == 0 else {
+            closePipes()
+            throw ACPError.handshakeFailed(
+                message: "posix_spawnattr_init failed (errno=\(initAttrResult))."
+            )
+        }
         defer { posix_spawnattr_destroy(&spawnAttr) }
+
+        var emptyMask = sigset_t()
+        let emptyMaskResult = sigemptyset(&emptyMask)
+        guard emptyMaskResult == 0 else {
+            closePipes()
+            throw ACPError.handshakeFailed(
+                message: "sigemptyset failed (errno=\(errno))."
+            )
+        }
+
+        let setSigMaskResult = posix_spawnattr_setsigmask(&spawnAttr, &emptyMask)
+        guard setSigMaskResult == 0 else {
+            closePipes()
+            throw ACPError.handshakeFailed(
+                message: "posix_spawnattr_setsigmask failed (errno=\(setSigMaskResult))."
+            )
+        }
+
+        var defaultSignals = sigset_t()
+        let fillSignalsResult = sigfillset(&defaultSignals)
+        guard fillSignalsResult == 0 else {
+            closePipes()
+            throw ACPError.handshakeFailed(
+                message: "sigfillset failed (errno=\(errno))."
+            )
+        }
+
+        let setSigDefResult = posix_spawnattr_setsigdefault(&spawnAttr, &defaultSignals)
+        guard setSigDefResult == 0 else {
+            closePipes()
+            throw ACPError.handshakeFailed(
+                message: "posix_spawnattr_setsigdefault failed (errno=\(setSigDefResult))."
+            )
+        }
 
         var flags: Int16 = Int16(POSIX_SPAWN_SETPGROUP)
         flags |= Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)
-        posix_spawnattr_setflags(&spawnAttr, flags)
-        posix_spawnattr_setpgroup(&spawnAttr, 0)
+        flags |= Int16(POSIX_SPAWN_SETSIGMASK)
+        flags |= Int16(POSIX_SPAWN_SETSIGDEF)
+
+        let setFlagsResult = posix_spawnattr_setflags(&spawnAttr, flags)
+        guard setFlagsResult == 0 else {
+            closePipes()
+            throw ACPError.handshakeFailed(
+                message: "posix_spawnattr_setflags failed (errno=\(setFlagsResult))."
+            )
+        }
+
+        let setPgroupResult = posix_spawnattr_setpgroup(&spawnAttr, 0)
+        guard setPgroupResult == 0 else {
+            closePipes()
+            throw ACPError.handshakeFailed(
+                message: "posix_spawnattr_setpgroup failed (errno=\(setPgroupResult))."
+            )
+        }
 
         let argvStrings = [executablePath] + arguments
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
