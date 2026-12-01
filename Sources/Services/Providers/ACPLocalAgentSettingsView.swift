@@ -344,6 +344,8 @@ struct ACPLocalAgentSettingsView: View {
                 Text(discoveryError)
                     .font(.system(size: 11))
                     .foregroundStyle(LightThemeTokens.errorText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -451,25 +453,27 @@ struct ACPLocalAgentSettingsView: View {
                 )
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    Task {
-                        await connectionManager.testConnection {
-                            try await provider.probeReadOnly()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        Task {
+                            await connectionManager.testConnection {
+                                try await provider.probeReadOnly()
+                            }
                         }
+                    } label: {
+                        Label("测试只读连接 / 握手", systemImage: "bolt.horizontal")
                     }
-                } label: {
-                    Label("测试只读连接 / 握手", systemImage: "bolt.horizontal")
-                }
-                .disabled(connectionManager.isTestingConnection)
+                    .disabled(connectionManager.isTestingConnection)
 
-                if connectionManager.isTestingConnection {
-                    ProgressView()
+                    if connectionManager.isTestingConnection {
+                        ProgressView()
+                            .controlSize(.small)
+                        Button("取消") {
+                            connectionManager.cancelInFlight()
+                        }
                         .controlSize(.small)
-                    Button("取消") {
-                        connectionManager.cancelInFlight()
                     }
-                    .controlSize(.small)
                 }
 
                 if let result = connectionManager.testResult {
@@ -481,11 +485,14 @@ struct ACPLocalAgentSettingsView: View {
                         Label(detail, systemImage: "checkmark.circle.fill")
                             .foregroundStyle(LightThemeTokens.toastCheckmark)
                             .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     case let .failure(message):
                         Label(message, systemImage: "xmark.circle.fill")
                             .foregroundStyle(LightThemeTokens.errorText)
                             .font(.caption)
                             .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
                 }

@@ -32,11 +32,12 @@ struct ServiceSettingsView: View {
         HSplitView {
             // Left: Provider list
             providerList
-                .frame(minWidth: 190, idealWidth: 210, maxWidth: 230)
+                .frame(minWidth: 190, idealWidth: 220, maxWidth: 280)
+                .frame(maxHeight: .infinity)
 
             // Right: Selected provider settings
             providerDetail
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(LightThemeTokens.subtleSurface)
         .preferredColorScheme(.light)
@@ -176,6 +177,7 @@ struct ServiceSettingsView: View {
                             Text("Starts this provider automatically for every new request. Turn it off to translate only from the result card.")
                                 .font(.system(size: 11))
                                 .foregroundStyle(LightThemeTokens.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
 
                         Spacer()

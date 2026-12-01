@@ -160,7 +160,7 @@ enum TriggerActivationMode: String, CaseIterable, Defaults.Serializable, Sendabl
 
 // MARK: - Settings Tab
 
-enum SettingsTab: String, Defaults.Serializable {
+enum SettingsTab: String, CaseIterable, Sendable, Defaults.Serializable {
     case general
     case quickInteraction
     case excludedApps
@@ -435,6 +435,10 @@ extension Defaults.Keys {
 
     // Settings tab selection
     static let selectedSettingsTab = Key<SettingsTab>("selectedSettingsTab", default: .general)
+
+    // Settings window persisted content size (0 means uncustomized -> defaultContentSize)
+    static let settingsWindowWidth = Key<Double>("settingsWindowWidth", default: 0)
+    static let settingsWindowHeight = Key<Double>("settingsWindowHeight", default: 0)
 
     // Custom providers
     static let customProviders = Key<[CustomProviderDefinition]>("customProviders", default: [])

@@ -100,6 +100,7 @@ struct CapsuleCustomizationView: View {
                 menuBarAndClipboardSection
             }
             .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(LightThemeTokens.subtleSurface)
         .preferredColorScheme(.light)
@@ -132,17 +133,19 @@ struct CapsuleCustomizationView: View {
                 microDotGridCanvas
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        Spacer(minLength: 0)
-                        TriggerCapsuleView(
-                            isPreview: true,
-                            mode: selectedMode,
-                            config: capsuleConfig
-                        )
-                        Spacer(minLength: 0)
+                GeometryReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            Spacer(minLength: 0)
+                            TriggerCapsuleView(
+                                isPreview: true,
+                                mode: selectedMode,
+                                config: capsuleConfig
+                            )
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
                     }
-                    .frame(minWidth: 640)
                 }
             }
             .frame(height: 116)

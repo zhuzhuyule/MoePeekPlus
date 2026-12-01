@@ -9,19 +9,6 @@ struct SettingsView: View {
 
     @Default(.selectedSettingsTab) private var selectedTab
 
-    private var tabHeight: CGFloat {
-        switch selectedTab {
-        case .general: return 840
-        case .quickInteraction: return 680
-        case .excludedApps: return 480
-        case .services: return 620
-        case .modelRouting: return 640
-        case .providerOrder: return 520
-        case .audio: return 520
-        case .about: return 420
-        }
-    }
-
     var body: some View {
         TabView(selection: $selectedTab) {
             GeneralSettingsView()
@@ -74,6 +61,11 @@ struct SettingsView: View {
         }
         .background(LightThemeTokens.subtleSurface)
         .preferredColorScheme(.light)
-        .frame(minWidth: 720, idealWidth: 720, minHeight: tabHeight, idealHeight: tabHeight)
+        .frame(
+            minWidth: SettingsWindowSizing.minContentSize.width,
+            maxWidth: .infinity,
+            minHeight: SettingsWindowSizing.minContentSize.height,
+            maxHeight: .infinity
+        )
     }
 }
