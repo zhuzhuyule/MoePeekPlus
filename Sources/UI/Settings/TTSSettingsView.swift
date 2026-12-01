@@ -43,7 +43,9 @@ struct TTSSettingsView: View {
                     .frame(width: 200)
                 }
 
-                registry.activeProvider.makeSettingsView()
+                SettingsLightDivider()
+
+                (registry.provider(withID: selectedProviderID) ?? registry.activeProvider).makeSettingsView()
             }
 
             // MARK: - Preferences

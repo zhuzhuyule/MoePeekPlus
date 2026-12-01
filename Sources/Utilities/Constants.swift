@@ -404,6 +404,7 @@ extension Defaults.Keys {
     static let modelRouteFast = Key<ModelRouteTarget?>("modelRouteFast", default: nil)
     static let modelRouteAdvanced = Key<ModelRouteTarget?>("modelRouteAdvanced", default: nil)
     static let modelRouteTranslation = Key<ModelRouteTarget?>("modelRouteTranslation", default: nil)
+    static let modelRouteTranslationInheritPrimary = Key<Bool>("modelRouteTranslationInheritPrimary", default: true)
 
     // Customizable built-in action system prompts (empty / missing falls back to built-in defaults)
     static let customActionSystemPrompts = Key<[String: String]>("customActionSystemPrompts", default: [:])
@@ -446,4 +447,8 @@ extension Defaults.Keys {
     // "first" = first provider to complete; otherwise a specific provider ID
     static let ttsAutoPlayTargetProvider = Key<String>("tts_autoPlayTargetProvider", default: "first")
     static let ttsLanguageRates = Key<[String: Double]>("tts_languageRates", default: [:])
+    // Custom OpenAI-compatible TTS (API Key lives exclusively in KeychainSecretStore.openAITTSAPIKeyAccount)
+    static let ttsOpenAIBaseURL = Key<String>("tts_openai_baseURL", default: "")
+    static let ttsOpenAIModel = Key<String>("tts_openai_model", default: "tts-1")
+    static let ttsOpenAIVoice = Key<String>("tts_openai_voice", default: "yunxi")
 }

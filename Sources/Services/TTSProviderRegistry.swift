@@ -25,6 +25,7 @@ final class TTSProviderRegistry {
     static func builtIn() -> TTSProviderRegistry {
         TTSProviderRegistry(providers: [
             AppleTTSProvider(),
+            OpenAICompatibleTTSProvider(),
         ])
     }
 }

@@ -572,6 +572,378 @@ final class UXIteration1Tests: XCTestCase {
         }
     }
 
+    // MARK: - Task 5: Custom OpenAI-Compatible TTS (Silent Headless Tests)
+
+    func testOpenAITTSURLNormalizationAndSecurityValidation() {
+        // Public HTTPS presets & variations
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts/v1")?.absoluteString,
+            "https://gw.ause.cc/tts/v1/audio/speech"
+        )
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts-audio8-oai/v1/")?.absoluteString,
+            "https://gw.ause.cc/tts-audio8-oai/v1/audio/speech"
+        )
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts")?.absoluteString,
+            "https://gw.ause.cc/tts/v1/audio/speech"
+        )
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts/v1/audio/speech")?.absoluteString,
+            "https://gw.ause.cc/tts/v1/audio/speech"
+        )
+
+        // LAN / Tailscale HTTP (with /v1, without /v1, already /audio/speech)
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://100.64.0.15:18090/v1")?.absoluteString,
+            "http://100.64.0.15:18090/v1/audio/speech"
+        )
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://100.64.0.15:18090")?.absoluteString,
+            "http://100.64.0.15:18090/v1/audio/speech"
+        )
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://100.64.0.15:18090/audio/speech")?.absoluteString,
+            "http://100.64.0.15:18090/audio/speech"
+        )
+
+        // Strictly reject unsafe schemes, empty host, and control chars
+        let invalidURLs = [
+            "",
+            "   ",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://example.com/v1",
+            "data:audio/mp3;base64,AAAA",
+            "http:///v1",
+            "https://gw.ause.cc/tts/v1\r\nX-Injected: 1",
+            "https://gw.ause.cc/tts/v1\n",
+            "https://gw.ause.cc/tts/v1\0",
+            "https://gw.ause.cc/tts/v1%0d%0aInjected",
+            "https://gw.ause.cc/tts/v1%00",
+        ]
+        for bad in invalidURLs {
+            XCTAssertNil(
+                OpenAICompatibleTTSProvider.resolvedSpeechURL(from: bad),
+                "Expected invalid TTS URL to be rejected: \(bad)"
+            )
+        }
+    }
+
+    func testOpenAITTSAudioValidationAndErrorRedaction() async throws {
+        let validURL = URL(string: "https://gw.ause.cc/tts/v1/audio/speech")!
+
+        // 1. Valid audio response succeeds
+        let okResponse = HTTPURLResponse(
+            url: validURL,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "audio/mpeg"]
+        )!
+        let audioBytes = Data([0x49, 0x44, 0x33, 0x03, 0x00, 0x01])
+        let validated = try OpenAICompatibleTTSProvider.validateAudioResponse(data: audioBytes, response: okResponse)
+        XCTAssertEqual(validated, audioBytes)
+
+        // 2. HTTP 200 text/html rejected
+        let htmlHeaderResp = HTTPURLResponse(
+            url: validURL,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "text/html; charset=utf-8"]
+        )!
+        XCTAssertThrowsError(
+            try OpenAICompatibleTTSProvider.validateAudioResponse(data: Data("<html>login</html>".utf8), response: htmlHeaderResp)
+        )
+
+        // 3. HTTP 200 HTML payload disguised as octet-stream rejected
+        let disguisedResp = HTTPURLResponse(
+            url: validURL,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "application/octet-stream"]
+        )!
+        XCTAssertThrowsError(
+            try OpenAICompatibleTTSProvider.validateAudioResponse(
+                data: Data("  <!DOCTYPE html><html><body>Auth Required</body></html>".utf8),
+                response: disguisedResp
+            )
+        )
+
+        // 4. Oversized (> 10 MiB) payload rejected
+        let oversized = Data(repeating: 0xAA, count: OpenAICompatibleTTSProvider.maxAudioBytes + 1)
+        XCTAssertThrowsError(
+            try OpenAICompatibleTTSProvider.validateAudioResponse(data: oversized, response: okResponse)
+        )
+
+        // 5. Non-2xx error body truncated & redacted (Bearer, sk-*, and custom echoed token)
+        let customSecret = "my_custom_tts_gateway_secret_9988"
+        let skSecret = "sk-live-secret9876543210abcdef"
+        let bearerSecret = "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.sig_secret_value_1234"
+        let errBody = Data("Unauthorized: invalid token \(customSecret), key=\(skSecret), auth=\(bearerSecret) \(String(repeating: "x", count: 500))".utf8)
+        let errResp = HTTPURLResponse(url: validURL, statusCode: 401, httpVersion: nil, headerFields: nil)!
+
+        do {
+            _ = try OpenAICompatibleTTSProvider.validateAudioResponse(
+                data: errBody,
+                response: errResp,
+                redactingAPIKey: customSecret
+            )
+            XCTFail("Expected non-2xx to throw")
+        } catch {
+            let desc = error.localizedDescription
+            XCTAssertFalse(desc.contains(customSecret))
+            XCTAssertFalse(desc.contains(skSecret))
+            XCTAssertFalse(desc.contains("sig_secret_value_1234"))
+            XCTAssertTrue(desc.contains("[REDACTED]"))
+            XCTAssertLessThan(desc.count, 260)
+        }
+    }
+
+    func testOpenAITTSKeychainIsolationAndFallbackToSilentAppleTTS() async throws {
+        // Default TTS provider remains AppleTTSProvider; builtIn registers both
+        let builtIn = TTSProviderRegistry.builtIn()
+        XCTAssertEqual(Defaults.Keys.ttsProvider.defaultValue, AppleTTSProvider.providerID)
+        XCTAssertNotNil(builtIn.provider(withID: AppleTTSProvider.providerID))
+        XCTAssertNotNil(builtIn.provider(withID: OpenAICompatibleTTSProvider.providerID))
+
+        let savedTTSProvider = Defaults[.ttsProvider]
+        defer { Defaults[.ttsProvider] = savedTTSProvider }
+
+        // Isolated in-memory Keychain backend (no system Keychain dialogs, zero UserDefaults plaintext)
+        let testSuiteName = "moepeekplus.test.tts.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: testSuiteName)!
+        defer { testDefaults.removePersistentDomain(forName: testSuiteName) }
+
+        let secretStore = KeychainSecretStore(
+            service: "com.moepeekplus.test.tts",
+            backend: InMemorySecretBackend(),
+            defaults: testDefaults,
+            defaultsSuiteName: testSuiteName
+        )
+        let ttsSecret = "sk-live-tts-keychain-only-9876543210"
+        secretStore.setSecret(ttsSecret, forKey: KeychainSecretStore.openAITTSAPIKeyAccount)
+
+        // Mount OpenAICompatibleTTSSettingsView offscreen -> Keychain secret preserved, zero UserDefaults leak
+        let settingsHost = NSHostingView(
+            rootView: OpenAICompatibleTTSSettingsView(
+                secretStore: secretStore,
+                apiKeyAccount: KeychainSecretStore.openAITTSAPIKeyAccount
+            )
+        )
+        settingsHost.frame = NSRect(x: 0, y: 0, width: 520, height: 320)
+        settingsHost.layoutSubtreeIfNeeded()
+        XCTAssertEqual(secretStore.secret(forKey: KeychainSecretStore.openAITTSAPIKeyAccount), ttsSecret)
+        XCTAssertNil(testDefaults.object(forKey: KeychainSecretStore.openAITTSAPIKeyAccount))
+        XCTAssertNil(UserDefaults.standard.object(forKey: KeychainSecretStore.openAITTSAPIKeyAccount))
+
+        // 1. Verify happy path sends normalized URL & Bearer header and plays through silent mock player
+        let session = makeMockSession()
+        defer {
+            MockUXURLProtocol.reset()
+            session.invalidateAndCancel()
+        }
+
+        let capturedAuth = LockedBox<String?>(nil)
+        let capturedURL = LockedBox<String?>(nil)
+        MockUXURLProtocol.handler = { request in
+            capturedAuth.set(request.value(forHTTPHeaderField: "Authorization"))
+            capturedURL.set(request.url?.absoluteString)
+            let resp = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "audio/mpeg"]
+            )!
+            return (resp, Data([0xFF, 0xFB, 0x90, 0x64]))
+        }
+
+        let mockPlayer = SilentMockTTSAudioPlayer()
+        let openAITTS = OpenAICompatibleTTSProvider(
+            session: session,
+            secretStore: secretStore,
+            apiKeyAccount: KeychainSecretStore.openAITTSAPIKeyAccount,
+            audioPlayerFactory: { mockPlayer },
+            baseURLProvider: { "http://100.64.0.15:18090" },
+            modelProvider: { "tts-1" },
+            voiceProvider: { "yunxi" },
+            timeoutSeconds: 2.0
+        )
+
+        try await openAITTS.speak("Hello LAN TTS", language: "en", accent: .american, rate: 1.0)
+        XCTAssertEqual(capturedURL.get(), "http://100.64.0.15:18090/v1/audio/speech")
+        XCTAssertEqual(capturedAuth.get(), "Bearer \(ttsSecret)")
+        XCTAssertEqual(mockPlayer.playedPayloads.count, 1)
+
+        // 2. Verify automatic fallback to silent Apple TTS when OpenAI TTS returns HTML / 500
+        //    and verify coordinator.stop() reaches the fallback Apple provider (`activePlaybackProvider`).
+        MockUXURLProtocol.handler = { request in
+            let resp = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "text/html"]
+            )!
+            return (resp, Data("<html>Gateway Error</html>".utf8))
+        }
+
+        let silentApple = SilentMockAppleTTSProvider(suspendUntilStopped: true)
+        let registry = TTSProviderRegistry(providers: [silentApple, openAITTS])
+        Defaults[.ttsProvider] = OpenAICompatibleTTSProvider.providerID
+        let coordinator = TTSCoordinator(registry: registry)
+
+        coordinator.speak("Fallback test", language: "en")
+        await waitUntil {
+            silentApple.speakCount == 1 && coordinator.playbackState == .playing(providerID: AppleTTSProvider.providerID)
+        }
+        XCTAssertEqual(silentApple.speakCount, 1)
+        XCTAssertEqual(coordinator.playbackState, .playing(providerID: AppleTTSProvider.providerID))
+
+        coordinator.stop()
+        XCTAssertEqual(silentApple.stopCount, 1)
+        XCTAssertEqual(coordinator.playbackState, .idle)
+    }
+
+    // MARK: - Task 6: OCR Simplification & Dedicated Translation Model Inheritance
+
+    func testDedicatedTranslationModelInheritAndOverrideWithKeychainAndPrivacyBadge() throws {
+        let primaryOpenAI = OpenAICompatibleProvider(
+            id: "openai",
+            displayName: "OpenAI",
+            defaultBaseURL: "https://api.openai.com/v1",
+            defaultModel: "gpt-4o-mini"
+        )
+        let savedOpenAIKey = KeychainSecretStore.shared.secret(forKey: primaryOpenAI.apiKeyKey.name)
+        let savedPrimaryModel = Defaults[primaryOpenAI.modelKey]
+        defer {
+            KeychainSecretStore.shared.setSecret(savedOpenAIKey, forKey: primaryOpenAI.apiKeyKey.name)
+            Defaults[primaryOpenAI.modelKey] = savedPrimaryModel
+        }
+        KeychainSecretStore.shared.setSecret("sk-primary-test-key-1234567890", forKey: primaryOpenAI.apiKeyKey.name)
+        Defaults[primaryOpenAI.modelKey] = "gpt-4o-mini"
+
+        let registry = TranslationProviderRegistry(
+            providers: [primaryOpenAI],
+            enabledProviderIDs: { [primaryOpenAI.id] },
+            providerOrder: { [primaryOpenAI.id] },
+            onDemandProviderIDs: { [] }
+        )
+
+        // 1. Default inherit toggle = true ignores any stored draft target & inherits primary models
+        let draftTarget = ModelRouteTarget(
+            providerID: ModelRouteTarget.customEndpointProviderID,
+            modelOverride: "deepseek-chat",
+            customBaseURL: "https://api.deepseek.com/v1",
+            customProviderKind: .openAICompatible
+        )
+        let inheritConfig = ModelTierConfig(
+            fast: nil,
+            advanced: nil,
+            translation: draftTarget,
+            translationInheritsPrimary: true
+        )
+        let inheritRes = ModelTierRouter.resolve(tier: .translation, config: inheritConfig, in: registry, requireLLM: false)
+        XCTAssertNil(inheritRes.provider)
+        XCTAssertFalse(inheritRes.didFallback)
+
+        // 2. Toggle OFF with existing provider + model override
+        let existingOverrideConfig = ModelTierConfig(
+            fast: nil,
+            advanced: nil,
+            translation: ModelRouteTarget(providerID: "openai", modelOverride: "gpt-4.1-mini"),
+            translationInheritsPrimary: false
+        )
+        let existingRes = ModelTierRouter.resolve(tier: .translation, config: existingOverrideConfig, in: registry, requireLLM: false)
+        XCTAssertFalse(existingRes.didFallback)
+        let existingSlot = try XCTUnwrap(existingRes.provider as? ModelSlotProvider)
+        XCTAssertEqual(existingSlot.modelOverride, "gpt-4.1-mini")
+
+        // 3. Toggle OFF with independent custom endpoint -> Keychain isolation + PrivacyBadgeKind accuracy
+        let testSuiteName = "moepeekplus.test.route.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: testSuiteName)!
+        defer { testDefaults.removePersistentDomain(forName: testSuiteName) }
+
+        let secretStore = KeychainSecretStore(
+            service: "com.moepeekplus.test.route",
+            backend: InMemorySecretBackend(),
+            defaults: testDefaults,
+            defaultsSuiteName: testSuiteName
+        )
+        let dedicatedSecret = "sk-dedicated-translation-secret-99887766"
+        secretStore.setSecret(dedicatedSecret, forKey: KeychainSecretStore.translationRouteAPIKeyAccount)
+
+        // Verify ModelRouteTarget Codable representation never contains API key
+        let encoded = try JSONEncoder().encode(draftTarget)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains(dedicatedSecret))
+        XCTAssertNil(testDefaults.object(forKey: KeychainSecretStore.translationRouteAPIKeyAccount))
+        XCTAssertNil(UserDefaults.standard.object(forKey: KeychainSecretStore.translationRouteAPIKeyAccount))
+
+        // Cloud endpoint -> .cloudLLM + Authorization Bearer from Keychain
+        let cloudConfig = ModelTierConfig(
+            translation: draftTarget,
+            translationInheritsPrimary: false
+        )
+        let cloudRes = ModelTierRouter.resolve(
+            tier: .translation,
+            config: cloudConfig,
+            in: registry,
+            requireLLM: false,
+            secretStore: secretStore
+        )
+        XCTAssertFalse(cloudRes.didFallback)
+        let cloudSlot = try XCTUnwrap(cloudRes.provider as? ModelSlotProvider)
+        XCTAssertEqual(cloudSlot.effectiveBaseURL, "https://api.deepseek.com/v1")
+        XCTAssertEqual(PrivacyBadgeKind.forProvider(cloudSlot), .cloudLLM)
+        let cloudReq = try cloudSlot.buildOverrideRequest(text: "Hello", sourceLang: "en", targetLang: "zh-Hans")
+        XCTAssertEqual(cloudReq.url?.absoluteString, "https://api.deepseek.com/v1/chat/completions")
+        XCTAssertEqual(cloudReq.value(forHTTPHeaderField: "Authorization"), "Bearer \(dedicatedSecret)")
+
+        // Local loopback endpoint -> .localModel
+        let localTarget = ModelRouteTarget(
+            providerID: ModelRouteTarget.customEndpointProviderID,
+            modelOverride: "qwen2.5:14b",
+            customBaseURL: "http://127.0.0.1:11434/v1",
+            customProviderKind: .openAICompatible
+        )
+        let localRes = ModelTierRouter.resolve(
+            tier: .translation,
+            config: ModelTierConfig(translation: localTarget, translationInheritsPrimary: false),
+            in: registry,
+            requireLLM: false,
+            secretStore: secretStore
+        )
+        let localSlot = try XCTUnwrap(localRes.provider as? ModelSlotProvider)
+        XCTAssertEqual(PrivacyBadgeKind.forProvider(localSlot), .localModel)
+
+        // Tailscale / self-hosted gateway endpoint -> .selfHostedGateway
+        let gatewayTarget = ModelRouteTarget(
+            providerID: ModelRouteTarget.customEndpointProviderID,
+            modelOverride: "claude-sonnet-4-5-20250929",
+            customBaseURL: "http://100.64.0.15:18090/v1",
+            customProviderKind: .anthropic
+        )
+        let gwRes = ModelTierRouter.resolve(
+            tier: .translation,
+            config: ModelTierConfig(translation: gatewayTarget, translationInheritsPrimary: false),
+            in: registry,
+            requireLLM: false,
+            secretStore: secretStore
+        )
+        let gwSlot = try XCTUnwrap(gwRes.provider as? ModelSlotProvider)
+        XCTAssertEqual(PrivacyBadgeKind.forProvider(gwSlot), .selfHostedGateway(label: nil))
+        let gwReq = try gwSlot.buildOverrideRequest(text: "Hello", sourceLang: "en", targetLang: "zh-Hans")
+        XCTAssertEqual(gwReq.value(forHTTPHeaderField: "x-api-key"), dedicatedSecret)
+
+        // Offscreen render check for GeneralSettingsView & ModelRoutingSettingsView preserves Keychain secrets
+        let routingHost = NSHostingView(rootView: ModelRoutingSettingsView(registry: registry, secretStore: secretStore))
+        routingHost.frame = NSRect(x: 0, y: 0, width: 720, height: 640)
+        routingHost.layoutSubtreeIfNeeded()
+        XCTAssertEqual(secretStore.secret(forKey: KeychainSecretStore.translationRouteAPIKeyAccount), dedicatedSecret)
+
+        let generalHost = NSHostingView(rootView: GeneralSettingsView())
+        generalHost.frame = NSRect(x: 0, y: 0, width: 720, height: 840)
+        generalHost.layoutSubtreeIfNeeded()
+    }
+
     // MARK: - Helpers
 
     private func makeMockSession() -> URLSession {
@@ -713,4 +1085,76 @@ private final class MockUXURLProtocol: URLProtocol, @unchecked Sendable {
 private final class UXMockPermissions: PermissionChecking {
     let isAccessibilityGranted = true
     let isScreenRecordingGranted = true
+}
+
+private final class LockedBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+
+    init(_ value: T) {
+        self.value = value
+    }
+
+    func set(_ newValue: T) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func get() -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
+private final class SilentMockTTSAudioPlayer: TTSAudioPlayer, @unchecked Sendable {
+    private(set) var playedPayloads: [Data] = []
+    private(set) var stopCount = 0
+
+    @MainActor func play(data: Data) async throws {
+        playedPayloads.append(data)
+    }
+
+    @MainActor func stop() {
+        stopCount += 1
+    }
+}
+
+private final class SilentMockAppleTTSProvider: TTSProvider, @unchecked Sendable {
+    let id = AppleTTSProvider.providerID
+    let displayName = "Mock Silent Apple TTS"
+    let iconSystemName = "apple.logo"
+    let isAvailable = true
+    @MainActor var isConfigured: Bool { true }
+
+    private let suspendUntilStopped: Bool
+    @MainActor private(set) var speakCount = 0
+    @MainActor private(set) var stopCount = 0
+    @MainActor private var continuation: CheckedContinuation<Void, Never>?
+
+    init(suspendUntilStopped: Bool = false) {
+        self.suspendUntilStopped = suspendUntilStopped
+    }
+
+    @MainActor func speak(
+        _: String,
+        language _: String,
+        accent _: TTSAccent,
+        rate _: Float
+    ) async throws {
+        speakCount += 1
+        guard suspendUntilStopped else { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            self.continuation = cont
+        }
+    }
+
+    @MainActor func stop() {
+        stopCount += 1
+        continuation?.resume()
+        continuation = nil
+    }
+
+    @MainActor func makeSettingsView() -> AnyView { AnyView(EmptyView()) }
 }

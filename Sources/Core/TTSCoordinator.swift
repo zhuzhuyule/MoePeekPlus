@@ -38,20 +38,24 @@ final class TTSCoordinator {
             } catch {
                 guard !Task.isCancelled else { return }
 
+                let sanitizedError = SensitiveContentGuard.redactSensitiveSecrets(in: error.localizedDescription)
+
                 // Fallback to Apple TTS if the current provider isn't Apple
                 if provider.id != AppleTTSProvider.providerID,
                    let apple = registry.provider(withID: AppleTTSProvider.providerID)
                 {
-                    print("[TTS] \(provider.displayName) failed: \(error.localizedDescription), falling back to Apple TTS")
+                    print("[TTS] \(provider.displayName) failed: \(sanitizedError), falling back to Apple TTS")
+                    activePlaybackProvider = apple
                     do {
                         try await performSpeak(apple, text: text, language: language)
                     } catch {
                         if !Task.isCancelled {
-                            playbackState = .error(error.localizedDescription)
+                            let fallbackErr = SensitiveContentGuard.redactSensitiveSecrets(in: error.localizedDescription)
+                            playbackState = .error(fallbackErr)
                         }
                     }
                 } else {
-                    playbackState = .error(error.localizedDescription)
+                    playbackState = .error(sanitizedError)
                 }
             }
 

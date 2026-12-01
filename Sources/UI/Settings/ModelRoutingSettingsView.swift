@@ -5,13 +5,26 @@ import SwiftUI
 /// and editable built-in action system prompts with single & batch reset to default.
 struct ModelRoutingSettingsView: View {
     let registry: TranslationProviderRegistry
+    let secretStore: KeychainSecretStore
 
     @Default(.modelRouteFast) private var fastTarget
     @Default(.modelRouteAdvanced) private var advancedTarget
     @Default(.modelRouteTranslation) private var translationTarget
+    @Default(.modelRouteTranslationInheritPrimary) private var translationInheritPrimary
     @Default(.customActionSystemPrompts) private var customActionPrompts
 
     @State private var expandedPromptKind: BuiltInActionPromptKind? = .explain
+    @State private var translationCustomAPIKey: String = ""
+    @State private var lastPersistedTranslationAPIKey: String = ""
+    @State private var didLoadTranslationSecret = false
+
+    init(
+        registry: TranslationProviderRegistry,
+        secretStore: KeychainSecretStore = .shared
+    ) {
+        self.registry = registry
+        self.secretStore = secretStore
+    }
 
     private var llmProviders: [any TranslationProvider] {
         registry.providers.filter { $0.acceptsMarkdownInput && $0.isConfigured }
@@ -28,7 +41,7 @@ struct ModelRoutingSettingsView: View {
     var body: some View {
         SettingsLightCanvas {
             SettingsLightSection("三档模型路由说明") {
-                Text("三档模型路由均为可选项：留空「自动跟随默认」时，MoePeekPlus 会直接复用你在「Services / Order」中已启用的默认模型；若高级档未配置，点击「高级」将平滑回退并轻提示，不会报错中断。")
+                Text("三档模型路由均为可选项：留空「自动跟随默认」或保持「继承主配置模型」开启时，MoePeekPlus 会直接复用你在「Services / Order」中已启用的默认模型；若高级档未配置，点击「高级」将平滑回退并轻提示，不会报错中断。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(LightThemeTokens.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -50,19 +63,307 @@ struct ModelRoutingSettingsView: View {
                 allowModelOverride: true
             )
 
-            tierSection(
-                title: "专用翻译档（Translation）",
-                subtitle: "可选指定「翻译」槽位的默认首选引擎（支持 DeepL / Apple / 翻译专用 LLM）；其余已配置引擎仍可在结果区一键「+ 对比翻译」。",
-                providers: allConfiguredProviders,
-                binding: $translationTarget,
-                allowModelOverride: true
-            )
+            dedicatedTranslationSection
 
             builtInActionPromptsSection
         }
+        .onAppear {
+            loadTranslationSecretIfNeeded()
+        }
     }
 
-    // MARK: - Tier Section
+    // MARK: - Dedicated Translation Section (Inherit Primary Toggle + Independent Override)
+
+    private var dedicatedTranslationSection: some View {
+        SettingsLightSection(
+            "🌐 专用翻译档（Translation）",
+            subtitle: "默认继承主配置翻译引擎；关闭开关后可单独指定已有服务商或配置独立 Base URL / API Key / 模型 ID。"
+        ) {
+            HStack(spacing: 6) {
+                Text("继承主配置模型")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+                Toggle("继承主配置模型", isOn: $translationInheritPrimary)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+        } content: {
+            if translationInheritPrimary {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                    Text("当前直接继承「Services / Order」中的主配置翻译引擎；其余已配置引擎仍可在结果区一键「+ 对比翻译」。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                dedicatedTranslationOverrideEditor
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.16), value: translationInheritPrimary)
+    }
+
+    private var isCustomEndpointMode: Binding<Bool> {
+        Binding(
+            get: { translationTarget?.isCustomEndpoint ?? false },
+            set: { useCustom in
+                if useCustom {
+                    let existing = translationTarget
+                    translationTarget = ModelRouteTarget(
+                        providerID: ModelRouteTarget.customEndpointProviderID,
+                        modelOverride: existing?.isCustomEndpoint == true ? existing?.modelOverride : "",
+                        customBaseURL: existing?.customBaseURL ?? "",
+                        customProviderKind: existing?.customProviderKind ?? .openAICompatible,
+                        customDisplayName: existing?.customDisplayName
+                    )
+                } else {
+                    let fallbackID = allConfiguredProviders.first?.id ?? ""
+                    if fallbackID.isEmpty {
+                        translationTarget = nil
+                    } else {
+                        translationTarget = ModelRouteTarget(providerID: fallbackID, modelOverride: nil)
+                    }
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var dedicatedTranslationOverrideEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                modePill(title: "选择已有服务商", active: !isCustomEndpointMode.wrappedValue) {
+                    isCustomEndpointMode.wrappedValue = false
+                }
+                modePill(title: "独立自定义接口", active: isCustomEndpointMode.wrappedValue) {
+                    isCustomEndpointMode.wrappedValue = true
+                }
+                Spacer(minLength: 0)
+            }
+
+            SettingsLightDivider()
+
+            if isCustomEndpointMode.wrappedValue {
+                customTranslationEndpointFields
+            } else {
+                existingProviderTranslationFields
+            }
+        }
+    }
+
+    private func modePill(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    active ? LightThemeTokens.activePillBackground : LightThemeTokens.subtleSurface,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(
+                            active ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder,
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var existingProviderTranslationFields: some View {
+        let selectedProviderID = Binding<String>(
+            get: {
+                guard let target = translationTarget, !target.isCustomEndpoint else { return "" }
+                return target.providerID
+            },
+            set: { newID in
+                if newID.isEmpty {
+                    translationTarget = nil
+                } else {
+                    let existingOverride = translationTarget?.providerID == newID ? translationTarget?.modelOverride : nil
+                    translationTarget = ModelRouteTarget(providerID: newID, modelOverride: existingOverride)
+                }
+            }
+        )
+        let selectedProvider = allConfiguredProviders.first(where: { $0.id == selectedProviderID.wrappedValue })
+
+        HStack(spacing: 12) {
+            Text("服务商")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+                .frame(width: 72, alignment: .leading)
+
+            Picker("服务商", selection: selectedProviderID) {
+                Text("请选择服务商").tag("")
+                Divider()
+                ForEach(allConfiguredProviders, id: \.id) { provider in
+                    Text(provider.displayName).tag(provider.id)
+                }
+            }
+            .labelsHidden()
+
+            if let selectedProvider {
+                PrivacyBadgeView(kind: PrivacyBadgeKind.forProvider(selectedProvider))
+            }
+        }
+
+        if let selectedProvider, selectedProvider.acceptsMarkdownInput {
+            let modelBinding = Binding<String>(
+                get: { translationTarget?.modelOverride ?? "" },
+                set: { newModel in
+                    guard var current = translationTarget, !current.isCustomEndpoint else { return }
+                    let trimmed = newModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                    current.modelOverride = trimmed.isEmpty ? nil : trimmed
+                    translationTarget = current
+                }
+            )
+            HStack(spacing: 12) {
+                Text("模型覆盖")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+                    .frame(width: 72, alignment: .leading)
+
+                TextField("留空使用该服务商默认模型", text: modelBinding)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var customTranslationEndpointFields: some View {
+        let kindBinding = Binding<ParallelModelProviderKind>(
+            get: { translationTarget?.customProviderKind ?? .openAICompatible },
+            set: { newKind in
+                updateCustomTranslationTarget { $0.customProviderKind = newKind }
+            }
+        )
+        let baseURLBinding = Binding<String>(
+            get: { translationTarget?.customBaseURL ?? "" },
+            set: { newURL in
+                updateCustomTranslationTarget { $0.customBaseURL = newURL }
+            }
+        )
+        let modelIDBinding = Binding<String>(
+            get: { translationTarget?.modelOverride ?? "" },
+            set: { newModel in
+                updateCustomTranslationTarget { $0.modelOverride = newModel }
+            }
+        )
+        let displayNameBinding = Binding<String>(
+            get: { translationTarget?.customDisplayName ?? "" },
+            set: { newName in
+                let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                updateCustomTranslationTarget { $0.customDisplayName = trimmed.isEmpty ? nil : newName }
+            }
+        )
+
+        HStack(spacing: 12) {
+            Text("接口协议")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+                .frame(width: 72, alignment: .leading)
+
+            Picker("接口协议", selection: kindBinding) {
+                ForEach(ParallelModelProviderKind.allCases, id: \.self) { kind in
+                    Text(kind.displayName).tag(kind)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 180)
+
+            Spacer(minLength: 0)
+
+            let trimmedURL = baseURLBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedURL.isEmpty {
+                if ProviderEndpointURL.normalizeBaseURL(trimmedURL) != nil {
+                    PrivacyBadgeView(kind: PrivacyBadgeKind.forEndpointURL(trimmedURL))
+                } else {
+                    Text("URL 格式无效")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.errorText)
+                }
+            }
+        }
+
+        HStack(spacing: 12) {
+            Text("Base URL")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+                .frame(width: 72, alignment: .leading)
+
+            TextField("https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1", text: baseURLBinding)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+        }
+
+        HStack(spacing: 12) {
+            Text("API Key")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+                .frame(width: 72, alignment: .leading)
+
+            SecureField("安全存储于 Keychain（本地服务可留空）", text: $translationCustomAPIKey)
+                .textFieldStyle(.roundedBorder)
+                .onChange(of: translationCustomAPIKey) { _, newValue in
+                    guard didLoadTranslationSecret, newValue != lastPersistedTranslationAPIKey else { return }
+                    lastPersistedTranslationAPIKey = newValue
+                    secretStore.setSecret(newValue, forKey: KeychainSecretStore.translationRouteAPIKeyAccount)
+                }
+        }
+
+        HStack(spacing: 12) {
+            Text("模型 ID")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+                .frame(width: 72, alignment: .leading)
+
+            TextField("例如 deepseek-chat / qwen2.5:14b", text: modelIDBinding)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+        }
+
+        HStack(spacing: 12) {
+            Text("显示名称")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+                .frame(width: 72, alignment: .leading)
+
+            TextField("可选（留空默认显示「专用翻译 · 模型 ID」）", text: displayNameBinding)
+                .textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func updateCustomTranslationTarget(_ mutate: (inout ModelRouteTarget) -> Void) {
+        var current = (translationTarget?.isCustomEndpoint == true)
+            ? translationTarget!
+            : ModelRouteTarget(
+                providerID: ModelRouteTarget.customEndpointProviderID,
+                modelOverride: "",
+                customBaseURL: "",
+                customProviderKind: .openAICompatible,
+                customDisplayName: nil
+            )
+        mutate(&current)
+        translationTarget = current
+    }
+
+    private func loadTranslationSecretIfNeeded() {
+        let stored = secretStore.secret(forKey: KeychainSecretStore.translationRouteAPIKeyAccount)
+        lastPersistedTranslationAPIKey = stored
+        translationCustomAPIKey = stored
+        didLoadTranslationSecret = true
+    }
+
+    // MARK: - Tier Section (Fast / Advanced)
 
     @ViewBuilder
     private func tierSection(

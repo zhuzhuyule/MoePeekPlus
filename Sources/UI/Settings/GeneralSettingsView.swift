@@ -29,6 +29,11 @@ struct GeneralSettingsView: View {
         forKey: KeychainSecretStore.ocrGatewayTokenAccount,
         legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
     )
+    @State private var lastPersistedOCRToken: String = KeychainSecretStore.shared.secret(
+        forKey: KeychainSecretStore.ocrGatewayTokenAccount,
+        legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
+    )
+    @State private var isOCRAdvancedExpanded = false
     @Default(.popupRememberPosition) private var popupRememberPosition
     @Default(.sourceLanguage) private var sourceLanguage
     @Default(.detectionConfidenceThreshold) private var confidenceThreshold
@@ -41,6 +46,52 @@ struct GeneralSettingsView: View {
 
     @State private var iconImportError: String?
     @State private var showingIconResetConfirm = false
+
+    private enum OCREngineSelection: String, CaseIterable, Identifiable {
+        case appleVision
+        case indra
+        case rapidOCR
+        case custom
+
+        var id: String { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .appleVision: String(localized: "Apple Vision（本机默认）")
+            case .indra: String(localized: "Indra OCR（gw.ause.cc）")
+            case .rapidOCR: String(localized: "RapidOCR（gw.ause.cc）")
+            case .custom: String(localized: "自定义 OCR 网关")
+            }
+        }
+    }
+
+    private var ocrEngineSelectionBinding: Binding<OCREngineSelection> {
+        Binding(
+            get: {
+                guard ocrRoutingStrategy == .gatewayFirst else { return .appleVision }
+                switch ocrGatewayPreset {
+                case .indra: return .indra
+                case .rapidOCR: return .rapidOCR
+                case .custom: return .custom
+                }
+            },
+            set: { selection in
+                switch selection {
+                case .appleVision:
+                    ocrRoutingStrategy = .appleVisionOnly
+                case .indra:
+                    ocrRoutingStrategy = .gatewayFirst
+                    ocrGatewayPreset = .indra
+                case .rapidOCR:
+                    ocrRoutingStrategy = .gatewayFirst
+                    ocrGatewayPreset = .rapidOCR
+                case .custom:
+                    ocrRoutingStrategy = .gatewayFirst
+                    ocrGatewayPreset = .custom
+                }
+            }
+        )
+    }
 
     private var textDetectionModeDescription: String {
         switch textDetectionMode {
@@ -256,64 +307,31 @@ struct GeneralSettingsView: View {
                 }
             }
 
-            SettingsLightSection("OCR 引擎路由（本地优先 / 自有网关）") {
+            SettingsLightSection("OCR 引擎") {
                 HStack(spacing: 12) {
-                    Text("识别策略")
+                    Text("OCR 引擎选档")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(LightThemeTokens.textPrimary)
                     Spacer()
-                    Picker("识别策略：", selection: $ocrRoutingStrategy) {
-                        ForEach(OCRRoutingStrategy.allCases, id: \.self) { strategy in
-                            Text(strategy.displayName).tag(strategy)
+                    Picker("OCR 引擎选档：", selection: ocrEngineSelectionBinding) {
+                        ForEach(OCREngineSelection.allCases) { option in
+                            Text(option.displayName).tag(option)
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 220)
+                    .frame(width: 240)
                 }
 
                 if ocrRoutingStrategy == .gatewayFirst {
-                    HStack(spacing: 12) {
-                        Text("网关预设")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(LightThemeTokens.textPrimary)
-                        Spacer()
-                        Picker("网关预设：", selection: $ocrGatewayPreset) {
-                            ForEach(OCRGatewayPreset.allCases, id: \.self) { preset in
-                                Text(preset.displayName).tag(preset)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 220)
-                    }
-
-                    if ocrGatewayPreset == .custom {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("网关 URL（支持 http:// 或 https://）")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(LightThemeTokens.textPrimary)
-                            TextField("http://127.0.0.1:8000/ocr", text: $ocrGatewayCustomURL)
-                                .textFieldStyle(.roundedBorder)
-                        }
-                    } else if let presetURL = ocrGatewayPreset.defaultEndpointURLString {
-                        HStack(spacing: 8) {
-                            Text("接口地址")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(LightThemeTokens.textPrimary)
-                            Spacer()
-                            Text(presetURL)
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(LightThemeTokens.textSecondary)
-                                .textSelection(.enabled)
-                        }
-                    }
-
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("X-Gw-Token（安全存储于 Keychain）")
+                        Text("网关 Token（Keychain）")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(LightThemeTokens.textPrimary)
-                        SecureField("Optional", text: $ocrGatewayToken)
+                        SecureField("Optional X-Gw-Token", text: $ocrGatewayToken)
                             .textFieldStyle(.roundedBorder)
                             .onChange(of: ocrGatewayToken) { _, newValue in
+                                guard newValue != lastPersistedOCRToken else { return }
+                                lastPersistedOCRToken = newValue
                                 KeychainSecretStore.shared.setSecret(
                                     newValue,
                                     forKey: KeychainSecretStore.ocrGatewayTokenAccount,
@@ -321,11 +339,61 @@ struct GeneralSettingsView: View {
                                 )
                             }
                     }
-                }
 
-                Text("默认仅使用本机 Apple Vision（零网络外发）。切换「自有网关优先」后，若网关超时或返回错误将自动无缝回退至本地 Apple Vision 并给出轻提示。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(LightThemeTokens.textSecondary)
+                    SettingsLightDivider()
+
+                    DisclosureGroup(isExpanded: $isOCRAdvancedExpanded) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if ocrGatewayPreset == .custom {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text("自定义 Endpoint URL")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(LightThemeTokens.textPrimary)
+                                        Spacer()
+                                        if !ocrGatewayCustomURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            PrivacyBadgeView(kind: PrivacyBadgeKind.forEndpointURL(ocrGatewayCustomURL))
+                                        }
+                                    }
+                                    TextField("http://127.0.0.1:8000/ocr", text: $ocrGatewayCustomURL)
+                                        .textFieldStyle(.roundedBorder)
+                                        .autocorrectionDisabled()
+                                }
+                            } else if let presetURL = ocrGatewayPreset.defaultEndpointURLString {
+                                HStack(spacing: 8) {
+                                    Text("当前预设接口地址")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(LightThemeTokens.textPrimary)
+                                    Spacer()
+                                    Text(presetURL)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundStyle(LightThemeTokens.textSecondary)
+                                        .textSelection(.enabled)
+                                }
+                            }
+
+                            Text("若网关超时或返回错误，将自动无缝回退至本机 Apple Vision 并给出轻提示。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LightThemeTokens.textSecondary)
+                        }
+                        .padding(.top, 8)
+                    } label: {
+                        Text("高级设置")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    isOCRAdvancedExpanded.toggle()
+                                }
+                            }
+                    }
+                } else {
+                    Text("当前仅使用本机 Apple Vision，截图零网络外发。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                }
             }
 
             SettingsLightSection("历史记录") {

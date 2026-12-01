@@ -1,15 +1,19 @@
 import Defaults
 import Foundation
+import SwiftUI
 
-/// Three-tier model routing roles for MoePeekPlus (all optional; unconfigured tiers gracefully fall back).
-enum ModelTier: String, CaseIterable, Codable, Sendable, Identifiable {
+/// Three-tier model routing (Phase 1.5 Module D):
+/// - `fast`: low-latency default for Explain & Ask summaries.
+/// - `advanced`: stronger reasoning model for deep Explain / complex Ask.
+/// - `translation`: optional dedicated engine for Translate (defaults to inheriting primary models).
+enum ModelTier: String, CaseIterable, Codable, Identifiable, Sendable, Defaults.Serializable {
     case fast
     case advanced
     case translation
 
     var id: String { rawValue }
 
-    var title: String {
+    var displayName: String {
         switch self {
         case .fast: String(localized: "快速")
         case .advanced: String(localized: "高级")
@@ -34,13 +38,47 @@ enum ModelTier: String, CaseIterable, Codable, Sendable, Identifiable {
     }
 }
 
-/// Optional target pointing a tier at a configured provider (with an optional model override).
+/// Optional target pointing a tier at a configured provider (with an optional model override)
+/// or an independent custom HTTP/HTTPS endpoint whose API Key lives exclusively in `KeychainSecretStore`.
 struct ModelRouteTarget: Codable, Equatable, Sendable, Defaults.Serializable {
+    static let customEndpointProviderID = "__custom_translation_endpoint__"
+    static let customEndpointEntryUUID = UUID(uuidString: "A5E1D902-7D2F-4E91-9A34-1C94827F0001")!
+
     var providerID: String
     var modelOverride: String?
+    /// Independent endpoint Base URL when `providerID == customEndpointProviderID`.
+    /// API Key is NEVER stored here — it lives exclusively in Keychain under `KeychainSecretStore.translationRouteAPIKeyAccount`.
+    var customBaseURL: String?
+    var customProviderKind: ParallelModelProviderKind?
+    var customDisplayName: String?
+
+    init(
+        providerID: String,
+        modelOverride: String? = nil,
+        customBaseURL: String? = nil,
+        customProviderKind: ParallelModelProviderKind? = nil,
+        customDisplayName: String? = nil
+    ) {
+        self.providerID = providerID
+        self.modelOverride = modelOverride
+        self.customBaseURL = customBaseURL
+        self.customProviderKind = customProviderKind
+        self.customDisplayName = customDisplayName
+    }
+
+    var isCustomEndpoint: Bool {
+        providerID == Self.customEndpointProviderID
+    }
 
     var trimmedModelOverride: String? {
         guard let raw = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
+    var trimmedCustomBaseURL: String? {
+        guard let raw = customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
         }
         return raw
@@ -52,22 +90,39 @@ struct ModelTierConfig: Equatable, Sendable {
     var fast: ModelRouteTarget?
     var advanced: ModelRouteTarget?
     var translation: ModelRouteTarget?
+    /// When `true` (default), dedicated translation routing inherits the primary enabled models
+    /// without overriding them.
+    var translationInheritsPrimary: Bool
 
     init(
         fast: ModelRouteTarget? = nil,
         advanced: ModelRouteTarget? = nil,
-        translation: ModelRouteTarget? = nil
+        translation: ModelRouteTarget? = nil,
+        translationInheritsPrimary: Bool? = nil
     ) {
         self.fast = fast
         self.advanced = advanced
         self.translation = translation
+        self.translationInheritsPrimary = translationInheritsPrimary ?? (translation == nil)
     }
 
     static func fromDefaults() -> ModelTierConfig {
-        ModelTierConfig(
+        let translationTarget = Defaults[.modelRouteTranslation]
+        let hasExplicitInheritFlag = UserDefaults.standard.object(
+            forKey: Defaults.Keys.modelRouteTranslationInheritPrimary.name
+        ) != nil
+        let inheritsPrimary: Bool
+        if hasExplicitInheritFlag {
+            inheritsPrimary = Defaults[.modelRouteTranslationInheritPrimary]
+        } else {
+            // Preserve existing user selection on upgrade; fresh installs default to true.
+            inheritsPrimary = (translationTarget == nil)
+        }
+        return ModelTierConfig(
             fast: Defaults[.modelRouteFast],
             advanced: Defaults[.modelRouteAdvanced],
-            translation: Defaults[.modelRouteTranslation]
+            translation: translationTarget,
+            translationInheritsPrimary: inheritsPrimary
         )
     }
 }
@@ -80,6 +135,30 @@ struct ModelTierResolution: Sendable {
     let fallbackNotice: String?
 }
 
+/// Lightweight anchor provider wrapped by `ModelSlotProvider` when a dedicated translation route
+/// uses an independent Base URL / API Key / Model ID instead of a registered provider.
+private struct DedicatedTranslationAnchorProvider: TranslationProvider {
+    let id = "dedicated_translation"
+    let displayName = String(localized: "专用翻译")
+    let iconSystemName = "globe"
+    let category: ProviderCategory = .llm
+    let supportsStreaming = true
+    let isAvailable = true
+    @MainActor var isConfigured: Bool { true }
+
+    func translateStream(
+        _: String,
+        from _: String?,
+        to _: String
+    ) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.finish(throwing: TranslationError.invalidURL)
+        }
+    }
+
+    @MainActor func makeSettingsView() -> AnyView { AnyView(EmptyView()) }
+}
+
 /// Pure, deterministic 3-tier model router with graceful fallback when a tier is unconfigured
 /// or points to a removed/unconfigured provider.
 enum ModelTierRouter {
@@ -88,16 +167,18 @@ enum ModelTierRouter {
         tier: ModelTier,
         config: ModelTierConfig,
         in registry: TranslationProviderRegistry,
-        requireLLM: Bool = true
+        requireLLM: Bool = true,
+        secretStore: KeychainSecretStore = .shared,
+        session: URLSession = translationURLSession
     ) -> ModelTierResolution {
         switch tier {
         case .fast:
             if let target = config.fast {
-                if let resolved = resolveTarget(target, in: registry, requireLLM: requireLLM) {
+                if let resolved = resolveTarget(target, in: registry, requireLLM: requireLLM, secretStore: secretStore, session: session) {
                     return ModelTierResolution(provider: resolved, resolvedTier: .fast, didFallback: false, fallbackNotice: nil)
                 }
                 let fallback = defaultFallbackProvider(in: registry, requireLLM: requireLLM)
-                    ?? config.advanced.flatMap { resolveTarget($0, in: registry, requireLLM: requireLLM) }
+                    ?? config.advanced.flatMap { resolveTarget($0, in: registry, requireLLM: requireLLM, secretStore: secretStore, session: session) }
                 return ModelTierResolution(
                     provider: fallback,
                     resolvedTier: .fast,
@@ -106,16 +187,16 @@ enum ModelTierRouter {
                 )
             }
             let defaultProvider = defaultFallbackProvider(in: registry, requireLLM: requireLLM)
-                ?? config.advanced.flatMap { resolveTarget($0, in: registry, requireLLM: requireLLM) }
+                ?? config.advanced.flatMap { resolveTarget($0, in: registry, requireLLM: requireLLM, secretStore: secretStore, session: session) }
             return ModelTierResolution(provider: defaultProvider, resolvedTier: .fast, didFallback: false, fallbackNotice: nil)
 
         case .advanced:
             if let target = config.advanced,
-               let resolved = resolveTarget(target, in: registry, requireLLM: requireLLM)
+               let resolved = resolveTarget(target, in: registry, requireLLM: requireLLM, secretStore: secretStore, session: session)
             {
                 return ModelTierResolution(provider: resolved, resolvedTier: .advanced, didFallback: false, fallbackNotice: nil)
             }
-            let fallback = config.fast.flatMap { resolveTarget($0, in: registry, requireLLM: requireLLM) }
+            let fallback = config.fast.flatMap { resolveTarget($0, in: registry, requireLLM: requireLLM, secretStore: secretStore, session: session) }
                 ?? defaultFallbackProvider(in: registry, requireLLM: requireLLM)
             let notice: String? = fallback != nil
                 ? (config.advanced == nil
@@ -130,10 +211,13 @@ enum ModelTierRouter {
             )
 
         case .translation:
+            if config.translationInheritsPrimary {
+                return ModelTierResolution(provider: nil, resolvedTier: .translation, didFallback: false, fallbackNotice: nil)
+            }
             guard let target = config.translation else {
                 return ModelTierResolution(provider: nil, resolvedTier: .translation, didFallback: false, fallbackNotice: nil)
             }
-            if let resolved = resolveTarget(target, in: registry, requireLLM: false) {
+            if let resolved = resolveTarget(target, in: registry, requireLLM: false, secretStore: secretStore, session: session) {
                 return ModelTierResolution(provider: resolved, resolvedTier: .translation, didFallback: false, fallbackNotice: nil)
             }
             let fallback = registry.enabledSlots.first(where: { $0.isConfigured })
@@ -151,8 +235,33 @@ enum ModelTierRouter {
     static func resolveTarget(
         _ target: ModelRouteTarget,
         in registry: TranslationProviderRegistry,
-        requireLLM: Bool
+        requireLLM: Bool,
+        secretStore: KeychainSecretStore = .shared,
+        session: URLSession = translationURLSession
     ) -> (any TranslationProvider)? {
+        if target.isCustomEndpoint {
+            guard let rawURL = target.trimmedCustomBaseURL,
+                  let normalizedURL = ProviderEndpointURL.normalizeBaseURL(rawURL),
+                  let modelID = target.trimmedModelOverride
+            else {
+                return nil
+            }
+            let override = ParallelEndpointOverride(
+                entryID: ModelRouteTarget.customEndpointEntryUUID,
+                baseURL: normalizedURL,
+                apiKeyAccount: KeychainSecretStore.translationRouteAPIKeyAccount,
+                providerKind: target.customProviderKind ?? .openAICompatible,
+                displayName: target.customDisplayName
+            )
+            return ModelSlotProvider(
+                inner: DedicatedTranslationAnchorProvider(),
+                modelOverride: modelID,
+                endpointOverride: override,
+                overrideSession: session,
+                overrideSecretStore: secretStore
+            )
+        }
+
         guard let base = registry.providers.first(where: { $0.id == target.providerID && $0.isConfigured }) else {
             return nil
         }
