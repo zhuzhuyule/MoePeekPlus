@@ -844,6 +844,9 @@ final class TranslationCoordinator {
     /// Updates editable OCR text when the user edits inside `PureOCRView`.
     func updatePureOCRText(_ newText: String) {
         guard newText != sourceText else { return }
+        cancelAll()
+        cancelActionTasks()
+        translationGeneration += 1
         sourceText = newText
         sessionCache.removeAll()
         providerStates = [:]
@@ -859,6 +862,9 @@ final class TranslationCoordinator {
         guard !selectedTrimmed.isEmpty else { return }
 
         if selectedTrimmed != sourceText {
+            cancelAll()
+            cancelActionTasks()
+            translationGeneration += 1
             sourceText = selectedTrimmed
             sessionCache.removeAll()
             providerStates = [:]

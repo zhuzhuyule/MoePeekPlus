@@ -157,6 +157,12 @@ enum ProviderEndpointURL {
     /// e.g. `0:0:0:0:0:0:0:1`, `0000:0000:0000:0000:0000:0000:0000:0001`, `::0001`, or IPv4-mapped `::ffff:127.0.0.0/8`).
     private static func isStrictIPv6Loopback(_ host: String) -> Bool {
         guard host.contains(":"), !host.contains("%") else { return false }
+        // Fail closed on IPv4-mapped IPv6 addresses with multi-digit leading zeros (e.g. `::ffff:0127.0.0.1`)
+        if host.contains(".") {
+            guard let lastColon = host.lastIndex(of: ":") else { return false }
+            let ipv4Part = String(host[host.index(after: lastColon)...])
+            guard parseStrictIPv4Octets(ipv4Part) != nil else { return false }
+        }
         var addr = in6_addr()
         let result = host.withCString { inet_pton(AF_INET6, $0, &addr) }
         guard result == 1 else { return false }

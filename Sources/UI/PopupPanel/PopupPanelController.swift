@@ -501,6 +501,9 @@ final class PopupPanelController {
             },
             onEscape: { [weak panel] in
                 panel?.dismissActivePopoverIfOpen() ?? false
+            },
+            onPopoverOutsideClick: { [weak panel] in
+                panel?.dismissActivePopoverIfOpen() ?? false
             }
         ) { [weak self] in
             self?.dismiss()

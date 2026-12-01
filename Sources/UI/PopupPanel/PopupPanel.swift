@@ -108,7 +108,9 @@ final class PopupPanel: NSPanel {
     var onUserResizeEnded: ((_ region: PopupResizeRegion, _ initialFrame: NSRect, _ finalFrame: NSRect) -> Void)?
 
     /// Tracks an active child `NSPopover` (e.g. Pure OCR 原图预览) for layered `Esc` and click allowlisting.
-    weak var activePopover: NSPopover?
+    /// Strongly retained while shown and cleared on close/delegate callback to avoid premature deallocation.
+    var activePopover: NSPopover?
+    private var isDismissingPopover = false
 
     /// Set when `focusSourceInput()` is called before the source text view has been mounted.
     private(set) var pendingSourceInputFocus = false
@@ -160,6 +162,7 @@ final class PopupPanel: NSPanel {
     }
 
     override func close() {
+        dismissActivePopoverIfOpen()
         cancelActiveResize()
         super.close()
     }
@@ -192,13 +195,36 @@ final class PopupPanel: NSPanel {
         return targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
+    /// Presents a panel-controlled `.applicationDefined` popover so `PopupDismissMonitor` + `PopupPanel`
+    /// remain the single source of truth for layered `Esc` handling without `.transient` race conditions.
+    @discardableResult
+    func presentControlledPopover(
+        _ popover: NSPopover,
+        relativeTo positioningRect: NSRect,
+        of positioningView: NSView,
+        preferredEdge: NSRectEdge
+    ) -> Bool {
+        guard positioningView.window != nil else { return false }
+        dismissActivePopoverIfOpen()
+        popover.behavior = .applicationDefined
+        popover.delegate = self
+        activePopover = popover
+        popover.show(relativeTo: positioningRect, of: positioningView, preferredEdge: preferredEdge)
+        return true
+    }
+
     /// Closes an open child `NSPopover` if present and returns `true` (consuming the first `Esc`).
     @discardableResult
     func dismissActivePopoverIfOpen() -> Bool {
-        guard let popover = activePopover, popover.isShown else { return false }
-        popover.performClose(nil)
+        guard !isDismissingPopover, let popover = activePopover else { return false }
+        let wasShown = popover.isShown
+        isDismissingPopover = true
         activePopover = nil
-        return true
+        if wasShown {
+            popover.performClose(nil)
+        }
+        isDismissingPopover = false
+        return wasShown
     }
 
     func configureMinimumSize(forLookupMode isLookupMode: Bool) {
@@ -445,5 +471,15 @@ final class PopupPanel: NSPanel {
         case .bottomRight: .bottomRight
         }
         return NSCursor.frameResize(position: position, directions: .all)
+    }
+}
+
+// MARK: - NSPopoverDelegate
+
+extension PopupPanel: NSPopoverDelegate {
+    func popoverDidClose(_ notification: Notification) {
+        if let closed = notification.object as? NSPopover, closed === activePopover {
+            activePopover = nil
+        }
     }
 }

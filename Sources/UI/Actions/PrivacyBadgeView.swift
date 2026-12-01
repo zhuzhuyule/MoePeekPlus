@@ -27,6 +27,25 @@ enum PrivacyBadgeKind: Equatable, Sendable {
         }
     }
 
+    /// Concise badge label for narrow single-row surfaces (e.g. Pure OCR footer).
+    /// Full descriptive title remains available via `.help(kind.title)`.
+    var compactTitle: String {
+        switch self {
+        case .localVision:
+            return String(localized: "本地 Vision")
+        case .selfHostedGateway:
+            return String(localized: "自有网关")
+        case .localModel:
+            return String(localized: "本地模型")
+        case .localCLIAccount:
+            return String(localized: "本地 CLI")
+        case .cloudLLM:
+            return String(localized: "外部LLM")
+        case .vlmImageOutbound:
+            return String(localized: "VLM外发")
+        }
+    }
+
     var iconSystemName: String {
         switch self {
         case .localVision, .localModel:
@@ -173,14 +192,16 @@ struct PrivacyBadgeView: View {
         HStack(spacing: compact ? 3 : 3.5) {
             Image(systemName: kind.iconSystemName)
                 .font(.system(size: compact ? 8.5 : 9, weight: .semibold))
-            Text(kind.title)
+            Text(compact ? kind.compactTitle : kind.title)
                 .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
                 .lineLimit(1)
+                .fixedSize(horizontal: compact, vertical: false)
                 .truncationMode(.tail)
         }
         .foregroundStyle(kind.foregroundColor)
         .padding(.horizontal, compact ? 5.5 : 6.5)
         .padding(.vertical, compact ? 1.5 : 2)
         .background(kind.backgroundColor, in: Capsule())
+        .help(kind.title)
     }
 }

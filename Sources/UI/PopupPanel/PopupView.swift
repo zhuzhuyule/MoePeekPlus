@@ -979,6 +979,15 @@ private struct PopupResultLayoutPreferenceKey: PreferenceKey {
     }
 }
 
+// MARK: - Popup Layout Metrics
+
+enum PopupPanelMetrics: Sendable {
+    static let resizeGripVisualSize: CGFloat = 16
+    static let resizeGripPadding: CGFloat = 4
+    /// Total interactive hit box of `ResizeGripView` at the bottom-trailing corner (`24×24pt`).
+    static let resizeGripHitSize: CGFloat = resizeGripVisualSize + resizeGripPadding * 2
+}
+
 // MARK: - Resize Grip
 
 private struct ResizeGripView: View {
@@ -1009,8 +1018,8 @@ private struct ResizeGripView: View {
                 context.stroke(path, with: .color(strokeColor), lineWidth: lineWidth)
             }
         }
-        .frame(width: 16, height: 16)
-        .padding(4)
+        .frame(width: PopupPanelMetrics.resizeGripVisualSize, height: PopupPanelMetrics.resizeGripVisualSize)
+        .padding(PopupPanelMetrics.resizeGripPadding)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 1)
@@ -1141,6 +1150,19 @@ final class InteractiveMarkerView: NSView {
 }
 
 struct InteractiveMarker: NSViewRepresentable {
-    func makeNSView(context: Context) -> InteractiveMarkerView { InteractiveMarkerView() }
-    func updateNSView(_: InteractiveMarkerView, context: Context) {}
+    var identifier: String? = nil
+
+    func makeNSView(context: Context) -> InteractiveMarkerView {
+        let view = InteractiveMarkerView()
+        if let identifier {
+            view.identifier = NSUserInterfaceItemIdentifier(identifier)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: InteractiveMarkerView, context: Context) {
+        if let identifier {
+            nsView.identifier = NSUserInterfaceItemIdentifier(identifier)
+        }
+    }
 }

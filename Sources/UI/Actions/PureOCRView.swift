@@ -2,11 +2,30 @@ import AppKit
 import Defaults
 import SwiftUI
 
+enum PureOCRViewIdentifier {
+    static let footerBar = "PureOCRFooterBar"
+    static let outboundPrivacyBadge = "PureOCROutboundPrivacyBadge"
+    static let primaryCopyButton = "PureOCRPrimaryCopyButton"
+    static let cleanLineBreakButton = "PureOCRCleanLineBreakButton"
+    static let originalImageButton = "PureOCROriginalImageButton"
+    static let emptyImageGuideCard = "PureOCREmptyImageGuideCard"
+}
+
 /// Pure display helpers for the slim 3-layer `PureOCRView` so footer visibility,
-/// privacy redlines, and compact-width copy affordances are deterministically unit-tested.
+/// privacy redlines, resize-grip clearance, and narrow-width breakpoints are deterministically unit-tested.
 enum PureOCRDisplayPolicy: Sendable {
-    static let compactFooterWidthThreshold: CGFloat = 360
+    static let footerLeadingInset: CGFloat = 12
+    /// Strictly greater than `PopupPanelMetrics.resizeGripHitSize` (24pt) to guarantee zero hit-target overlap.
+    static let footerTrailingInset: CGFloat = PopupPanelMetrics.resizeGripHitSize + 2 // 26pt
+    static let footerHeight: CGFloat = 34
+
     static let iconOnlyPreviewWidthThreshold: CGFloat = 320
+    static let cleanLineBreakLocalWidthThreshold: CGFloat = 380
+    static let cleanLineBreakOutboundWidthThreshold: CGFloat = 420
+    static let outboundShowCountWidthThreshold: CGFloat = 390
+    static let localFractionCountWidthThreshold: CGFloat = 420
+    static let outboundFractionCountWidthThreshold: CGFloat = 480
+    static let emptyImageStackedButtonsThreshold: CGFloat = 350
 
     /// Default on-device `.appleVision` stays visually silent (zero badge noise).
     /// Any non-local / outbound OCR engine MUST surface an explicit privacy badge.
@@ -16,13 +35,22 @@ enum PureOCRDisplayPolicy: Sendable {
     }
 
     /// Formats the single-row footer character count without any `ms` timing noise.
+    /// Yields space first when an outbound privacy badge is present so the badge never collapses.
     static func characterCountLabel(
         selectedCount: Int,
         totalCount: Int,
-        containerWidth: CGFloat
+        containerWidth: CGFloat,
+        hasOutboundBadge: Bool = false
     ) -> String? {
+        if hasOutboundBadge && containerWidth < outboundShowCountWidthThreshold {
+            return nil
+        }
+
         if selectedCount > 0 {
-            if containerWidth < compactFooterWidthThreshold {
+            let fractionThreshold = hasOutboundBadge
+                ? outboundFractionCountWidthThreshold
+                : localFractionCountWidthThreshold
+            if containerWidth < fractionThreshold {
                 return String(localized: "已选 \(selectedCount) 字")
             }
             return String(localized: "已选 \(selectedCount) / \(totalCount) 字")
@@ -33,12 +61,26 @@ enum PureOCRDisplayPolicy: Sendable {
         return nil
     }
 
-    static func showsCleanLineBreakTitle(containerWidth: CGFloat) -> Bool {
-        containerWidth >= compactFooterWidthThreshold
+    static func showsCleanLineBreakTitle(
+        containerWidth: CGFloat,
+        hasOutboundBadge: Bool = false
+    ) -> Bool {
+        let threshold = hasOutboundBadge
+            ? cleanLineBreakOutboundWidthThreshold
+            : cleanLineBreakLocalWidthThreshold
+        return containerWidth >= threshold
     }
 
-    static func showsOriginalImageTitle(containerWidth: CGFloat) -> Bool {
-        containerWidth >= iconOnlyPreviewWidthThreshold
+    static func showsOriginalImageTitle(
+        containerWidth: CGFloat,
+        hasOutboundBadge: Bool = false
+    ) -> Bool {
+        _ = hasOutboundBadge
+        return containerWidth >= iconOnlyPreviewWidthThreshold
+    }
+
+    static func usesStackedEmptyImageActions(containerWidth: CGFloat) -> Bool {
+        containerWidth < emptyImageStackedButtonsThreshold
     }
 
     static func primaryCopyTitle(hasSelection: Bool) -> String {
@@ -48,6 +90,18 @@ enum PureOCRDisplayPolicy: Sendable {
     static func primaryCopyTooltip(hasSelection: Bool) -> String {
         hasSelection ? String(localized: "复制选区 (⌘C)") : String(localized: "复制全部 (⌘⇧C)")
     }
+
+    /// Resolves a live in-window anchor view for `NSPopover.show`, preventing AppKit crashes on detached views.
+    @MainActor
+    static func resolvePopoverAnchor(preferred: NSView?, fallback: NSView?) -> NSView? {
+        if let preferred, preferred.window != nil {
+            return preferred
+        }
+        if let fallback, fallback.window != nil {
+            return fallback
+        }
+        return nil
+    }
 }
 
 /// Dedicated light-theme Pure OCR view (Phase 4.1 slim 3-layer layout):
@@ -55,7 +109,7 @@ enum PureOCRDisplayPolicy: Sendable {
 /// - Layer 2: Editable white rounded OCR text card (or cobalt `emptyImageGuideContent` for pure images),
 ///            with sanitized `fallbackNotice` banner shown only on fallback
 /// - Layer 3: Single-row lightweight footer (`[🖼 原图]` + conditional outbound `PrivacyBadgeView` |
-///            character count + `[去换行]` + primary `[复制]`/`[复制选区]`), trailing inset clear of `ResizeGripView`
+///            character count + `[去换行]` + primary `[复制]`/`[复制选区]`), trailing inset clear of 24×24pt `ResizeGripView`
 struct PureOCRView: View {
     let coordinator: TranslationCoordinator
     let containerWidth: CGFloat
@@ -147,27 +201,29 @@ struct PureOCRView: View {
                 lightweightFooterBar
             }
         }
-        .background(alignment: .bottomLeading) {
-            PopoverAnchorRepresentable { view in
-                previewAnchorView = view
-            }
-            .frame(width: 1, height: 1)
-            .allowsHitTesting(false)
-        }
     }
 
     // MARK: - Single-Row Lightweight Footer Bar
 
     private var lightweightFooterBar: some View {
+        let hasOutboundBadge = outboundPrivacyBadgeKind != nil
         let countLabel = PureOCRDisplayPolicy.characterCountLabel(
             selectedCount: selectedCount,
             totalCount: totalCount,
-            containerWidth: containerWidth
+            containerWidth: containerWidth,
+            hasOutboundBadge: hasOutboundBadge
         )
-        let showCleanTitle = PureOCRDisplayPolicy.showsCleanLineBreakTitle(containerWidth: containerWidth)
-        let showImageTitle = PureOCRDisplayPolicy.showsOriginalImageTitle(containerWidth: containerWidth)
+        let showCleanTitle = PureOCRDisplayPolicy.showsCleanLineBreakTitle(
+            containerWidth: containerWidth,
+            hasOutboundBadge: hasOutboundBadge
+        )
+        let showImageTitle = PureOCRDisplayPolicy.showsOriginalImageTitle(
+            containerWidth: containerWidth,
+            hasOutboundBadge: hasOutboundBadge
+        )
+        let barSpacing: CGFloat = containerWidth < 320 ? 4 : 5
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: barSpacing) {
             if let screenshot = coordinator.capturedScreenshot {
                 Button {
                     showOriginalImagePopover(screenshot: screenshot)
@@ -183,7 +239,7 @@ struct PureOCRView: View {
                         }
                     }
                     .foregroundStyle(LightThemeTokens.textSecondary)
-                    .padding(.horizontal, showImageTitle ? 7 : 6)
+                    .padding(.horizontal, showImageTitle ? 7 : 5.5)
                     .frame(height: 22)
                     .background(LightThemeTokens.cardBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(
@@ -194,22 +250,28 @@ struct PureOCRView: View {
                 }
                 .buttonStyle(.plain)
                 .help(String(localized: "预览完整原图（按 Esc 优先关闭预览）"))
+                .accessibilityIdentifier(PureOCRViewIdentifier.originalImageButton)
                 .background {
                     PopoverAnchorRepresentable { view in
                         previewAnchorView = view
                     }
                     .allowsHitTesting(false)
                 }
-                .background { InteractiveMarker() }
+                .background { InteractiveMarker(identifier: PureOCRViewIdentifier.originalImageButton) }
                 .layoutPriority(2)
             }
 
             if let badgeKind = outboundPrivacyBadgeKind {
                 PrivacyBadgeView(kind: badgeKind, compact: true)
-                    .layoutPriority(0)
+                    .accessibilityIdentifier(PureOCRViewIdentifier.outboundPrivacyBadge)
+                    .background {
+                        LayoutFrameProbe(identifier: PureOCRViewIdentifier.outboundPrivacyBadge)
+                            .allowsHitTesting(false)
+                    }
+                    .layoutPriority(3)
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
 
             if let countLabel {
                 if hasSelection {
@@ -249,7 +311,7 @@ struct PureOCRView: View {
                     }
                 }
                 .foregroundStyle(totalCount > 0 ? LightThemeTokens.textPrimary : LightThemeTokens.textTertiary)
-                .padding(.horizontal, showCleanTitle ? 7 : 6)
+                .padding(.horizontal, showCleanTitle ? 7 : 5.5)
                 .frame(height: 22)
                 .background(LightThemeTokens.cardBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(
@@ -261,7 +323,8 @@ struct PureOCRView: View {
             .buttonStyle(.plain)
             .disabled(totalCount == 0)
             .help(String(localized: "去换行复制 (⌘⇧N)"))
-            .background { InteractiveMarker() }
+            .accessibilityIdentifier(PureOCRViewIdentifier.cleanLineBreakButton)
+            .background { InteractiveMarker(identifier: PureOCRViewIdentifier.cleanLineBreakButton) }
             .layoutPriority(2)
 
             // Primary action: copy all or copy selection
@@ -285,7 +348,7 @@ struct PureOCRView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(Color.white)
-                .padding(.horizontal, 8.5)
+                .padding(.horizontal, 8)
                 .frame(height: 22)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -296,18 +359,26 @@ struct PureOCRView: View {
             .buttonStyle(.plain)
             .disabled(totalCount == 0)
             .help(PureOCRDisplayPolicy.primaryCopyTooltip(hasSelection: hasSelection))
-            .background { InteractiveMarker() }
+            .accessibilityIdentifier(PureOCRViewIdentifier.primaryCopyButton)
+            .background { InteractiveMarker(identifier: PureOCRViewIdentifier.primaryCopyButton) }
             .layoutPriority(3)
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 18)
-        .frame(height: 34)
+        .padding(.leading, PureOCRDisplayPolicy.footerLeadingInset)
+        .padding(.trailing, PureOCRDisplayPolicy.footerTrailingInset)
+        .frame(height: PureOCRDisplayPolicy.footerHeight)
+        .accessibilityIdentifier(PureOCRViewIdentifier.footerBar)
+        .background {
+            LayoutFrameProbe(identifier: PureOCRViewIdentifier.footerBar)
+                .allowsHitTesting(false)
+        }
     }
 
     // MARK: - Empty-Text OCR_IMAGE_ONLY Light Cobalt Guide Card
 
     private func emptyImageGuideContent(screenshot: CapturedScreenshot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let usesStackedActions = PureOCRDisplayPolicy.usesStackedEmptyImageActions(containerWidth: containerWidth)
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 if let nsImage = screenshot.makeNSImage() {
                     Image(nsImage: nsImage)
@@ -326,52 +397,36 @@ struct PureOCRView: View {
                         Text("未识别到文字")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(LightThemeTokens.emptyImageGuideText)
+                            .lineLimit(1)
                         if let badgeKind = outboundPrivacyBadgeKind {
                             PrivacyBadgeView(kind: badgeKind, compact: true)
+                                .background {
+                                    LayoutFrameProbe(identifier: PureOCRViewIdentifier.outboundPrivacyBadge)
+                                        .allowsHitTesting(false)
+                                }
                         }
                     }
                     Text("这张截图可能是图表、示意图或纯图片，可直接交给视觉模型直识分析。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(LightThemeTokens.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    coordinator.handoffFromPureOCR(to: .ask, forceVLMDirect: true)
-                } label: {
-                    Label("VLM 直识原图", systemImage: "eye.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(LightThemeTokens.pinnedAccent)
-                .controlSize(.regular)
-
-                Button {
-                    showOriginalImagePopover(screenshot: screenshot)
-                } label: {
-                    Label("看原图", systemImage: "magnifyingglass")
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .background {
-                    PopoverAnchorRepresentable { view in
-                        previewAnchorView = view
+            if usesStackedActions {
+                VStack(alignment: .leading, spacing: 8) {
+                    emptyImageVLMButton
+                    HStack(spacing: 8) {
+                        emptyImagePreviewButton(screenshot: screenshot)
+                        emptyImageCopyButton
                     }
-                    .allowsHitTesting(false)
                 }
-
-                Button {
-                    if coordinator.copyScreenshotToPasteboard() {
-                        onShowCopyToast(String(localized: "已复制图片"))
-                    }
-                } label: {
-                    Label("复制图", systemImage: "photo.on.rectangle")
-                        .font(.system(size: 11.5, weight: .medium))
+            } else {
+                HStack(spacing: 8) {
+                    emptyImageVLMButton
+                    emptyImagePreviewButton(screenshot: screenshot)
+                    emptyImageCopyButton
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
             }
         }
         .padding(12)
@@ -384,19 +439,66 @@ struct PureOCRView: View {
         )
         .padding(12)
         .frame(maxHeight: .infinity, alignment: .top)
+        .accessibilityIdentifier(PureOCRViewIdentifier.emptyImageGuideCard)
     }
 
-    // MARK: - Light `.aqua` Original Image NSPopover
+    private var emptyImageVLMButton: some View {
+        Button {
+            coordinator.handoffFromPureOCR(to: .ask, forceVLMDirect: true)
+        } label: {
+            Label("VLM 直识原图", systemImage: "eye.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(LightThemeTokens.pinnedAccent)
+        .controlSize(.regular)
+    }
+
+    private func emptyImagePreviewButton(screenshot: CapturedScreenshot) -> some View {
+        Button {
+            showOriginalImagePopover(screenshot: screenshot)
+        } label: {
+            Label("看原图", systemImage: "magnifyingglass")
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .background {
+            PopoverAnchorRepresentable { view in
+                previewAnchorView = view
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var emptyImageCopyButton: some View {
+        Button {
+            if coordinator.copyScreenshotToPasteboard() {
+                onShowCopyToast(String(localized: "已复制图片"))
+            }
+        } label: {
+            Label("复制图", systemImage: "photo.on.rectangle")
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+    }
+
+    // MARK: - Light `.aqua` Controlled Original Image NSPopover
 
     private func showOriginalImagePopover(screenshot: CapturedScreenshot) {
         guard let nsImage = screenshot.makeNSImage(),
-              let anchor = previewAnchorView ?? panel?.contentView
+              let anchor = PureOCRDisplayPolicy.resolvePopoverAnchor(
+                  preferred: previewAnchorView,
+                  fallback: panel?.contentView
+              )
         else { return }
 
-        panel?.dismissActivePopoverIfOpen()
-
         let popover = NSPopover()
-        popover.behavior = .transient
+        popover.behavior = .applicationDefined
         popover.animates = true
         LightThemeTokens.applyLightAppearance(to: popover)
 
@@ -468,12 +570,20 @@ struct PureOCRView: View {
         popover.contentViewController = hostingController
         popover.contentSize = hostingController.view.frame.size
 
-        panel?.activePopover = popover
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxX)
+        if let panel {
+            panel.presentControlledPopover(
+                popover,
+                relativeTo: anchor.bounds,
+                of: anchor,
+                preferredEdge: .maxX
+            )
+        } else {
+            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxX)
+        }
     }
 }
 
-// MARK: - Anchor Helper for NSPopover
+// MARK: - Anchor & Geometry Probe Helpers
 
 private struct PopoverAnchorRepresentable: NSViewRepresentable {
     let onReady: (NSView) -> Void
@@ -487,6 +597,24 @@ private struct PopoverAnchorRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+private final class NonHitTestingProbeView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct LayoutFrameProbe: NSViewRepresentable {
+    let identifier: String
+
+    func makeNSView(context: Context) -> NonHitTestingProbeView {
+        let view = NonHitTestingProbeView(frame: .zero)
+        view.identifier = NSUserInterfaceItemIdentifier(identifier)
+        return view
+    }
+
+    func updateNSView(_ nsView: NonHitTestingProbeView, context: Context) {
+        nsView.identifier = NSUserInterfaceItemIdentifier(identifier)
+    }
 }
 
 // MARK: - Editable Pure OCR NSTextView with Selection Tracking

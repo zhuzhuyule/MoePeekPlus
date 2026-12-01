@@ -1488,15 +1488,24 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
         XCTAssertEqual(totalLabel, String(localized: "共 42 字"))
         XCTAssertFalse(totalLabel?.lowercased().contains("ms") == true)
 
-        let wideSelLabel = PureOCRDisplayPolicy.characterCountLabel(selectedCount: 8, totalCount: 42, containerWidth: 400)
+        let wideSelLabel = PureOCRDisplayPolicy.characterCountLabel(selectedCount: 8, totalCount: 42, containerWidth: 420, hasOutboundBadge: false)
         XCTAssertEqual(wideSelLabel, String(localized: "已选 8 / 42 字"))
         XCTAssertFalse(wideSelLabel?.lowercased().contains("ms") == true)
 
-        let narrowSelLabel = PureOCRDisplayPolicy.characterCountLabel(selectedCount: 8, totalCount: 42, containerWidth: 340)
+        let narrowSelLabel = PureOCRDisplayPolicy.characterCountLabel(selectedCount: 8, totalCount: 42, containerWidth: 340, hasOutboundBadge: false)
         XCTAssertEqual(narrowSelLabel, String(localized: "已选 8 字"))
 
-        XCTAssertFalse(PureOCRDisplayPolicy.showsCleanLineBreakTitle(containerWidth: 359))
-        XCTAssertTrue(PureOCRDisplayPolicy.showsCleanLineBreakTitle(containerWidth: 360))
+        // Outbound badge prioritizes badge legibility by deferring count label until >= 390pt
+        XCTAssertNil(PureOCRDisplayPolicy.characterCountLabel(selectedCount: 12, totalCount: 156, containerWidth: 360, hasOutboundBadge: true))
+        XCTAssertEqual(
+            PureOCRDisplayPolicy.characterCountLabel(selectedCount: 12, totalCount: 156, containerWidth: 440, hasOutboundBadge: true),
+            String(localized: "已选 12 字")
+        )
+
+        XCTAssertFalse(PureOCRDisplayPolicy.showsCleanLineBreakTitle(containerWidth: 379, hasOutboundBadge: false))
+        XCTAssertTrue(PureOCRDisplayPolicy.showsCleanLineBreakTitle(containerWidth: 380, hasOutboundBadge: false))
+        XCTAssertFalse(PureOCRDisplayPolicy.showsCleanLineBreakTitle(containerWidth: 419, hasOutboundBadge: true))
+        XCTAssertTrue(PureOCRDisplayPolicy.showsCleanLineBreakTitle(containerWidth: 420, hasOutboundBadge: true))
         XCTAssertFalse(PureOCRDisplayPolicy.showsOriginalImageTitle(containerWidth: 319))
         XCTAssertTrue(PureOCRDisplayPolicy.showsOriginalImageTitle(containerWidth: 320))
         XCTAssertEqual(PureOCRDisplayPolicy.primaryCopyTitle(hasSelection: false), String(localized: "复制"))
@@ -1654,5 +1663,444 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
         let elapsedSeconds = CFAbsoluteTimeGetCurrent() - start
         XCTAssertEqual(overflowResult.text.count, VLMOCRProvider.maxExtractedCharacters)
         XCTAssertLessThan(elapsedSeconds, 2.0, "Incremental O(n) stream cap took too long: \(elapsedSeconds)s")
+    }
+
+    // MARK: - Phase 4.1 QA R1 Closure (P1-01..03 & P2-01..05)
+
+    @MainActor
+    private func findTaggedNSView(withIdentifier id: String, in root: NSView) -> NSView? {
+        if root.identifier?.rawValue == id {
+            return root
+        }
+        for subview in root.subviews {
+            if let found = findTaggedNSView(withIdentifier: id, in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    func testPureOCRFooterMatrixZeroOverflowBadgeReadableAndResizeGripZeroOverlap() async throws {
+        // PHASE4.1-P1-01 & PHASE4.1-P1-02:
+        // Exhaustive matrix: widths [280, 320, 359, 360, 440] × engines {.appleVision, .vlmModel(outbound), .gatewayRapidOCR}
+        // × selections {none, 12/156, 1234/5678}
+        let widths: [CGFloat] = [280, 320, 359, 360, 440]
+        let engines: [(label: String, result: OCRResult, expectsOutboundBadge: Bool)] = [
+            (
+                "appleVision",
+                OCRResult(text: "", engine: .appleVision, durationMs: 30),
+                false
+            ),
+            (
+                "vlmOutbound",
+                OCRResult(text: "", engine: .vlmModel, durationMs: 120, endpointURL: "https://api.openai.com/v1"),
+                true
+            ),
+            (
+                "gatewayRapidOCR",
+                OCRResult(text: "", engine: .gatewayRapidOCR, durationMs: 85),
+                true
+            ),
+        ]
+        let selections: [(label: String, totalLen: Int, selectedLen: Int)] = [
+            ("noSelection", 156, 0),
+            ("twoDigitSel", 156, 12),
+            ("fourDigitSel", 5678, 1234),
+        ]
+
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x11, 0xFF, 0xD9]), pixelWidth: 800, pixelHeight: 500)
+        let registry = TranslationProviderRegistry(providers: [])
+
+        for engineSpec in engines {
+            for selSpec in selections {
+                let fullText = String(repeating: "文", count: selSpec.totalLen)
+                let ocrResult = OCRResult(
+                    text: fullText,
+                    engine: engineSpec.result.engine,
+                    durationMs: engineSpec.result.durationMs,
+                    endpointURL: engineSpec.result.endpointURL
+                )
+                let coordinator = TranslationCoordinator(
+                    permissionManager: Phase4StubPermissionManager(),
+                    registry: registry,
+                    captureScreenshot: { screenshot },
+                    ocrProvider: Phase4StubOCRProvider(engineKind: ocrResult.engine, result: ocrResult)
+                )
+                _ = await coordinator.performPureOCR(silentCopyPreferred: false)
+                if selSpec.selectedLen > 0 {
+                    coordinator.pureOCRSelectedText = String(repeating: "选", count: selSpec.selectedLen)
+                }
+
+                for width in widths {
+                    let panelHeight: CGFloat = 260
+                    let hosting = NSHostingView(
+                        rootView: PureOCRView(
+                            coordinator: coordinator,
+                            containerWidth: width,
+                            onShowCopyToast: { _ in }
+                        )
+                        .frame(width: width, height: panelHeight)
+                        .preferredColorScheme(.light)
+                    )
+                    hosting.frame = NSRect(x: 0, y: 0, width: width, height: panelHeight)
+                    hosting.layoutSubtreeIfNeeded()
+
+                    let caseDesc = "width=\(width), engine=\(engineSpec.label), sel=\(selSpec.label)"
+
+                    // 1. Fitting width must NEVER exceed container width
+                    XCTAssertLessThanOrEqual(
+                        hosting.fittingSize.width,
+                        width + 0.5,
+                        "PureOCRView overflowed container (\(caseDesc), fittingWidth=\(hosting.fittingSize.width))"
+                    )
+
+                    // 2. Footer & action buttons must stay strictly inside [0, width]
+                    let footerView = try XCTUnwrap(
+                        findTaggedNSView(withIdentifier: PureOCRViewIdentifier.footerBar, in: hosting),
+                        "Missing footerBar probe (\(caseDesc))"
+                    )
+                    let footerRect = footerView.convert(footerView.bounds, to: hosting)
+                    XCTAssertGreaterThanOrEqual(footerRect.minX, -0.5, "Footer clipped left (\(caseDesc))")
+                    XCTAssertLessThanOrEqual(footerRect.maxX, width + 0.5, "Footer clipped right (\(caseDesc))")
+
+                    let primaryBtn = try XCTUnwrap(
+                        findTaggedNSView(withIdentifier: PureOCRViewIdentifier.primaryCopyButton, in: hosting),
+                        "Missing primaryCopyButton marker (\(caseDesc))"
+                    )
+                    let primaryRect = primaryBtn.convert(primaryBtn.bounds, to: hosting)
+                    XCTAssertGreaterThan(primaryRect.width, 30, "Primary copy button collapsed (\(caseDesc))")
+                    XCTAssertLessThanOrEqual(primaryRect.maxX, width + 0.5, "Primary button overflowed (\(caseDesc))")
+
+                    // 3. ResizeGripView 24×24pt bottom-trailing hit box MUST have ZERO intersection with primary copy button
+                    let gripSize = PopupPanelMetrics.resizeGripHitSize
+                    XCTAssertEqual(gripSize, 24)
+                    XCTAssertGreaterThan(PureOCRDisplayPolicy.footerTrailingInset, gripSize)
+                    let gripRect: NSRect = hosting.isFlipped
+                        ? NSRect(x: width - gripSize, y: panelHeight - gripSize, width: gripSize, height: gripSize)
+                        : NSRect(x: width - gripSize, y: 0, width: gripSize, height: gripSize)
+                    XCTAssertFalse(
+                        primaryRect.intersects(gripRect),
+                        "Primary copy button \(primaryRect) overlaps 24x24 ResizeGripView \(gripRect) (\(caseDesc))"
+                    )
+                    XCTAssertLessThanOrEqual(
+                        primaryRect.maxX,
+                        width - gripSize - 1.0,
+                        "Primary copy button must keep clear margin from 24pt ResizeGrip (\(caseDesc), maxX=\(primaryRect.maxX))"
+                    )
+
+                    // 4. Outbound privacy badge MUST have strictly positive non-zero width with legible text
+                    let badgeView = findTaggedNSView(withIdentifier: PureOCRViewIdentifier.outboundPrivacyBadge, in: hosting)
+                    if engineSpec.expectsOutboundBadge {
+                        let resolvedBadge = try XCTUnwrap(badgeView, "Outbound privacy badge missing (\(caseDesc))")
+                        let badgeRect = resolvedBadge.convert(resolvedBadge.bounds, to: hosting)
+                        XCTAssertGreaterThanOrEqual(
+                            badgeRect.width,
+                            44,
+                            "Outbound privacy badge text collapsed (\(caseDesc), badgeRect=\(badgeRect))"
+                        )
+                        XCTAssertGreaterThan(badgeRect.height, 12, "Outbound privacy badge height collapsed (\(caseDesc))")
+                        XCTAssertGreaterThanOrEqual(badgeRect.minX, -0.5, "Badge clipped left (\(caseDesc))")
+                        XCTAssertLessThanOrEqual(badgeRect.maxX, width + 0.5, "Badge clipped right (\(caseDesc))")
+                    } else {
+                        XCTAssertNil(badgeView, "Apple Vision must not render outbound privacy badge (\(caseDesc))")
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testControlledPopoverApplicationDefinedSingleEscClosesPreviewSecondEscClosesPanel() throws {
+        // PHASE4.1-P1-03: .applicationDefined popover + synchronous PopupDismissMonitor Esc handling
+        let panel = PopupPanel(contentRect: NSRect(x: 100, y: 100, width: 420, height: 300))
+        let contentView = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 300))
+        panel.contentView = contentView
+        panel.orderFront(nil)
+        defer { panel.close() }
+
+        let popover = NSPopover()
+        popover.animates = false
+        let vc = NSViewController()
+        vc.view = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 140))
+        popover.contentViewController = vc
+        popover.contentSize = NSSize(width: 200, height: 140)
+
+        let presented = panel.presentControlledPopover(
+            popover,
+            relativeTo: NSRect(x: 12, y: 12, width: 48, height: 22),
+            of: contentView,
+            preferredEdge: .maxX
+        )
+        XCTAssertTrue(presented, "Popover must present on a mounted in-window view")
+        XCTAssertEqual(popover.behavior, .applicationDefined, "Preview popover must be .applicationDefined")
+        XCTAssertTrue(panel.activePopover === popover)
+        XCTAssertTrue(popover.isShown)
+
+        var panelDismissCount = 0
+        let monitor = PopupDismissMonitor(
+            panel: panel,
+            isPinned: { false },
+            isAllowedWindow: { [weak panel] window in
+                guard let panel else { return false }
+                if PopupDismissMonitor.isWindowOwnedByPanel(window, panel: panel) { return true }
+                if let popoverWindow = panel.activePopover?.contentViewController?.view.window,
+                   window === popoverWindow { return true }
+                return false
+            },
+            onEscape: { [weak panel] in
+                panel?.dismissActivePopoverIfOpen() ?? false
+            },
+            onPopoverOutsideClick: { [weak panel] in
+                panel?.dismissActivePopoverIfOpen() ?? false
+            },
+            onDismiss: {
+                panelDismissCount += 1
+            }
+        )
+
+        let escEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}",
+                isARepeat: false,
+                keyCode: 53
+            )
+        )
+
+        // 1st Esc (synchronous path): closes popover ONLY, never dismisses main panel
+        XCTAssertNil(monitor.handleLocalKeyDown(escEvent), "Escape must be synchronously consumed")
+        XCTAssertFalse(popover.isShown, "1st Esc must close the preview popover")
+        XCTAssertNil(panel.activePopover, "1st Esc must clear activePopover reference")
+        XCTAssertEqual(panelDismissCount, 0, "1st Esc must NOT dismiss the main popup panel")
+
+        // 2nd Esc (synchronous path): now dismisses the main popup panel
+        XCTAssertNil(monitor.handleLocalKeyDown(escEvent), "2nd Escape must be synchronously consumed")
+        XCTAssertEqual(panelDismissCount, 1, "2nd Esc must dismiss the main popup panel")
+
+        // Non-Esc key passes through untouched
+        let aEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                characters: "a",
+                charactersIgnoringModifiers: "a",
+                isARepeat: false,
+                keyCode: 0
+            )
+        )
+        XCTAssertNotNil(monitor.handleLocalKeyDown(aEvent), "Non-Escape keys must pass through")
+    }
+
+    @MainActor
+    func testPureOCREditAndSelectionHandoffCancelInFlightSlowTranslationWithoutStaleWriteback() async throws {
+        // PHASE4.1-P2-01: updatePureOCRText & applyPureOCRSelectionHandoffIfNeeded must cancel in-flight translation & bump generation
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x99, 0xFF, 0xD9]), pixelWidth: 640, pixelHeight: 400)
+        let slowProvider = Phase4DelayedStreamProvider(
+            id: "phase41_slow_translate",
+            displayName: "Slow Translate",
+            modelID: "gpt-4o",
+            delayMilliseconds: 250,
+            chunks: ["STALE_TRANSLATION_FROM_OLD_OCR"],
+            ignoreCancellationOnFinish: true
+        )
+        let registry = TranslationProviderRegistry(
+            providers: [slowProvider],
+            enabledProviderIDs: { [slowProvider.id] },
+            providerOrder: { [slowProvider.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: registry,
+            captureScreenshot: { screenshot },
+            ocrProvider: Phase4StubOCRProvider(
+                engineKind: .appleVision,
+                result: OCRResult(text: "Original OCR text", engine: .appleVision, durationMs: 20)
+            )
+        )
+
+        _ = await coordinator.performPureOCR(silentCopyPreferred: false)
+        // Start a slow translation, then return to .pureOCR and edit text while translation is still in flight
+        coordinator.selectAction(.translate)
+        let genDuringTranslate = coordinator.translationGeneration
+        XCTAssertTrue(coordinator.providerStates[slowProvider.id] == .waiting || coordinator.providerStates[slowProvider.id] == .translating)
+
+        coordinator.selectAction(.pureOCR)
+        coordinator.updatePureOCRText("Edited OCR text")
+        XCTAssertGreaterThan(coordinator.translationGeneration, genDuringTranslate)
+        XCTAssertTrue(coordinator.providerStates.isEmpty)
+        XCTAssertEqual(coordinator.capturedScreenshot, screenshot)
+
+        // Wait past the old slow provider's delay; stale output must NEVER pollute providerStates
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(
+            coordinator.providerStates.isEmpty,
+            "Cancelled slow translation must not write back stale result after updatePureOCRText"
+        )
+        XCTAssertEqual(coordinator.capturedScreenshot, screenshot)
+
+        // Now verify selection handoff via selectAction(.explain) also cancels in-flight translation & bumps generation
+        coordinator.selectAction(.translate)
+        let genBeforeHandoff = coordinator.translationGeneration
+        coordinator.selectAction(.pureOCR)
+        coordinator.pureOCRSelectedText = "Edited"
+        coordinator.selectAction(.explain)
+        XCTAssertGreaterThan(coordinator.translationGeneration, genBeforeHandoff)
+        XCTAssertTrue(coordinator.providerStates.isEmpty)
+        XCTAssertEqual(coordinator.sourceText, "Edited")
+        XCTAssertEqual(coordinator.capturedScreenshot, screenshot)
+
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(
+            coordinator.providerStates.isEmpty,
+            "Cancelled slow translation must not write back stale result after selection handoff"
+        )
+    }
+
+    @MainActor
+    func testPopoverAnchorResolutionRejectsDetachedViewsAndEmptyImageCardFitsNarrowWidths() async {
+        // PHASE4.1-P2-02: Popover anchor guard rejects detached NSView (window == nil) and falls back safely
+        let detachedView = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 22))
+        XCTAssertNil(PureOCRDisplayPolicy.resolvePopoverAnchor(preferred: detachedView, fallback: nil))
+
+        let panel = PopupPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let mountedContent = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        panel.contentView = mountedContent
+        defer { panel.close() }
+
+        XCTAssertTrue(
+            PureOCRDisplayPolicy.resolvePopoverAnchor(preferred: detachedView, fallback: mountedContent) === mountedContent
+        )
+        let dummyPopover = NSPopover()
+        XCTAssertFalse(
+            panel.presentControlledPopover(dummyPopover, relativeTo: detachedView.bounds, of: detachedView, preferredEdge: .maxX),
+            "presentControlledPopover must refuse detached anchor views without crashing"
+        )
+
+        // PHASE4.1-P2-03: Empty-image guide card stacks cleanly < 350pt and never overflows across 280 / 320 / 440pt
+        XCTAssertTrue(PureOCRDisplayPolicy.usesStackedEmptyImageActions(containerWidth: 280))
+        XCTAssertTrue(PureOCRDisplayPolicy.usesStackedEmptyImageActions(containerWidth: 320))
+        XCTAssertTrue(PureOCRDisplayPolicy.usesStackedEmptyImageActions(containerWidth: 349))
+        XCTAssertFalse(PureOCRDisplayPolicy.usesStackedEmptyImageActions(containerWidth: 350))
+        XCTAssertFalse(PureOCRDisplayPolicy.usesStackedEmptyImageActions(containerWidth: 440))
+
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0x22, 0xFF, 0xD9]), pixelWidth: 640, pixelHeight: 400)
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase4StubPermissionManager(),
+            registry: TranslationProviderRegistry(providers: []),
+            captureScreenshot: { screenshot },
+            ocrProvider: Phase4StubOCRProvider(
+                engineKind: .appleVision,
+                result: OCRResult(text: "", engine: .appleVision, durationMs: 15)
+            )
+        )
+        _ = await coordinator.performPureOCR(silentCopyPreferred: false)
+
+        for width in [CGFloat(280), 320, 440] {
+            let hosting = NSHostingView(
+                rootView: PureOCRView(
+                    coordinator: coordinator,
+                    containerWidth: width,
+                    onShowCopyToast: { _ in }
+                )
+                .frame(width: width, height: 260)
+                .preferredColorScheme(.light)
+            )
+            hosting.frame = NSRect(x: 0, y: 0, width: width, height: 260)
+            hosting.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(
+                hosting.fittingSize.width,
+                width + 0.5,
+                "Empty-image guide card overflowed at width \(width)pt (fittingWidth=\(hosting.fittingSize.width))"
+            )
+        }
+    }
+
+    func testProviderEndpointURLRejectsLeadingZeroIPv4MappedIPv6AndAllowsCanonicalLoopback() {
+        // PHASE4.1-P2-04: IPv4-mapped IPv6 leading-zero octets fail closed, canonical ::ffff:127.0.0.1 passes
+        let invalidMapped = [
+            "http://[::ffff:0127.0.0.1]:11434/v1",
+            "http://[::ffff:127.00.0.1]:11434/v1",
+            "http://[::ffff:127.0.0.01]:11434/v1",
+        ]
+        for url in invalidMapped {
+            XCTAssertFalse(ProviderEndpointURL.isLoopbackHost(url), "Must reject leading-zero IPv4-mapped IPv6: \(url)")
+            XCTAssertFalse(ProviderEndpointURL.isLocalOrPrivateNetwork(url), "Must reject leading-zero IPv4-mapped IPv6 as private: \(url)")
+            XCTAssertFalse(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint(url), "Must reject leading-zero IPv4-mapped IPv6 as self-hosted: \(url)")
+            XCTAssertEqual(
+                PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL: url),
+                .vlmImageOutbound,
+                "Leading-zero IPv4-mapped IPv6 must fail closed to .vlmImageOutbound: \(url)"
+            )
+        }
+
+        let validMapped = [
+            "http://[::ffff:127.0.0.1]:11434/v1",
+            "http://[::ffff:127.0.0.2]:11434/v1",
+        ]
+        for url in validMapped {
+            XCTAssertTrue(ProviderEndpointURL.isLoopbackHost(url), "Canonical IPv4-mapped loopback must pass: \(url)")
+            XCTAssertTrue(ProviderEndpointURL.isLocalOrPrivateNetwork(url), "Canonical IPv4-mapped loopback must be local/private: \(url)")
+            XCTAssertEqual(
+                PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL: url),
+                .localModel,
+                "Canonical IPv4-mapped loopback must map to .localModel: \(url)"
+            )
+        }
+    }
+
+    func testSensitiveContentGuardRedactsEscapedNestedJSONAuthHeadersLinearTime() {
+        // PHASE4.1-P2-05: Escaped / double-serialized nested JSON auth headers must redact completely in linear time
+        let samples: [(label: String, text: String, forbidden: [String])] = [
+            ("Single-escaped nested X-Gw-Token", #"{"err":"{\"X-Gw-Token\":\"secret123\"}"}"#, ["secret123"]),
+            ("Double-escaped nested X-Gw-Token", #"{\"err\":\"{\\\"X-Gw-Token\\\":\\\"secret456\\\"}\"}"#, ["secret456"]),
+            ("Single-escaped nested x-api-key", #"{"err":"{\"x-api-key\":\"sk_nested_9988\"}"}"#, ["sk_nested_9988"]),
+            ("Single-escaped nested Authorization Basic", #"{"err":"{\"Authorization\":\"Basic dXNlcjpwYXNz\"}"}"#, ["dXNlcjpwYXNz"]),
+            ("Double-escaped nested Authorization Basic", #"{\"err\":\"{\\\"Authorization\\\":\\\"Basic dXNlcjpzZWNyZXQ=\\\"}\"}"#, ["dXNlcjpzZWNyZXQ="]),
+            ("Single-escaped nested Authorization Bearer", #"{"body":"{\"Authorization\": \"Bearer tok_nested_bearer_42\"}"}"#, ["tok_nested_bearer_42"]),
+        ]
+
+        for sample in samples {
+            XCTAssertTrue(
+                SensitiveContentGuard.containsSensitiveSecret(sample.text),
+                "Expected sensitive match for \(sample.label)"
+            )
+            let redacted = SensitiveContentGuard.redactSensitiveSecrets(in: sample.text)
+            for secret in sample.forbidden {
+                XCTAssertFalse(
+                    redacted.contains(secret),
+                    "Redacted output for \(sample.label) leaked '\(secret)': \(redacted)"
+                )
+            }
+        }
+
+        // Benign empty escaped JSON headers must not false-positive
+        for benign in [#"{"err":"{\"X-Gw-Token\":\"\"}"}"#, #"{"err":"{\"Authorization\":\"\"}"}"#] {
+            XCTAssertFalse(SensitiveContentGuard.containsSensitiveSecret(benign), "Unexpected false positive: \(benign)")
+        }
+
+        // 10KB adversarial backslash/quote inputs must stay strictly linear (< 20ms)
+        let adversarial = [
+            #"{"X-Gw-Token":"# + String(repeating: #"\"#, count: 10_000) + #""}"#,
+            #"{"Authorization":"# + String(repeating: #"\"#, count: 10_000) + #"Basic"}"#,
+            #"{"x-api-key":"# + String(repeating: #"\\"#, count: 5_000) + #""}"#,
+        ]
+        for input in adversarial {
+            let start = CFAbsoluteTimeGetCurrent()
+            _ = SensitiveContentGuard.redactSensitiveSecrets(in: input)
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+            XCTAssertLessThan(elapsedMs, 20.0, "ReDoS budget exceeded on escaped JSON adversarial input (\(elapsedMs)ms)")
+        }
     }
 }
