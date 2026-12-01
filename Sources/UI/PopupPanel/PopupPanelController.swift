@@ -229,6 +229,15 @@ final class PopupPanelController {
             newPanel.onPopupShortcut = { [weak self] shortcut in
                 self?.handlePopupShortcut(shortcut) ?? false
             }
+            newPanel.onUserResizeEnded = { [weak self, weak newPanel] region, initialFrame, finalFrame in
+                guard let self, let panel = newPanel else { return }
+                self.handlePanelUserResizeEnded(
+                    panel: panel,
+                    region: region,
+                    initialFrame: initialFrame,
+                    finalFrame: finalFrame
+                )
+            }
             let contentView = PopupView(
                 coordinator: coordinator,
                 onDismiss: { [weak self] in
@@ -279,11 +288,34 @@ final class PopupPanelController {
             panel.suppressNextMoveSave -= 1
             return
         }
+        guard !panel.isUserResizing else { return }
         guard Defaults[.popupRememberPosition] else { return }
         let f = panel.frame
         Defaults[.popupLastTopLeftX] = Double(f.origin.x)
         Defaults[.popupLastTopLeftY] = Double(f.origin.y + f.height)
         Defaults[.popupHasSavedPosition] = true
+    }
+
+    private func handlePanelUserResizeEnded(
+        panel: PopupPanel,
+        region: PopupResizeRegion,
+        initialFrame: NSRect,
+        finalFrame: NSRect
+    ) {
+        Defaults[.popupDefaultWidth] = Int(finalFrame.width.rounded())
+        let heightDelta = abs(finalFrame.height - initialFrame.height)
+        if region.affectsHeight || heightDelta > 4 {
+            Defaults[.popupDefaultHeight] = Int(finalFrame.height.rounded())
+            panel.manualResizeGeneration = coordinator.translationGeneration
+        }
+        if Defaults[.popupRememberPosition],
+           abs(finalFrame.origin.x - initialFrame.origin.x) > 0.5
+            || abs(finalFrame.maxY - initialFrame.maxY) > 0.5
+        {
+            Defaults[.popupLastTopLeftX] = Double(finalFrame.origin.x)
+            Defaults[.popupLastTopLeftY] = Double(finalFrame.maxY)
+            Defaults[.popupHasSavedPosition] = true
+        }
     }
 
     private func scheduleResultResize() {

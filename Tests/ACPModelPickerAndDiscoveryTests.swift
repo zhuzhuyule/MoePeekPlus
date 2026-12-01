@@ -1299,4 +1299,261 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
             XCTAssertTrue(src.contains("LightThemeTokens"), "ACPModelPickerRow must use LightThemeTokens")
         }
     }
+
+    // MARK: - 10. -32000 & Authentication Required Mapping, Per-CLI Guidance & Sanitization
+
+    @MainActor
+    func testAuthenticationRequiredMappingPerProviderGuidanceAndRedaction() async {
+        let keyProvider = ACPLocalAgentProvider(acpProviderID: .opencode)
+        let savedOpenCodePath = Defaults[keyProvider.cachedExecutablePathKey]
+        let savedOpenCodeVersion = Defaults[keyProvider.cachedVersionKey]
+        let savedOpenCodeUsable = Defaults[keyProvider.cachedUsableKey]
+        defer {
+            Defaults[keyProvider.cachedExecutablePathKey] = savedOpenCodePath
+            Defaults[keyProvider.cachedVersionKey] = savedOpenCodeVersion
+            Defaults[keyProvider.cachedUsableKey] = savedOpenCodeUsable
+        }
+
+        // 1. ACPStdioAdapter.mapRPCError maps -32000 and auth-required phrases across case variants.
+        let rpc32000 = ACPStdioAdapter.mapRPCError(
+            provider: .opencode,
+            code: -32000,
+            message: "Authentication required: provider authentication required for alice@example.com sk-secret12345678901234567890"
+        )
+        guard case let .authenticationRequired(mappedProvider, mappedMessage) = rpc32000 else {
+            return XCTFail("Expected .authenticationRequired for -32000, got \(rpc32000)")
+        }
+        XCTAssertEqual(mappedProvider, .opencode)
+        XCTAssertFalse(mappedMessage.contains("alice@example.com"), "Email must be redacted")
+        XCTAssertFalse(mappedMessage.contains("sk-secret12345678901234567890"), "API key must be redacted")
+
+        let phraseCases: [(Int, String)] = [
+            (-32001, "Provider Authentication Required"),
+            (-32099, "UNAUTHENTICATED: session expired"),
+            (401, "Login Required before calling provider"),
+            (-32603, "Client is not authenticated"),
+        ]
+        for (code, msg) in phraseCases {
+            let mapped = ACPStdioAdapter.mapRPCError(provider: .gemini, code: code, message: msg)
+            if case .authenticationRequired(provider: .gemini, _) = mapped {
+                // ok
+            } else {
+                XCTFail("Expected .authenticationRequired for (\(code), \(msg)), got \(mapped)")
+            }
+        }
+
+        // Non-auth errors remain distinct.
+        let nonAuth = ACPStdioAdapter.mapRPCError(provider: .opencode, code: -32602, message: "Invalid params")
+        if case .protocolError(code: -32602, _) = nonAuth { } else {
+            XCTFail("Expected .protocolError for -32602, got \(nonAuth)")
+        }
+        let rateLimit = ACPStdioAdapter.mapRPCError(provider: .antigravity, code: 429, message: "Too Many Requests")
+        if case .rateLimited(statusCode: 429, _) = rateLimit { } else {
+            XCTFail("Expected .rateLimited for 429, got \(rateLimit)")
+        }
+
+        // 2. Per-CLI Chinese actionable guidance + .zshrc note + redaction in errorDescription.
+        let expectedHints: [(ACPProviderID, [String])] = [
+            (.opencode, ["opencode auth login", "Free", ".zshrc"]),
+            (.gemini, ["gemini", "Google", ".zshrc"]),
+            (.antigravity, ["Antigravity", "1.5.1", ".zshrc"]),
+            (.claude, ["claude", ".zshrc"]),
+            (.codex, ["codex login", ".zshrc"]),
+        ]
+        for (pid, tokens) in expectedHints {
+            let err = ACPError.authenticationRequired(
+                provider: pid,
+                message: "Authentication required ya29.a0AfB_secret_token_payload_1234567890"
+            )
+            let desc = err.errorDescription ?? ""
+            for token in tokens {
+                XCTAssertTrue(desc.contains(token), "\(pid.rawValue) guidance must include '\(token)'; got: \(desc)")
+            }
+            XCTAssertFalse(desc.contains("ya29.a0AfB_secret_token_payload_1234567890"), "OAuth token must be redacted")
+        }
+
+        // 3. End-to-end ACPLocalAgentProvider.translateStream maps event .error(code: "-32000") to ACPError.authenticationRequired.
+        final class AuthErrorEventAdapter: UnifiedAcpAdapter, @unchecked Sendable {
+            let id: ACPProviderID = .opencode
+            var tier: ACPAdapterTier { id.tier }
+            func probe(agent: ACPAgentDescriptor, client: ACPClientIdentity, timeout: Duration) async throws -> ACPProbeResult {
+                ACPProbeResult(protocolVersion: 1, agentInfo: nil, authMethods: [], latencyMs: 1)
+            }
+            func openSession(config: ACPSessionConfig) async throws -> ACPSessionInfo {
+                ACPSessionInfo(sessionId: "sess-auth", currentModelId: nil, availableModels: [], currentModeId: "default", configOptions: [])
+            }
+            func setConfigOption(sessionId: String, optionId: String, value: String) async throws {}
+            func prompt(sessionId: String, prompt: String, modelId: String?, timeout: Duration) -> AsyncThrowingStream<UnifiedAcpEvent, Error> {
+                AsyncThrowingStream { cont in
+                    cont.yield(.error(
+                        code: "-32000",
+                        message: "Authentication required: provider authentication required (bob@example.com)",
+                        retryable: false
+                    ))
+                    cont.finish()
+                }
+            }
+            func cancelTurn(sessionId: String) async {}
+            func closeSession(sessionId: String) async {}
+        }
+
+        Defaults[keyProvider.cachedExecutablePathKey] = "/Users/mockuser/.opencode/bin/opencode"
+        Defaults[keyProvider.cachedVersionKey] = "1.4.2"
+        Defaults[keyProvider.cachedUsableKey] = true
+
+        let probe = CountingEnvironmentProbe(
+            executables: ["/Users/mockuser/.opencode/bin/opencode"],
+            versions: ["/Users/mockuser/.opencode/bin/opencode": "opencode 1.4.2"]
+        )
+        let provider = ACPLocalAgentProvider(
+            acpProviderID: .opencode,
+            discovery: ACPDiscovery(probe: probe),
+            adapterFactory: { _ in AuthErrorEventAdapter() }
+        )
+
+        do {
+            for try await _ in provider.translateStream("hello", from: nil, to: "zh", model: "anthropic/claude-sonnet-5-5") {}
+            XCTFail("Expected ACPError.authenticationRequired from translateStream")
+        } catch let error as ACPError {
+            guard case let .authenticationRequired(pid, msg) = error else {
+                return XCTFail("Expected .authenticationRequired, got \(error)")
+            }
+            XCTAssertEqual(pid, .opencode)
+            XCTAssertFalse(msg.contains("bob@example.com"))
+            XCTAssertTrue(error.errorDescription?.contains("opencode auth login") == true)
+        } catch {
+            XCTFail("Expected ACPError.authenticationRequired, got \(error)")
+        }
+    }
+
+    // MARK: - 11. Free-First 4-Tier Dynamic Model Ranking, Search/Filter & Selection Priority (acp-integration v1.2.0)
+
+    func testFreeFirstFourTierRankingSearchQuickFilterAndSelectionPriority() {
+        // 1. Dynamic 4-tier classification rules (zero hardcoded volatile free lists).
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "opencode/deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Free"), cliDefaultModelId: nil), .free)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "openrouter/qwen-3:FREE", name: "Qwen 3 Free"), cliDefaultModelId: nil), .free)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "custom/model/free", name: "Custom Free"), cliDefaultModelId: nil), .free)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "ollama/qwen3:8b", name: "Qwen3 8B"), cliDefaultModelId: nil), .free)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "omlx/deepseek-r1", name: "DeepSeek R1"), cliDefaultModelId: nil), .free)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "lmstudio/llama-3.3", name: "Llama 3.3"), cliDefaultModelId: nil), .free)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "local/phi-4", name: "Phi 4"), cliDefaultModelId: nil), .free)
+
+        // CLI default promotes to Tier 2 even if model name looks like standard/pro.
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5"), cliDefaultModelId: "anthropic/claude-sonnet-5-5"), .fastIncluded)
+        // Fast tokens -> Tier 2.
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "google/gemini-2.5-flash", name: "Gemini 2.5 Flash"), cliDefaultModelId: nil), .fastIncluded)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "openai/gpt-5-mini", name: "GPT-5 Mini"), cliDefaultModelId: nil), .fastIncluded)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "anthropic/claude-haiku-5-5", name: "Claude Haiku 5.5"), cliDefaultModelId: nil), .fastIncluded)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "acme/nano-v2", name: "Nano V2"), cliDefaultModelId: nil), .fastIncluded)
+
+        // Word-boundary protection: "follow" must NOT match "low"; "maxwell" must NOT match "max".
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "acme/follow-v1", name: "Follow Model"), cliDefaultModelId: nil), .standard)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "acme/maxwell-v1", name: "Maxwell Model"), cliDefaultModelId: nil), .standard)
+
+        // Standard & fallback -> Tier 3.
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5"), cliDefaultModelId: nil), .standard)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro"), cliDefaultModelId: nil), .standard)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "acme/unrecognized-v3", name: "Unrecognized V3"), cliDefaultModelId: nil), .standard)
+
+        // Deep reasoning / flagship -> Tier 4.
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "anthropic/claude-opus-5-5", name: "Claude Opus 5.5"), cliDefaultModelId: nil), .advanced)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "openai/o-xhigh", name: "Reasoning XHigh"), cliDefaultModelId: nil), .advanced)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "google/gemini-thinking", name: "Gemini Thinking"), cliDefaultModelId: nil), .advanced)
+        XCTAssertEqual(classifyModelTier(ACPModelInfo(id: "acme/ultra-orchestrator", name: "Ultra Orchestrator"), cliDefaultModelId: nil), .advanced)
+
+        // 2. Alphabetical raw list gets re-ranked Free-First (1 -> 2 -> 3 -> 4), with CLI default first in Tier 2.
+        let rawAlphabetical: [ACPModelInfo] = [
+            ACPModelInfo(id: "anthropic/claude-opus-5-5", name: "Claude Opus 5.5"),
+            ACPModelInfo(id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5"),
+            ACPModelInfo(id: "google/gemini-2.5-flash", name: "Gemini 2.5 Flash"),
+            ACPModelInfo(id: "ollama/qwen3:8b", name: "Qwen3 8B"),
+            ACPModelInfo(id: "openai/gpt-6-luna", name: "GPT-6 Luna"),
+            ACPModelInfo(id: "opencode/beam-free", name: "OpenCode Beam Free"),
+        ]
+        let ranked = rankRecommendedModels(rawAlphabetical, cliDefaultModelId: "openai/gpt-6-luna")
+        XCTAssertEqual(ranked.map(\.id), [
+            "ollama/qwen3:8b",
+            "opencode/beam-free",
+            "openai/gpt-6-luna",
+            "google/gemini-2.5-flash",
+            "anthropic/claude-sonnet-5-5",
+            "anthropic/claude-opus-5-5",
+        ])
+        XCTAssertEqual(ranked[0].tier, .free)
+        XCTAssertTrue(ranked[0].isLocal)
+        XCTAssertEqual(ranked[0].badgeText, "Local")
+        XCTAssertEqual(ranked[1].tier, .free)
+        XCTAssertFalse(ranked[1].isLocal)
+        XCTAssertEqual(ranked[1].badgeText, "Free")
+        XCTAssertEqual(ranked[2].tier, .fastIncluded)
+        XCTAssertTrue(ranked[2].isCLIDefault)
+        XCTAssertEqual(ranked[2].badgeText, "默认")
+
+        // 3. Selection resolution priority: explicit user choice is NEVER overwritten by probes or preferFreeWhenUnset.
+        XCTAssertEqual(
+            resolveEffectiveModelSelection(
+                rawAlphabetical,
+                userSelectedModelId: "my-custom/pinned-model",
+                cliDefaultModelId: "openai/gpt-6-luna",
+                preferFreeWhenUnset: true
+            ),
+            "my-custom/pinned-model",
+            "Explicit saved userSelectedModelId must never be overwritten even when unlisted"
+        )
+        XCTAssertEqual(
+            resolveEffectiveModelSelection(
+                rawAlphabetical,
+                userSelectedModelId: nil,
+                cliDefaultModelId: "openai/gpt-6-luna",
+                preferFreeWhenUnset: true
+            ),
+            "ollama/qwen3:8b"
+        )
+        XCTAssertEqual(
+            resolveEffectiveModelSelection(
+                rawAlphabetical,
+                userSelectedModelId: "",
+                cliDefaultModelId: "openai/gpt-6-luna",
+                preferFreeWhenUnset: false
+            ),
+            "openai/gpt-6-luna"
+        )
+        XCTAssertNil(
+            resolveEffectiveModelSelection(
+                rawAlphabetical,
+                userSelectedModelId: nil,
+                cliDefaultModelId: nil,
+                preferFreeWhenUnset: false
+            )
+        )
+
+        // 4. Real-time search & Free/Local quick filter.
+        let freeOnly = filterRankedModels(ranked, query: "", filter: .freeAndLocal)
+        XCTAssertEqual(freeOnly.map(\.id), ["ollama/qwen3:8b", "opencode/beam-free"])
+
+        let prefixSearch = filterRankedModels(ranked, query: "opencode/", filter: .all)
+        XCTAssertEqual(prefixSearch.map(\.id), ["opencode/beam-free"])
+
+        let multiTermSearch = filterRankedModels(ranked, query: "ANTHROPIC opus", filter: .all)
+        XCTAssertEqual(multiTermSearch.map(\.id), ["anthropic/claude-opus-5-5"])
+
+        let combinedFilter = filterRankedModels(ranked, query: "qwen", filter: .freeAndLocal)
+        XCTAssertEqual(combinedFilter.map(\.id), ["ollama/qwen3:8b"])
+
+        // 5. Grouped sections preserve 4-tier order and omit empty tiers.
+        let sections = ACPModelPickerLogic.groupedSections(from: ranked)
+        XCTAssertEqual(sections.map(\.tier), [.free, .fastIncluded, .standard, .advanced])
+        let freeSections = ACPModelPickerLogic.groupedSections(from: freeOnly)
+        XCTAssertEqual(freeSections.map(\.tier), [.free])
+
+        // 6. Pure light-theme contract on upgraded searchable Popover picker.
+        let pickerFile = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Services/Providers/ACPModelPickerRow.swift")
+        if let src = try? String(contentsOf: pickerFile, encoding: .utf8) {
+            XCTAssertTrue(src.contains(".preferredColorScheme(.light)"), "Popover must explicitly enforce light color scheme")
+            XCTAssertFalse(src.contains(".preferredColorScheme(.dark)"), "ACPModelPickerRow must never force dark scheme")
+        }
+    }
 }

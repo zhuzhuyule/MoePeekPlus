@@ -477,6 +477,9 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
 
         if let errCode = response.errorCode {
             let safeMessage = ACPErrorSanitizer.sanitize(response.errorMessage ?? "unknown")
+            if ACPError.isAuthenticationRequired(rpcCode: errCode, message: safeMessage) {
+                throw ACPError.authenticationRequired(provider: id, message: safeMessage)
+            }
             throw ACPError.handshakeFailed(
                 message: "initialize error \(errCode): \(safeMessage)"
             )
@@ -663,8 +666,10 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
         let terminalError: Error
         if let acpErr = error as? ACPError {
             terminalError = acpErr
-        } else if isRateLimitText(stderrText) {
+        } else if Self.isRateLimitText(stderrText) {
             terminalError = ACPError.rateLimited(statusCode: 429, message: stderrText)
+        } else if ACPError.isAuthenticationRequiredText(stderrText) {
+            terminalError = ACPError.authenticationRequired(provider: id, message: stderrText)
         } else if let exitStatus {
             terminalError = ACPError.processExited(code: exitStatus.code, stderr: stderrText)
         } else {
@@ -845,15 +850,22 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
         )
     }
 
-    private func mapRPCError(code: Int, message: String) -> ACPError {
+    static func mapRPCError(provider: ACPProviderID, code: Int, message: String) -> ACPError {
         let sanitized = ACPErrorSanitizer.sanitize(message)
         if code == 429 || isRateLimitText(sanitized) {
             return .rateLimited(statusCode: 429, message: sanitized)
         }
+        if ACPError.isAuthenticationRequired(rpcCode: code, message: sanitized) {
+            return .authenticationRequired(provider: provider, message: sanitized)
+        }
         return .protocolError(code: code, message: sanitized)
     }
 
-    private func isRateLimitText(_ text: String) -> Bool {
+    private func mapRPCError(code: Int, message: String) -> ACPError {
+        Self.mapRPCError(provider: id, code: code, message: message)
+    }
+
+    private static func isRateLimitText(_ text: String) -> Bool {
         let lower = text.lowercased()
         return lower.contains("429")
             || lower.contains("resource_exhausted")

@@ -243,6 +243,9 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
                             if code == "429" || clean.lowercased().contains("429") || clean.lowercased().contains("rate limit") {
                                 throw ACPError.rateLimited(statusCode: 429, message: clean)
                             }
+                            if ACPError.isAuthenticationRequired(codeString: code, message: clean) {
+                                throw ACPError.authenticationRequired(provider: providerID, message: clean)
+                            }
                             throw TranslationError.apiError(statusCode: 0, message: clean)
                         case .done:
                             break

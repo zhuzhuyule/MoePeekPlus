@@ -982,25 +982,29 @@ private struct ResizeGripView: View {
     @Environment(\.popupPanel) private var panel
     @State private var dragStartMouse: NSPoint?
     @State private var dragStartFrame: NSRect?
+    @State private var isHovering = false
 
     var body: some View {
         Canvas { context, size in
             let lineCount = 3
-            let spacing: CGFloat = 3
-            let lineWidth: CGFloat = 1
-            let totalSize = CGFloat(lineCount - 1) * spacing
+            let spacing: CGFloat = 3.5
+            let lineWidth: CGFloat = 1.25
+            let inset: CGFloat = 2
+            let strokeColor = isHovering
+                ? LightThemeTokens.activePillText.opacity(0.85)
+                : LightThemeTokens.textSecondary.opacity(0.62)
 
             for i in 0..<lineCount {
                 let offset = CGFloat(i) * spacing
-                let start = CGPoint(x: size.width - totalSize + offset, y: size.height)
-                let end = CGPoint(x: size.width, y: size.height - totalSize + offset)
+                let start = CGPoint(x: size.width - inset - CGFloat(lineCount - 1) * spacing + offset - 3, y: size.height - inset)
+                let end = CGPoint(x: size.width - inset, y: size.height - inset - CGFloat(lineCount - 1) * spacing + offset - 3)
                 var path = Path()
                 path.move(to: start)
                 path.addLine(to: end)
-                context.stroke(path, with: .color(.secondary.opacity(0.4)), lineWidth: lineWidth)
+                context.stroke(path, with: .color(strokeColor), lineWidth: lineWidth)
             }
         }
-        .frame(width: 12, height: 12)
+        .frame(width: 16, height: 16)
         .padding(4)
         .contentShape(Rectangle())
         .gesture(
@@ -1019,24 +1023,33 @@ private struct ResizeGripView: View {
                     let deltaY = mouse.y - start.y
                     panel.isUserResizing = true
 
-                    let newW = min(max(initial.width + deltaX, panel.minSize.width), panel.maxSize.width)
-                    let newH = min(max(initial.height - deltaY, panel.minSize.height), panel.maxSize.height)
-
-                    let newY = initial.maxY - newH
-                    panel.setFrame(
-                        NSRect(x: initial.origin.x, y: newY, width: newW, height: newH),
-                        display: true
+                    let visibleFrame = panel.visibleFrameForResize(referenceFrame: initial)
+                    let newFrame = PopupPanelResizeGeometry.resizedFrame(
+                        initialFrame: initial,
+                        region: .bottomRight,
+                        deltaX: deltaX,
+                        deltaY: deltaY,
+                        minSize: panel.minSize,
+                        maxSize: panel.maxSize,
+                        visibleFrame: visibleFrame
                     )
+                    if abs(newFrame.origin.x - panel.frame.origin.x) > 0.5
+                        || abs(newFrame.origin.y - panel.frame.origin.y) > 0.5
+                    {
+                        panel.suppressNextMoveSave += 1
+                    }
+                    panel.setFrame(newFrame, display: true)
                 }
                 .onEnded { _ in
                     if let panel {
-                        Defaults[.popupDefaultWidth] = Int(panel.frame.width)
-                        if let initial = dragStartFrame,
-                           abs(panel.frame.height - initial.height) > 8 {
-                            Defaults[.popupDefaultHeight] = Int(panel.frame.height)
+                        if let initial = dragStartFrame {
+                            panel.finishUserResize(region: .bottomRight, initialFrame: initial)
+                        } else {
+                            panel.isUserResizing = false
+                        }
+                        if abs(panel.frame.height - (dragStartFrame?.height ?? panel.frame.height)) > 4 {
                             panel.manualResizeGeneration = translationGeneration
                         }
-                        panel.isUserResizing = false
                         onResizeEnd()
                     }
                     dragStartMouse = nil
@@ -1045,12 +1058,9 @@ private struct ResizeGripView: View {
         )
         .onDisappear { panel?.isUserResizing = false }
         .onHover { hovering in
+            isHovering = hovering
             if hovering {
-                if #available(macOS 15.0, *) {
-                    NSCursor.frameResize(position: .bottomRight, directions: .all).set()
-                } else {
-                    NSCursor.crosshair.set()
-                }
+                PopupPanel.cursor(for: .bottomRight).set()
             } else {
                 NSCursor.arrow.set()
             }

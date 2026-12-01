@@ -293,11 +293,17 @@ actor ACPTier2StreamAdapter: UnifiedAcpAdapter {
                     case .done:
                         sawDoneEvent = true
                         continuation.yield(event)
-                    case let .error(_, message, _):
-                        if isRateLimitText(message) {
+                    case let .error(code, message, _):
+                        let clean = ACPErrorSanitizer.sanitize(message)
+                        if isRateLimitText(clean) {
                             await process.terminateGracefully()
                             record.activeProcess = nil
-                            throw ACPError.rateLimited(statusCode: 429, message: message)
+                            throw ACPError.rateLimited(statusCode: 429, message: clean)
+                        }
+                        if ACPError.isAuthenticationRequired(codeString: code, message: clean) {
+                            await process.terminateGracefully()
+                            record.activeProcess = nil
+                            throw ACPError.authenticationRequired(provider: id, message: clean)
                         }
                         continuation.yield(event)
                     default:
@@ -330,6 +336,9 @@ actor ACPTier2StreamAdapter: UnifiedAcpAdapter {
         if let exitStatus, exitStatus.code != 0 {
             if isRateLimitText(sanitizedStderr) {
                 throw ACPError.rateLimited(statusCode: 429, message: sanitizedStderr)
+            }
+            if ACPError.isAuthenticationRequiredText(sanitizedStderr) {
+                throw ACPError.authenticationRequired(provider: id, message: sanitizedStderr)
             }
             throw ACPError.processExited(code: exitStatus.code, stderr: sanitizedStderr)
         }

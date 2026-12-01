@@ -105,6 +105,7 @@ final class PopupPanel: NSPanel {
     var onPopupShortcut: ((PopupPanelShortcut) -> Bool)?
     var onCopyResultShortcut: ((Int) -> Bool)?
     var onSwapLanguagesShortcut: ((NSEvent) -> Bool)?
+    var onUserResizeEnded: ((_ region: PopupResizeRegion, _ initialFrame: NSRect, _ finalFrame: NSRect) -> Void)?
 
     /// Tracks an active child `NSPopover` (e.g. Pure OCR 原图预览) for layered `Esc` and click allowlisting.
     weak var activePopover: NSPopover?
@@ -115,6 +116,14 @@ final class PopupPanel: NSPanel {
     var suppressNextMoveSave: Int = 0
     var isUserResizing = false
     var manualResizeGeneration: Int?
+
+    // Native 8-direction border/corner drag-resize state
+    private var activeResizeRegion: PopupResizeRegion?
+    private var resizeStartMouseLocation: NSPoint?
+    private var resizeStartFrame: NSRect?
+    private var isResizeCursorActive = false
+    private weak var trackedContentView: NSView?
+    private var resizeTrackingArea: NSTrackingArea?
 
     init(contentRect: NSRect) {
         super.init(
@@ -132,8 +141,9 @@ final class PopupPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
         isReleasedWhenClosed = false
+        acceptsMouseMovedEvents = true
         minSize = CGSize(width: 280, height: 200)
-        maxSize = CGSize(width: 800, height: 800)
+        maxSize = PopupPanelResizeGeometry.defaultMaxSize
         LightThemeTokens.applyLightAppearance(to: self)
 
         contentView?.wantsLayer = true
@@ -142,6 +152,42 @@ final class PopupPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
+
+    override var contentView: NSView? {
+        didSet {
+            installResizeTrackingArea()
+        }
+    }
+
+    override func close() {
+        cancelActiveResize()
+        super.close()
+    }
+
+    override func resignKey() {
+        if activeResizeRegion != nil {
+            finishActiveResize()
+        } else {
+            resetResizeCursorIfNeeded()
+        }
+        super.resignKey()
+    }
+
+    /// Invoked by both native border/corner drag-resize and `ResizeGripView` to finish a resize session uniformly.
+    func finishUserResize(region: PopupResizeRegion, initialFrame: NSRect) {
+        isUserResizing = false
+        resetResizeCursorIfNeeded()
+        onUserResizeEnded?(region, initialFrame, frame)
+    }
+
+    /// Resolves the screen `visibleFrame` containing `referenceFrame` for geometry clamping.
+    func visibleFrameForResize(referenceFrame: NSRect) -> NSRect {
+        let targetScreen = screen
+            ?? NSScreen.screens.first(where: { $0.frame.intersects(referenceFrame) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        return targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
 
     /// Closes an open child `NSPopover` if present and returns `true` (consuming the first `Esc`).
     @discardableResult
@@ -209,12 +255,73 @@ final class PopupPanel: NSPanel {
             }
         }
 
-        if event.type == .leftMouseDown {
+        switch event.type {
+        case .mouseMoved:
+            if activeResizeRegion == nil {
+                updateResizeCursor(forWindowPoint: event.locationInWindow)
+            }
+
+        case .mouseExited:
+            if activeResizeRegion == nil {
+                resetResizeCursorIfNeeded()
+            }
+
+        case .leftMouseDown:
+            let windowBounds = NSRect(origin: .zero, size: frame.size)
+            if let region = PopupPanelResizeGeometry.hitTest(
+                pointInWindow: event.locationInWindow,
+                bounds: windowBounds
+            ) {
+                activeResizeRegion = region
+                resizeStartMouseLocation = NSEvent.mouseLocation
+                resizeStartFrame = frame
+                isUserResizing = true
+                applyResizeCursor(for: region)
+                if !isKeyWindow { makeKey() }
+                return
+            }
             if shouldStartWindowDrag(for: event) {
                 performDrag(with: event)
                 return
             }
             if !isKeyWindow { makeKey() }
+
+        case .leftMouseDragged:
+            if let region = activeResizeRegion,
+               let startMouse = resizeStartMouseLocation,
+               let startFrame = resizeStartFrame
+            {
+                let currentMouse = NSEvent.mouseLocation
+                let deltaX = currentMouse.x - startMouse.x
+                let deltaY = currentMouse.y - startMouse.y
+                let visibleFrame = visibleFrameForResize(referenceFrame: startFrame)
+                let newFrame = PopupPanelResizeGeometry.resizedFrame(
+                    initialFrame: startFrame,
+                    region: region,
+                    deltaX: deltaX,
+                    deltaY: deltaY,
+                    minSize: minSize,
+                    maxSize: maxSize,
+                    visibleFrame: visibleFrame
+                )
+                if abs(newFrame.origin.x - frame.origin.x) > 0.5
+                    || abs(newFrame.origin.y - frame.origin.y) > 0.5
+                {
+                    suppressNextMoveSave += 1
+                }
+                setFrame(newFrame, display: true)
+                applyResizeCursor(for: region)
+                return
+            }
+
+        case .leftMouseUp:
+            if activeResizeRegion != nil {
+                finishActiveResize()
+                return
+            }
+
+        default:
+            break
         }
         super.sendEvent(event)
     }
@@ -256,5 +363,82 @@ final class PopupPanel: NSPanel {
             }
         }
         return nil
+    }
+
+    // MARK: - 8-Direction Resize Tracking & Cursor Helpers
+
+    private func installResizeTrackingArea() {
+        if let oldView = trackedContentView, let oldArea = resizeTrackingArea {
+            oldView.removeTrackingArea(oldArea)
+        }
+        trackedContentView = nil
+        resizeTrackingArea = nil
+
+        guard let contentView else { return }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        contentView.addTrackingArea(area)
+        trackedContentView = contentView
+        resizeTrackingArea = area
+    }
+
+    private func finishActiveResize() {
+        let region = activeResizeRegion
+        let initialFrame = resizeStartFrame
+        activeResizeRegion = nil
+        resizeStartMouseLocation = nil
+        resizeStartFrame = nil
+        if let region, let initialFrame {
+            finishUserResize(region: region, initialFrame: initialFrame)
+        } else {
+            isUserResizing = false
+            resetResizeCursorIfNeeded()
+        }
+    }
+
+    private func cancelActiveResize() {
+        activeResizeRegion = nil
+        resizeStartMouseLocation = nil
+        resizeStartFrame = nil
+        isUserResizing = false
+        resetResizeCursorIfNeeded()
+    }
+
+    private func updateResizeCursor(forWindowPoint point: NSPoint) {
+        let windowBounds = NSRect(origin: .zero, size: frame.size)
+        if let region = PopupPanelResizeGeometry.hitTest(pointInWindow: point, bounds: windowBounds) {
+            applyResizeCursor(for: region)
+        } else {
+            resetResizeCursorIfNeeded()
+        }
+    }
+
+    private func applyResizeCursor(for region: PopupResizeRegion) {
+        Self.cursor(for: region).set()
+        isResizeCursorActive = true
+    }
+
+    private func resetResizeCursorIfNeeded() {
+        guard isResizeCursorActive else { return }
+        isResizeCursorActive = false
+        NSCursor.arrow.set()
+    }
+
+    static func cursor(for region: PopupResizeRegion) -> NSCursor {
+        let position: NSCursor.FrameResizePosition = switch region {
+        case .top: .top
+        case .bottom: .bottom
+        case .left: .left
+        case .right: .right
+        case .topLeft: .topLeft
+        case .topRight: .topRight
+        case .bottomLeft: .bottomLeft
+        case .bottomRight: .bottomRight
+        }
+        return NSCursor.frameResize(position: position, directions: .all)
     }
 }

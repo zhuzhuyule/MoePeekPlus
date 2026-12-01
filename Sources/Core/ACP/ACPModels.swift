@@ -604,9 +604,36 @@ enum ACPError: LocalizedError, Equatable, Sendable {
     case bufferLimitExceeded(stream: String, limitBytes: Int)
     case timeout(operation: String)
     case cancelled
+    case authenticationRequired(provider: ACPProviderID, message: String)
     case processExited(code: Int32, stderr: String)
     case protocolError(code: Int, message: String)
     case sessionNotFound(sessionId: String)
+
+    /// Returns `true` when `text` contains common ACP/CLI authentication-required phrases (case-insensitive).
+    static func isAuthenticationRequiredText(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("authentication required")
+            || lower.contains("provider authentication required")
+            || lower.contains("unauthenticated")
+            || lower.contains("login required")
+            || lower.contains("not authenticated")
+    }
+
+    /// Returns `true` when an ACP JSON-RPC error code/message indicates missing CLI/provider authentication.
+    static func isAuthenticationRequired(rpcCode: Int?, message: String) -> Bool {
+        if rpcCode == -32000 {
+            return true
+        }
+        return isAuthenticationRequiredText(message)
+    }
+
+    /// Returns `true` when a normalized event error code string/message indicates missing authentication.
+    static func isAuthenticationRequired(codeString: String?, message: String) -> Bool {
+        if let codeString, codeString.trimmingCharacters(in: .whitespacesAndNewlines) == "-32000" {
+            return true
+        }
+        return isAuthenticationRequiredText(message)
+    }
 
     var errorDescription: String? {
         switch self {
@@ -631,6 +658,25 @@ enum ACPError: LocalizedError, Equatable, Sendable {
             return String(localized: "本地 CLI \(operation) 超时，请检查 CLI 状态或取消后重试。")
         case .cancelled:
             return String(localized: "已取消本地 CLI 请求。")
+        case let .authenticationRequired(provider, message):
+            let clean = ACPErrorSanitizer.sanitize(message)
+            let guidance: String = switch provider {
+            case .opencode:
+                String(localized: "OpenCode 当前模型所属服务商尚未登录认证。请在终端运行 `opencode auth login` 完成服务商登录，或切换至已认证 / 带 Free 徽标的免费模型。")
+            case .gemini:
+                String(localized: "Gemini CLI 尚未登录认证。请在终端运行 `gemini` 完成 Google 账号登录。")
+            case .antigravity:
+                String(localized: "Antigravity 尚未登录认证。请打开 Antigravity 完成登录（确认账号已登录且 agy >= 1.5.1）。")
+            case .claude:
+                String(localized: "Claude Code 尚未登录认证。请在终端运行 `claude` 完成登录认证。")
+            case .codex:
+                String(localized: "Codex CLI 尚未登录认证。请在终端运行 `codex login` 完成登录认证。")
+            }
+            let envNote = String(localized: "注意：桌面应用不会继承终端 .zshrc 中的临时 API Key 环境变量，请使用 CLI 原生登录态。")
+            if clean.isEmpty {
+                return "\(guidance) \(envNote)"
+            }
+            return "\(guidance) \(envNote)（\(clean)）"
         case let .processExited(code, stderr):
             let clean = ACPErrorSanitizer.sanitize(stderr)
             return clean.isEmpty
