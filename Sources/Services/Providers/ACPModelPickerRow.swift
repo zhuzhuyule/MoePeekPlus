@@ -16,6 +16,13 @@ enum ACPModelPickerMode: Equatable, Sendable {
     case routingOverride
 }
 
+struct ACPCustomModelInputResult: Equatable, Sendable {
+    let committedModelID: String
+    let validationError: String?
+    let keepCustomExpanded: Bool
+    let shouldCommit: Bool
+}
+
 enum ACPModelPickerLogic: Sendable {
     /// Returns the selectable model list for a given ACP provider:
     /// Tier 1 uses persisted `session/new` catalog; Tier 2 uses official zero-token presets.
@@ -23,7 +30,7 @@ enum ACPModelPickerLogic: Sendable {
         for providerID: ACPProviderID,
         catalog: ACPModelCatalogCache
     ) -> [ACPModelInfo] {
-        providerID.isNativeACP ? catalog.models : providerID.presetModels
+        providerID.isNativeACP ? catalog.sanitized().models : providerID.presetModels
     }
 
     /// Computes the top default item label for the model picker.
@@ -35,10 +42,11 @@ enum ACPModelPickerLogic: Sendable {
         configuredProviderDefaultModel: String?,
         cachedCatalog: ACPModelCatalogCache
     ) -> String {
+        let sanitizedCatalog = cachedCatalog.sanitized()
         switch mode {
         case .providerSettings:
-            if let currentID = cachedCatalog.trimmedCurrentModelId {
-                let label = cachedCatalog.displayLabel(forModelID: currentID)
+            if let currentID = sanitizedCatalog.trimmedCurrentModelId {
+                let label = sanitizedCatalog.displayLabel(forModelID: currentID)
                 return "跟随 CLI 默认（\(label)）"
             }
             return "跟随 CLI 默认"
@@ -48,7 +56,7 @@ enum ACPModelPickerLogic: Sendable {
             let effectiveDefault: String
             if !configured.isEmpty {
                 effectiveDefault = configured
-            } else if let currentID = cachedCatalog.trimmedCurrentModelId {
+            } else if let currentID = sanitizedCatalog.trimmedCurrentModelId {
                 effectiveDefault = currentID
             } else {
                 effectiveDefault = "CLI 默认"
@@ -67,12 +75,11 @@ enum ACPModelPickerLogic: Sendable {
         if forceCustomMode {
             return .custom
         }
-        let trimmed = currentModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
+        if currentModelID.isEmpty {
             return .followDefault
         }
-        if availableModels.contains(where: { $0.id == trimmed }) {
-            return .model(trimmed)
+        if availableModels.contains(where: { $0.id == currentModelID }) {
+            return .model(currentModelID)
         }
         return .custom
     }
@@ -92,6 +99,39 @@ enum ACPModelPickerLogic: Sendable {
         }
     }
 
+    /// Processes a user keystroke inside the custom model ID text field:
+    /// - Always keeps custom input expanded while editing (`keepCustomExpanded == true`) so clearing
+    ///   text or matching an existing preset prefix never collapses the field mid-edit (P35-P2-01).
+    /// - Validates against `ACPModelIDValidator`; invalid values surface an inline error and NEVER
+    ///   overwrite `committedModelID` / `Defaults` (P35-P1-05).
+    static func processCustomInput(
+        _ rawInput: String,
+        committedModelID: String
+    ) -> ACPCustomModelInputResult {
+        if rawInput.isEmpty {
+            return ACPCustomModelInputResult(
+                committedModelID: "",
+                validationError: nil,
+                keepCustomExpanded: true,
+                shouldCommit: true
+            )
+        }
+        if ACPModelIDValidator.isValid(rawInput) {
+            return ACPCustomModelInputResult(
+                committedModelID: rawInput,
+                validationError: nil,
+                keepCustomExpanded: true,
+                shouldCommit: true
+            )
+        }
+        return ACPCustomModelInputResult(
+            committedModelID: committedModelID,
+            validationError: ACPModelIDValidator.validationErrorMessage(for: rawInput),
+            keepCustomExpanded: true,
+            shouldCommit: false
+        )
+    }
+
     static func pickerOptionLabel(for model: ACPModelInfo) -> String {
         model.pickerDisplayLabel
     }
@@ -106,12 +146,13 @@ enum ACPModelPickerLogic: Sendable {
             return "内置常用模型预设（零 Token），可选择「自定义模型 ID…」手输任意模型"
         }
 
-        if !catalog.isEmpty {
-            if let updatedAt = catalog.updatedAt {
+        let sanitizedCatalog = catalog.sanitized()
+        if !sanitizedCatalog.isEmpty {
+            if let updatedAt = sanitizedCatalog.updatedAt {
                 let formatted = timeFormatter?(updatedAt) ?? formatTimeHHMM(updatedAt)
-                return "已缓存 \(catalog.models.count) 个模型 · 上次刷新 \(formatted)"
+                return "已缓存 \(sanitizedCatalog.models.count) 个模型 · 上次刷新 \(formatted)"
             }
-            return "已缓存 \(catalog.models.count) 个模型"
+            return "已缓存 \(sanitizedCatalog.models.count) 个模型"
         }
 
         if isFetching {
@@ -144,6 +185,34 @@ struct ACPModelPickerRow: View {
     var onCancelFetch: (() -> Void)? = nil
 
     @State private var isCustomInputExpanded: Bool = false
+    @State private var customDraftText: String
+    @State private var validationError: String?
+
+    init(
+        providerID: ACPProviderID,
+        mode: ACPModelPickerMode,
+        modelID: Binding<String>,
+        catalog: ACPModelCatalogCache,
+        configuredProviderDefaultModel: String? = nil,
+        isFetching: Bool = false,
+        fetchError: String? = nil,
+        onRefresh: (() -> Void)? = nil,
+        onCancelFetch: (() -> Void)? = nil
+    ) {
+        self.providerID = providerID
+        self.mode = mode
+        self._modelID = modelID
+        self.catalog = catalog
+        self.configuredProviderDefaultModel = configuredProviderDefaultModel
+        self.isFetching = isFetching
+        self.fetchError = fetchError
+        self.onRefresh = onRefresh
+        self.onCancelFetch = onCancelFetch
+
+        let initialValue = modelID.wrappedValue
+        self._customDraftText = State(initialValue: initialValue)
+        self._validationError = State(initialValue: ACPModelIDValidator.validationErrorMessage(for: initialValue))
+    }
 
     private var candidateModels: [ACPModelInfo] {
         ACPModelPickerLogic.candidateModels(for: providerID, catalog: catalog)
@@ -171,8 +240,18 @@ struct ACPModelPickerRow: View {
             set: { newSelection in
                 let updated = ACPModelPickerLogic.applySelection(newSelection, currentModelID: modelID)
                 isCustomInputExpanded = updated.forceCustomMode
-                if modelID != updated.modelID {
-                    modelID = updated.modelID
+                switch newSelection {
+                case .followDefault:
+                    customDraftText = ""
+                    validationError = nil
+                    if modelID != "" { modelID = "" }
+                case let .model(id):
+                    customDraftText = id
+                    validationError = nil
+                    if modelID != id { modelID = id }
+                case .custom:
+                    customDraftText = modelID
+                    validationError = ACPModelIDValidator.validationErrorMessage(for: modelID)
                 }
             }
         )
@@ -180,9 +259,15 @@ struct ACPModelPickerRow: View {
 
     private var customTextBinding: Binding<String> {
         Binding(
-            get: { modelID },
+            get: { customDraftText },
             set: { newValue in
-                modelID = newValue
+                customDraftText = newValue
+                let outcome = ACPModelPickerLogic.processCustomInput(newValue, committedModelID: modelID)
+                isCustomInputExpanded = outcome.keepCustomExpanded
+                validationError = outcome.validationError
+                if outcome.shouldCommit, modelID != outcome.committedModelID {
+                    modelID = outcome.committedModelID
+                }
             }
         )
     }
@@ -220,18 +305,28 @@ struct ACPModelPickerRow: View {
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         .onSubmit {
-                            if modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            if customDraftText.isEmpty {
                                 isCustomInputExpanded = false
+                                validationError = nil
                             }
                         }
 
                     Button("恢复默认") {
                         modelID = ""
+                        customDraftText = ""
+                        validationError = nil
                         isCustomInputExpanded = false
                     }
                     .controlSize(.small)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(LightThemeTokens.textSecondary)
+                }
+
+                if let validationError {
+                    Text(validationError)
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.errorText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -255,6 +350,13 @@ struct ACPModelPickerRow: View {
         }
         .onChange(of: providerID) { _, _ in
             isCustomInputExpanded = false
+            customDraftText = modelID
+            validationError = ACPModelIDValidator.validationErrorMessage(for: modelID)
+        }
+        .onChange(of: modelID) { _, newValue in
+            if validationError == nil && customDraftText != newValue {
+                customDraftText = newValue
+            }
         }
     }
 
@@ -282,7 +384,7 @@ struct ACPModelPickerRow: View {
                 .help(String(localized: "通过 ACP session/new 刷新可用模型列表（零 Token）"))
 
             case .routingOverride:
-                if catalog.isEmpty {
+                if catalog.sanitized().isEmpty {
                     Button {
                         onRefresh()
                     } label: {
@@ -326,7 +428,8 @@ struct ACPRoutingModelPickerView: View {
         self.provider = provider
         self._modelOverride = modelOverride
         self.connectionManager = connectionManager
-        self._catalog = State(initialValue: Defaults[provider.cachedModelCatalogKey])
+        let initialCatalog = Defaults[provider.cachedModelCatalogKey].sanitized()
+        self._catalog = State(initialValue: initialCatalog)
         self._providerDefaultModel = State(initialValue: Defaults[provider.modelKey])
     }
 
@@ -343,9 +446,10 @@ struct ACPRoutingModelPickerView: View {
                 Task {
                     await connectionManager.fetchModelCatalog(
                         runner: {
-                            try await provider.fetchModelCatalog()
+                            try await provider.fetchModelCatalog(persistToDefaults: false)
                         },
                         onCatalogFetched: { fetched in
+                            provider.saveModelCatalog(fetched)
                             catalog = fetched
                         }
                     )
@@ -355,9 +459,26 @@ struct ACPRoutingModelPickerView: View {
                 connectionManager.cancelModelFetch()
             }
         )
+        .onAppear {
+            let current = Defaults[provider.cachedModelCatalogKey].sanitized()
+            if catalog != current {
+                catalog = current
+            }
+            if connectionManager.modelCatalog.isEmpty && !current.isEmpty {
+                connectionManager.modelCatalog = current
+                if provider.acpProviderID.isNativeACP {
+                    connectionManager.availableModels = current.models.map(\.id)
+                }
+            }
+        }
         .onReceive(Defaults.publisher(provider.cachedModelCatalogKey).map(\.newValue)) { newCatalog in
-            if catalog != newCatalog {
-                catalog = newCatalog
+            let sanitized = newCatalog.sanitized()
+            if catalog != sanitized {
+                catalog = sanitized
+                connectionManager.modelCatalog = sanitized
+                if provider.acpProviderID.isNativeACP {
+                    connectionManager.availableModels = sanitized.models.map(\.id)
+                }
             }
         }
         .onReceive(Defaults.publisher(provider.modelKey).map(\.newValue)) { newDefault in

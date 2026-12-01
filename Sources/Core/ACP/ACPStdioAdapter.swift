@@ -216,15 +216,15 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
             stateIDBySessionID[sessionInfo.sessionId] = state.stateID
 
             // Apply model selection if requested; NEVER change `mode` away from `"default"` (Guardrail B).
-            if let requestedModel = config.modelID?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !requestedModel.isEmpty,
-               requestedModel != sessionInfo.currentModelId
-            {
-                try await setConfigOption(
-                    sessionId: sessionInfo.sessionId,
-                    optionId: "model",
-                    value: requestedModel
-                )
+            if let requestedModel = config.modelID, !requestedModel.isEmpty {
+                let validatedModel = try ACPModelIDValidator.validate(requestedModel)
+                if validatedModel != sessionInfo.currentModelId {
+                    try await setConfigOption(
+                        sessionId: sessionInfo.sessionId,
+                        optionId: "model",
+                        value: validatedModel
+                    )
+                }
             }
 
             return sessionInfo
@@ -240,6 +240,9 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
             throw ACPError.complianceViolation(
                 reason: "Guardrail B forbids changing session mode to \"\(value)\"; mode must stay \"default\"."
             )
+        }
+        if optionId.lowercased() == "model" {
+            _ = try ACPModelIDValidator.validate(value)
         }
         guard let state = sessionState(for: sessionId) else {
             throw ACPError.sessionNotFound(sessionId: sessionId)
@@ -325,11 +328,11 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
             throw ACPError.sessionNotFound(sessionId: sessionId)
         }
 
-        if let requestedModel = modelId?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !requestedModel.isEmpty,
-           requestedModel != state.currentModelId
-        {
-            try await setConfigOption(sessionId: sessionId, optionId: "model", value: requestedModel)
+        if let requestedModel = modelId, !requestedModel.isEmpty {
+            let validatedModel = try ACPModelIDValidator.validate(requestedModel)
+            if validatedModel != state.currentModelId {
+                try await setConfigOption(sessionId: sessionId, optionId: "model", value: validatedModel)
+            }
         }
 
         state.activeEventContinuation = continuation
@@ -827,10 +830,16 @@ actor ACPStdioAdapter: UnifiedAcpAdapter {
             }
         }
 
+        let sanitizedCatalog = ACPModelCatalogCache(
+            models: models,
+            currentModelId: currentModelId,
+            updatedAt: nil
+        ).sanitized()
+
         return ACPSessionInfo(
             sessionId: sessionId,
-            currentModelId: currentModelId,
-            availableModels: models,
+            currentModelId: sanitizedCatalog.currentModelId,
+            availableModels: sanitizedCatalog.models,
             currentModeId: currentModeId,
             configOptions: configOptions
         )

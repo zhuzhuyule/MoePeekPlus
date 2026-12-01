@@ -88,12 +88,19 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
 
     @MainActor
     var cachedModelCatalog: ACPModelCatalogCache {
-        Defaults[cachedModelCatalogKey]
+        Defaults[cachedModelCatalogKey].sanitized()
     }
 
+    /// Persists a sanitized model catalog. Refuses to overwrite an existing non-empty cache with an empty catalog.
     @MainActor
-    func saveModelCatalog(_ catalog: ACPModelCatalogCache) {
-        Defaults[cachedModelCatalogKey] = catalog
+    @discardableResult
+    func saveModelCatalog(_ catalog: ACPModelCatalogCache) -> Bool {
+        let sanitized = catalog.sanitized()
+        if sanitized.isEmpty, !Defaults[cachedModelCatalogKey].sanitized().isEmpty {
+            return false
+        }
+        Defaults[cachedModelCatalogKey] = sanitized
+        return true
     }
 
     @MainActor
@@ -150,7 +157,7 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
         model: String
     ) -> AsyncThrowingStream<String, Error> {
         let composed = composePrompt(text: text, targetLang: targetLang)
-        let requestedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawRequestedModel = model
         let timeoutSeconds = TranslationRequestContext.timeoutIntervalOverride
         let turnTimeout: Duration = timeoutSeconds.map { .seconds($0) } ?? .seconds(900)
         let providerID = acpProviderID
@@ -182,12 +189,20 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
                 }
 
                 do {
+                    let validatedModelID: String?
+                    if rawRequestedModel.isEmpty {
+                        validatedModelID = nil
+                    } else {
+                        // Fail-closed CWE-88 validation on raw model string before resolving or spawning any CLI.
+                        validatedModelID = try ACPModelIDValidator.validate(rawRequestedModel)
+                    }
+
                     let descriptor = try await Self.resolveDescriptor(
                         providerID: providerID,
                         cachedPath: cachedPath,
                         cachedVersion: cachedVersion,
                         cachedUsable: cachedUsable,
-                        modelID: requestedModel.isEmpty ? nil : requestedModel,
+                        modelID: validatedModelID,
                         discovery: discovery
                     )
 
@@ -200,7 +215,7 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
                         cwd: cwd,
                         safetyProfile: .advisory,
                         turnTimeout: turnTimeout,
-                        modelID: requestedModel.isEmpty ? nil : requestedModel
+                        modelID: validatedModelID
                     )
                     try ACPComplianceValidator.assertCompliantSessionConfig(config)
 
@@ -210,7 +225,7 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
                     let eventStream = adapter.prompt(
                         sessionId: sessionInfo.sessionId,
                         prompt: composed.combinedPrompt,
-                        modelId: requestedModel.isEmpty ? nil : requestedModel,
+                        modelId: validatedModelID,
                         timeout: turnTimeout
                     )
 
@@ -302,7 +317,10 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
     ///   Existing cached catalog is preserved if an error is thrown.
     /// - Tier 2 (`claude` / `codex`): returns official zero-token presets directly without spawning
     ///   any subprocess or consuming tokens.
-    func fetchModelCatalog(timeout: Duration = .seconds(15)) async throws -> ACPModelCatalogCache {
+    func fetchModelCatalog(
+        timeout: Duration = .seconds(15),
+        persistToDefaults: Bool = true
+    ) async throws -> ACPModelCatalogCache {
         guard acpProviderID.isNativeACP else {
             return ACPModelCatalogCache(
                 models: acpProviderID.presetModels,
@@ -311,9 +329,15 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
             )
         }
 
+        try Task.checkCancellation()
         let discovered = await discovery.discover(acpProviderID)
-        await MainActor.run {
-            applyDiscoveryResult(discovered)
+        try Task.checkCancellation()
+
+        if persistToDefaults {
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
+                applyDiscoveryResult(discovered)
+            }
         }
         guard let descriptor = discovered.descriptor() else {
             throw ACPError.binaryNotFound(provider: acpProviderID)
@@ -326,6 +350,7 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
             )
         }
 
+        try Task.checkCancellation()
         let adapter = adapterFactory(acpProviderID)
         let cwd = try ACPProcessRunner.makeIsolatedReadOnlyCWD()
         defer { ACPProcessRunner.removeIsolatedCWD(cwd) }
@@ -340,15 +365,24 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
         try ACPComplianceValidator.assertCompliantSessionConfig(config)
 
         let info = try await adapter.openSession(config: config)
+        // Always close session cleanly to avoid leaking child processes even if cancelled mid-flight.
         await adapter.closeSession(sessionId: info.sessionId)
+
+        // Strict cancellation gate after `closeSession`: cancelled/stale fetches MUST NOT touch `Defaults`.
+        try Task.checkCancellation()
 
         let catalog = ACPModelCatalogCache(
             models: info.availableModels,
             currentModelId: info.currentModelId,
             updatedAt: Date()
-        )
-        await MainActor.run {
-            saveModelCatalog(catalog)
+        ).sanitized()
+
+        if persistToDefaults, !catalog.isEmpty {
+            try Task.checkCancellation()
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
+                saveModelCatalog(catalog)
+            }
         }
         return catalog
     }
@@ -365,6 +399,12 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
 
     // MARK: - Helpers
 
+    /// Verifies a cached executable path is absolute, NUL-free, and matches the provider's exact binary name.
+    static func isValidCachedExecutablePath(_ path: String, for providerID: ACPProviderID) -> Bool {
+        guard !path.isEmpty, path.hasPrefix("/"), !path.contains("\0") else { return false }
+        return URL(fileURLWithPath: path).lastPathComponent == providerID.binaryName
+    }
+
     private static func resolveDescriptor(
         providerID: ACPProviderID,
         cachedPath: String,
@@ -373,7 +413,7 @@ struct ACPLocalAgentProvider: ParallelModelProvider {
         modelID: String?,
         discovery: ACPDiscovery
     ) async throws -> ACPAgentDescriptor {
-        if !cachedPath.isEmpty, cachedUsable {
+        if Self.isValidCachedExecutablePath(cachedPath, for: providerID), cachedUsable {
             let parsed = ACPSemanticVersion.parse(from: cachedVersion)
             if let minVer = providerID.minimumVersion {
                 if let parsed {

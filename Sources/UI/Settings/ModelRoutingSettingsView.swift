@@ -110,6 +110,18 @@ struct ModelRoutingSettingsView: View {
                 discoveryCoordinator.triggerBackgroundDiscoveryIfNeeded()
             }
         }
+        .onChange(of: fastTarget) { _, _ in
+            cancelInactiveACPFetches()
+        }
+        .onChange(of: advancedTarget) { _, _ in
+            cancelInactiveACPFetches()
+        }
+        .onChange(of: translationTarget) { _, _ in
+            cancelInactiveACPFetches()
+        }
+        .onChange(of: translationInheritPrimary) { _, _ in
+            cancelInactiveACPFetches()
+        }
         .onDisappear {
             flushTranslationAPIKeyPersist()
             for manager in acpFetchManagers.values {
@@ -459,6 +471,16 @@ struct ModelRoutingSettingsView: View {
         }
     }
 
+    private func cancelInactiveACPFetches() {
+        ACPRoutingFetchLifecycleHelper.cancelInactiveManagers(
+            acpFetchManagers,
+            fast: fastTarget,
+            advanced: advancedTarget,
+            translation: translationTarget,
+            translationInheritsPrimary: translationInheritPrimary
+        )
+    }
+
     @ViewBuilder
     private func modelOverrideRow(
         for provider: any TranslationProvider,
@@ -638,5 +660,53 @@ struct ModelRoutingSettingsView: View {
         guard didLoadTranslationSecret, translationCustomAPIKey != lastPersistedTranslationAPIKey else { return }
         lastPersistedTranslationAPIKey = translationCustomAPIKey
         secretStore.setSecret(translationCustomAPIKey, forKey: KeychainSecretStore.translationRouteAPIKeyAccount)
+    }
+}
+
+
+// MARK: - ACP Routing Fetch Lifecycle Helper (P35-P2-02)
+
+/// Tracks which ACP providers are actively referenced across Fast / Advanced / Translation routing slots
+/// and cancels stale model-catalog fetches + error banners for providers that leave all slots.
+enum ACPRoutingFetchLifecycleHelper: Sendable {
+    static func activeACPProviderIDs(
+        fast: ModelRouteTarget?,
+        advanced: ModelRouteTarget?,
+        translation: ModelRouteTarget?,
+        translationInheritsPrimary: Bool
+    ) -> Set<ACPProviderID> {
+        var active = Set<ACPProviderID>()
+        let translationCandidate: ModelRouteTarget? = {
+            guard !translationInheritsPrimary, let translation, !translation.isCustomEndpoint else {
+                return nil
+            }
+            return translation
+        }()
+        for target in [fast, advanced, translationCandidate] {
+            guard let pid = target?.providerID else { continue }
+            if let acpID = ACPProviderID.allCases.first(where: { $0.providerRegistryID == pid }) {
+                active.insert(acpID)
+            }
+        }
+        return active
+    }
+
+    @MainActor
+    static func cancelInactiveManagers(
+        _ managers: [ACPProviderID: ACPLocalAgentConnectionManager],
+        fast: ModelRouteTarget?,
+        advanced: ModelRouteTarget?,
+        translation: ModelRouteTarget?,
+        translationInheritsPrimary: Bool
+    ) {
+        let active = activeACPProviderIDs(
+            fast: fast,
+            advanced: advanced,
+            translation: translation,
+            translationInheritsPrimary: translationInheritsPrimary
+        )
+        for (providerID, manager) in managers where !active.contains(providerID) {
+            manager.cancelModelFetch(clearError: true)
+        }
     }
 }

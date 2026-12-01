@@ -127,6 +127,9 @@ actor ACPTier2StreamAdapter: UnifiedAcpAdapter {
                 reason: "Read-only advisory mode forbids switching mode to \"\(value)\"."
             )
         }
+        if optionId.lowercased() == "model" {
+            _ = try ACPModelIDValidator.validate(value)
+        }
         guard let record = sessions[sessionId], !record.isClosed else {
             throw ACPError.sessionNotFound(sessionId: sessionId)
         }
@@ -194,8 +197,21 @@ actor ACPTier2StreamAdapter: UnifiedAcpAdapter {
             record.activeProcess = nil
         }
 
-        let effectiveModel = modelId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? record.selectedModelId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawEffectiveModel: String?
+        if let modelId, !modelId.isEmpty {
+            rawEffectiveModel = modelId
+        } else if let selected = record.selectedModelId, !selected.isEmpty {
+            rawEffectiveModel = selected
+        } else {
+            rawEffectiveModel = nil
+        }
+
+        let effectiveModel: String?
+        if let rawEffectiveModel {
+            effectiveModel = try ACPModelIDValidator.validate(rawEffectiveModel)
+        } else {
+            effectiveModel = nil
+        }
 
         let args = Self.resolvedArguments(baseArgs: record.config.agent.args, provider: record.config.agent.id, modelID: effectiveModel)
         let validatedAgent = ACPAgentDescriptor(
@@ -350,7 +366,7 @@ actor ACPTier2StreamAdapter: UnifiedAcpAdapter {
         provider: ACPProviderID,
         modelID: String?
     ) -> [String] {
-        guard let modelID, !modelID.isEmpty else { return baseArgs }
+        guard let modelID, !modelID.isEmpty, ACPModelIDValidator.isValid(modelID) else { return baseArgs }
 
         // Strip any pre-existing model flags (`--model <v>`, `--model=<v>`, `-m <v>`, `-m=<v>`)
         // so per-turn model switches override cleanly without duplicating or keeping stale values.

@@ -70,7 +70,13 @@ enum ACPProviderID: String, CaseIterable, Codable, Sendable, Hashable, Identifia
 
     /// Canonical compliant read-only (`advisory`) command-line arguments.
     func canonicalArgs(modelID: String? = nil) -> [String] {
-        let trimmedModel = modelID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Security (CWE-88): only splice `modelID` into CLI argv when it strictly passes `ACPModelIDValidator`.
+        let validatedModel: String? = {
+            guard let modelID, !modelID.isEmpty, ACPModelIDValidator.isValid(modelID) else {
+                return nil
+            }
+            return modelID
+        }()
         switch self {
         case .antigravity:
             return ["acp", "--stdio", "--disable-telemetry"]
@@ -86,8 +92,8 @@ enum ACPProviderID: String, CaseIterable, Codable, Sendable, Hashable, Identifia
                 "--tools", "",
                 "--no-session-persistence",
             ]
-            if let trimmedModel, !trimmedModel.isEmpty {
-                args.append(contentsOf: ["--model", trimmedModel])
+            if let validatedModel {
+                args.append(contentsOf: ["--model", validatedModel])
             }
             return args
         case .codex:
@@ -98,8 +104,8 @@ enum ACPProviderID: String, CaseIterable, Codable, Sendable, Hashable, Identifia
                 "--json",
                 "--skip-git-repo-check",
             ]
-            if let trimmedModel, !trimmedModel.isEmpty {
-                args.append(contentsOf: ["-m", trimmedModel])
+            if let validatedModel {
+                args.append(contentsOf: ["-m", validatedModel])
             }
             // Read prompt from stdin so sensitive text never appears in process arguments.
             args.append("-")
@@ -108,6 +114,8 @@ enum ACPProviderID: String, CaseIterable, Codable, Sendable, Hashable, Identifia
     }
 
     /// Official zero-token preset model shortcuts for Tier 2 CLIs (`claude` / `codex`).
+    /// Verified on **2026-12-01** against local `claude 2.1.312` (Anthropic active 2026 catalog)
+    /// and local `codex-cli 0.165.0` (OpenAI 2026-12 Codex CLI active catalog) without consuming tokens.
     /// Tier 1 CLIs populate models dynamically via ACP `session/new` and persist them in `ACPModelCatalogCache`.
     var presetModels: [ACPModelInfo] {
         switch self {
@@ -115,22 +123,23 @@ enum ACPProviderID: String, CaseIterable, Codable, Sendable, Hashable, Identifia
             return []
         case .claude:
             return [
-                ACPModelInfo(id: "sonnet", name: "Claude Sonnet (默认最新别名)"),
-                ACPModelInfo(id: "opus", name: "Claude Opus (最新别名)"),
-                ACPModelInfo(id: "haiku", name: "Claude Haiku (最新别名)"),
-                ACPModelInfo(id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5"),
-                ACPModelInfo(id: "claude-opus-4-1", name: "Claude Opus 4.1"),
-                ACPModelInfo(id: "claude-haiku-4-5", name: "Claude Haiku 4.5"),
+                ACPModelInfo(id: "sonnet", name: "Claude Sonnet (稳定别名)"),
+                ACPModelInfo(id: "opus", name: "Claude Opus (稳定别名)"),
+                ACPModelInfo(id: "haiku", name: "Claude Haiku (稳定别名)"),
+                ACPModelInfo(id: "fable", name: "Claude Fable (稳定别名)"),
+                ACPModelInfo(id: "claude-opus-5-5", name: "Claude Opus 5.5"),
+                ACPModelInfo(id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5"),
+                ACPModelInfo(id: "claude-haiku-5-5", name: "Claude Haiku 5.5"),
+                ACPModelInfo(id: "claude-fable-5-2", name: "Claude Fable 5.2"),
             ]
         case .codex:
             return [
-                ACPModelInfo(id: "gpt-5.3-codex", name: "GPT-5.3 Codex"),
-                ACPModelInfo(id: "gpt-5.2-codex", name: "GPT-5.2 Codex"),
-                ACPModelInfo(id: "gpt-5.1-codex", name: "GPT-5.1 Codex"),
-                ACPModelInfo(id: "gpt-5-codex", name: "GPT-5 Codex"),
-                ACPModelInfo(id: "gpt-5", name: "GPT-5"),
-                ACPModelInfo(id: "o3", name: "o3"),
-                ACPModelInfo(id: "o4-mini", name: "o4-mini"),
+                ACPModelInfo(id: "gpt-6.2-sol", name: "GPT-6.2 Sol（主力默认）"),
+                ACPModelInfo(id: "gpt-6.2-astra", name: "GPT-6.2 Astra（强推理）"),
+                ACPModelInfo(id: "gpt-6.1-sol", name: "GPT-6.1 Sol"),
+                ACPModelInfo(id: "gpt-6.1-terra", name: "GPT-6.1 Terra（均衡）"),
+                ACPModelInfo(id: "gpt-6-luna", name: "GPT-6 Luna（快速轻量）"),
+                ACPModelInfo(id: "gpt-5.6-luna", name: "GPT-5.6 Luna（API 轻量）"),
             ]
         }
     }
@@ -383,7 +392,83 @@ struct ACPModelInfo: Codable, Equatable, Hashable, Sendable, Identifiable, Defau
 }
 
 /// Persisted model catalog for an ACP CLI provider (survives Settings reopen & app relaunch).
+/// Strict fail-closed model ID whitelist validator (CWE-88 defense).
+/// Matches `^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$` strictly on the raw string (never trims first).
+enum ACPModelIDValidator: Sendable {
+    static let maxLength = 128
+
+    /// Returns `true` iff `raw` strictly matches `^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$`.
+    static func isValid(_ raw: String) -> Bool {
+        let bytes = Array(raw.utf8)
+        guard !bytes.isEmpty, bytes.count <= maxLength else { return false }
+        guard isASCIIAlphaNum(bytes[0]) else { return false }
+        for b in bytes {
+            if !isAllowedModelIDByte(b) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Validates `raw` and returns it unchanged, or throws `ACPError.complianceViolation`.
+    @discardableResult
+    static func validate(_ raw: String) throws -> String {
+        guard isValid(raw) else {
+            throw ACPError.complianceViolation(
+                reason: "Invalid model ID (must match ^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$ without leading '-', whitespace, or control chars)."
+            )
+        }
+        return raw
+    }
+
+    /// Returns a Chinese inline error message for UI display, or `nil` if empty (follow default) or valid.
+    static func validationErrorMessage(for raw: String) -> String? {
+        if raw.isEmpty {
+            return nil
+        }
+        if isValid(raw) {
+            return nil
+        }
+        if raw.hasPrefix("-") {
+            return "模型 ID 不能以「-」开头（防命令行参数注入）"
+        }
+        if raw.utf8.count > maxLength {
+            return "模型 ID 长度不能超过 \(maxLength) 个字符"
+        }
+        if raw.unicodeScalars.contains(where: { $0.value == 0 || $0.value < 0x20 || $0.value == 0x7F || CharacterSet.whitespacesAndNewlines.contains($0) }) {
+            return "模型 ID 不能包含空格、换行或控制字符"
+        }
+        return "模型 ID 仅支持以字母/数字开头，包含字母、数字及 . _ : / @ -"
+    }
+
+    private static func isASCIIAlphaNum(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) // 0-9
+            || (b >= 0x41 && b <= 0x5A) // A-Z
+            || (b >= 0x61 && b <= 0x7A) // a-z
+    }
+
+    private static func isAllowedModelIDByte(_ b: UInt8) -> Bool {
+        if isASCIIAlphaNum(b) { return true }
+        switch b {
+        case 0x2E, // .
+             0x5F, // _
+             0x3A, // :
+             0x2F, // /
+             0x40, // @
+             0x2D: // -
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// Persisted model catalog for an ACP CLI provider (survives Settings reopen & app relaunch).
 struct ACPModelCatalogCache: Codable, Equatable, Hashable, Sendable, Defaults.Serializable {
+    static let maxModelCount = 200
+    static let maxModelIDLength = ACPModelIDValidator.maxLength
+    static let maxModelNameLength = 160
+
     var models: [ACPModelInfo]
     var currentModelId: String?
     var updatedAt: Date?
@@ -401,8 +486,54 @@ struct ACPModelCatalogCache: Codable, Equatable, Hashable, Sendable, Defaults.Se
     }
 
     var trimmedCurrentModelId: String? {
-        let trimmed = currentModelId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? nil : trimmed
+        guard let currentModelId, !currentModelId.isEmpty, ACPModelIDValidator.isValid(currentModelId) else {
+            return nil
+        }
+        return currentModelId
+    }
+
+    /// Strips `\0` and control characters, trims whitespace, and caps display names at `maxModelNameLength`.
+    static func sanitizeDisplayName(_ raw: String, fallbackID: String) -> String {
+        let filteredScalars = raw.unicodeScalars.filter { scalar in
+            scalar.value != 0 && !CharacterSet.controlCharacters.contains(scalar)
+        }
+        let cleaned = String(String.UnicodeScalarView(filteredScalars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return fallbackID }
+        if cleaned.count <= maxModelNameLength {
+            return cleaned
+        }
+        return String(cleaned.prefix(maxModelNameLength))
+    }
+
+    /// Defensive bounds & sanitization: caps at 200 unique models, enforces valid `id` (<= 128 chars),
+    /// sanitizes `name` (<= 160 chars, strips `\0`/control chars), and validates `currentModelId`.
+    func sanitized() -> ACPModelCatalogCache {
+        var result: [ACPModelInfo] = []
+        result.reserveCapacity(min(models.count, Self.maxModelCount))
+        var seen = Set<String>()
+
+        for item in models {
+            if result.count >= Self.maxModelCount { break }
+            guard ACPModelIDValidator.isValid(item.id),
+                  seen.insert(item.id).inserted
+            else { continue }
+            let cleanName = Self.sanitizeDisplayName(item.name, fallbackID: item.id)
+            result.append(ACPModelInfo(id: item.id, name: cleanName))
+        }
+
+        let cleanCurrentID: String?
+        if let currentModelId, ACPModelIDValidator.isValid(currentModelId) {
+            cleanCurrentID = currentModelId
+        } else {
+            cleanCurrentID = nil
+        }
+
+        return ACPModelCatalogCache(
+            models: result,
+            currentModelId: cleanCurrentID,
+            updatedAt: updatedAt
+        )
     }
 
     func displayLabel(forModelID modelID: String) -> String {
@@ -622,8 +753,15 @@ enum ACPComplianceValidator: Sendable {
             }
         }
 
+        // 3b. Strict modelID validation (config.modelID and CLI `--model` / `-m` flags).
+        if let rawModelID = config.modelID, !rawModelID.isEmpty {
+            _ = try ACPModelIDValidator.validate(rawModelID)
+        }
+
         // 4. Provider-specific CLI flag invariants.
         let args = config.agent.args
+        try validateModelFlags(args: args, allowShortM: config.agent.id == .codex)
+
         switch config.agent.id {
         case .antigravity:
             if args.contains(where: { arg in
@@ -674,12 +812,41 @@ enum ACPComplianceValidator: Sendable {
             }
 
         case .claude:
-            let hasOutputFormatStreamJSON = hasFlagPair(args, flag: "--output-format", value: "stream-json")
-            let hasDisabledTools = hasFlagPair(args, flag: "--tools", value: "")
+            let forbiddenClaudeFlags: Set<String> = [
+                "--dangerously-skip-permissions",
+                "--allow-dangerously-skip-permissions",
+                "--permission-mode",
+                "--allowedtools",
+                "--allowed-tools",
+                "--permission-prompt-tool",
+                "--add-dir",
+            ]
+            for arg in args {
+                let lower = arg.lowercased()
+                let flagHead = lower.split(separator: "=", maxSplits: 1).first.map(String.init) ?? lower
+                if forbiddenClaudeFlags.contains(flagHead) {
+                    throw ACPError.complianceViolation(
+                        reason: "Forbidden Claude CLI privilege/permission flag `\(arg)` is blocked in read-only advisory mode."
+                    )
+                }
+            }
+
+            let toolsOccurrences = extractFlagValues(args, flags: ["--tools"])
+            guard toolsOccurrences.count == 1, toolsOccurrences[0] == "" else {
+                throw ACPError.complianceViolation(
+                    reason: "Claude Code Track B must include `--tools \"\"` exactly once with an empty value."
+                )
+            }
+
+            let outputFormatOccurrences = extractFlagValues(args, flags: ["--output-format"])
+            guard outputFormatOccurrences.count == 1, outputFormatOccurrences[0] == "stream-json" else {
+                throw ACPError.complianceViolation(
+                    reason: "Claude Code Track B must include `--output-format stream-json` exactly once."
+                )
+            }
+
             guard args.contains("-p"),
-                  hasOutputFormatStreamJSON,
                   args.contains("--verbose"),
-                  hasDisabledTools,
                   args.contains("--no-session-persistence")
             else {
                 throw ACPError.complianceViolation(
@@ -688,11 +855,50 @@ enum ACPComplianceValidator: Sendable {
             }
 
         case .codex:
-            let hasReadOnlySandbox = hasFlagPair(args, flag: "-s", value: "read-only")
-                || hasFlagPair(args, flag: "--sandbox", value: "read-only")
-                || args.contains("--sandbox=read-only")
+            let forbiddenCodexFlags: Set<String> = [
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--full-auto",
+                "--yolo",
+                "-a",
+                "--ask-for-approval",
+                "--add-dir",
+            ]
+            for arg in args {
+                let lower = arg.lowercased()
+                let flagHead = lower.split(separator: "=", maxSplits: 1).first.map(String.init) ?? lower
+                if forbiddenCodexFlags.contains(flagHead) {
+                    throw ACPError.complianceViolation(
+                        reason: "Forbidden Codex CLI privilege/sandbox bypass flag `\(arg)` is blocked in read-only advisory mode."
+                    )
+                }
+            }
+
+            // Reject `-c` / `--config` overrides attempting to alter sandbox or approval policy.
+            let configOverrides = extractFlagValues(args, flags: ["-c", "--config"])
+            for rawOverride in configOverrides {
+                guard let overrideVal = rawOverride else {
+                    throw ACPError.complianceViolation(reason: "Codex `-c`/`--config` flag missing value.")
+                }
+                let lower = overrideVal.lowercased()
+                if lower.contains("sandbox_mode")
+                    || lower.contains("approval_policy")
+                    || lower.contains("sandbox_permissions")
+                {
+                    throw ACPError.complianceViolation(
+                        reason: "Codex config override `\(overrideVal)` targeting sandbox/approval policy is forbidden."
+                    )
+                }
+            }
+
+            // Enforce `-s` / `--sandbox` appears exactly once and is strictly `read-only`.
+            let sandboxOccurrences = extractFlagValues(args, flags: ["-s", "--sandbox"])
+            guard sandboxOccurrences.count == 1, sandboxOccurrences[0] == "read-only" else {
+                throw ACPError.complianceViolation(
+                    reason: "Codex Track B must include `-s read-only` (or `--sandbox read-only`) exactly once."
+                )
+            }
+
             guard args.first == "exec" || args.contains("exec"),
-                  hasReadOnlySandbox,
                   args.contains("--ephemeral"),
                   args.contains("--json")
             else {
@@ -725,14 +931,50 @@ enum ACPComplianceValidator: Sendable {
         }
     }
 
-    private static func hasFlagPair(_ args: [String], flag: String, value: String) -> Bool {
-        for idx in args.indices where args[idx] == flag {
-            let next = args.index(after: idx)
-            if next < args.endIndex, args[next] == value {
-                return true
-            }
+    private static func validateModelFlags(args: [String], allowShortM: Bool) throws {
+        let modelFlags: Set<String> = allowShortM ? ["--model", "-m"] : ["--model"]
+        let occurrences = extractFlagValues(args, flags: modelFlags)
+        if occurrences.count > 1 {
+            throw ACPError.complianceViolation(reason: "Duplicate `--model`/`-m` flags are forbidden.")
         }
-        return false
+        for maybeValue in occurrences {
+            guard let val = maybeValue else {
+                throw ACPError.complianceViolation(reason: "Model flag missing value.")
+            }
+            _ = try ACPModelIDValidator.validate(val)
+        }
+    }
+
+    /// Extracts all values for a set of flags across both `--flag value` and `--flag=value` forms.
+    /// A `nil` element means the flag appeared at the end of `args` without a value.
+    private static func extractFlagValues(_ args: [String], flags: Set<String>) -> [String?] {
+        var values: [String?] = []
+        var idx = args.startIndex
+        while idx < args.endIndex {
+            let token = args[idx]
+            if flags.contains(token) {
+                let next = args.index(after: idx)
+                if next < args.endIndex {
+                    values.append(args[next])
+                    idx = args.index(after: next)
+                } else {
+                    values.append(nil)
+                    idx = next
+                }
+                continue
+            }
+            if let eqIdx = token.firstIndex(of: "=") {
+                let head = String(token[..<eqIdx])
+                if flags.contains(head) {
+                    let valStart = token.index(after: eqIdx)
+                    values.append(String(token[valStart...]))
+                    idx = args.index(after: idx)
+                    continue
+                }
+            }
+            idx = args.index(after: idx)
+        }
+        return values
     }
 }
 

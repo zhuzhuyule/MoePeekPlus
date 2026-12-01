@@ -37,7 +37,7 @@ struct ACPLocalAgentSettingsView: View {
         self.autoDiscoverOnAppear = autoDiscoverOnAppear ?? defaultAuto
         self.autoFetchIfCacheEmpty = autoFetchIfCacheEmpty ?? defaultAuto
 
-        let initialCatalog = Defaults[provider.cachedModelCatalogKey]
+        let initialCatalog = Defaults[provider.cachedModelCatalogKey].sanitized()
         let manager = connectionManager ?? ACPLocalAgentConnectionManager(providerID: provider.acpProviderID)
         manager.modelCatalog = initialCatalog
         if manager.availableModels.isEmpty {
@@ -202,11 +202,12 @@ struct ACPLocalAgentSettingsView: View {
             if modelText != newValue { modelText = newValue }
         }
         .onReceive(Defaults.publisher(provider.cachedModelCatalogKey).map(\.newValue)) { newCatalog in
-            if cachedCatalog != newCatalog {
-                cachedCatalog = newCatalog
-                connectionManager.modelCatalog = newCatalog
+            let sanitized = newCatalog.sanitized()
+            if cachedCatalog != sanitized {
+                cachedCatalog = sanitized
+                connectionManager.modelCatalog = sanitized
                 if provider.acpProviderID.isNativeACP {
-                    connectionManager.availableModels = newCatalog.models.map(\.id)
+                    connectionManager.availableModels = sanitized.models.map(\.id)
                 }
             }
         }
@@ -528,9 +529,10 @@ struct ACPLocalAgentSettingsView: View {
         await connectionManager.fetchModelCatalog(
             silent: silent,
             runner: {
-                try await provider.fetchModelCatalog()
+                try await provider.fetchModelCatalog(persistToDefaults: false)
             },
             onCatalogFetched: { fetched in
+                provider.saveModelCatalog(fetched)
                 cachedCatalog = fetched
             }
         )

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // MARK: - Environment Probing Abstraction (100% Mockable for Offline Unit Tests)
@@ -104,12 +105,35 @@ struct ACPDiscovery: Sendable {
     /// Returns ordered candidate directories:
     /// `~/.local/bin` -> `~/.opencode/bin` -> `/opt/homebrew/bin` -> `/usr/local/bin`
     /// -> `~/.bun/bin` -> `~/.cargo/bin` -> `~/Library/pnpm` -> `$PATH` (deduplicated).
+    /// Filters out unsafe `$PATH` directories: relative entries (`.` / `./bin`), NUL-containing paths,
+    /// shared temp roots (`/tmp`, `/private/tmp`, `/var/tmp`, `/private/var/tmp`), and existing
+    /// world-writable (`S_IWOTH`) directories. Preserves user-private `0700` temp folders and mock paths.
+    static func isSafeSearchDirectory(_ rawPath: String) -> Bool {
+        guard !rawPath.isEmpty, rawPath.hasPrefix("/"), !rawPath.contains("\0") else {
+            return false
+        }
+        let normalized = rawPath.hasSuffix("/") && rawPath.count > 1 ? String(rawPath.dropLast()) : rawPath
+        let forbiddenPrefixes = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]
+        for prefix in forbiddenPrefixes {
+            if normalized == prefix || normalized.hasPrefix(prefix + "/") {
+                return false
+            }
+        }
+        var statBuf = stat()
+        if stat(normalized, &statBuf) == 0 {
+            if (statBuf.st_mode & S_IWOTH) != 0 {
+                return false
+            }
+        }
+        return true
+    }
+
     func orderedSearchDirectories() -> [String] {
         let nativeDirs = ACPProcessRunner.nativeSearchDirectories(homeDirectory: probe.homeDirectory)
         let pathDirs = probe.pathEnvironment
             .split(separator: ":")
             .map(String.init)
-            .filter { !$0.isEmpty }
+            .filter { Self.isSafeSearchDirectory($0) }
 
         var seen = Set<String>()
         var result: [String] = []
@@ -135,13 +159,14 @@ struct ACPDiscovery: Sendable {
             }
         }
 
-        // Detect PATH shadowing: compare first executable in `$PATH` against preferred native binary.
+        // Detect PATH shadowing: compare first executable in safe `$PATH` entries against preferred native binary.
         var firstInPATH: String?
         for rawDir in probe.pathEnvironment.split(separator: ":") {
-            let dir = rawDir.hasSuffix("/") && rawDir.count > 1
-                ? String(rawDir.dropLast())
-                : String(rawDir)
-            guard !dir.isEmpty else { continue }
+            let rawString = String(rawDir)
+            guard Self.isSafeSearchDirectory(rawString) else { continue }
+            let dir = rawString.hasSuffix("/") && rawString.count > 1
+                ? String(rawString.dropLast())
+                : rawString
             let candidate = "\(dir)/\(binaryName)"
             if probe.isExecutableFile(atPath: candidate) {
                 firstInPATH = candidate

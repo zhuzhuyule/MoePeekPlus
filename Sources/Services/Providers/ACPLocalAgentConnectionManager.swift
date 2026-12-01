@@ -191,9 +191,20 @@ final class ACPLocalAgentConnectionManager {
                 try Task.checkCancellation()
                 guard let self, self.fetchToken == token else { return }
 
-                self.modelCatalog = catalog
-                self.availableModels = catalog.models.map(\.id)
-                onCatalogFetched?(catalog)
+                let sanitized = catalog.sanitized()
+                if sanitized.isEmpty {
+                    // Never overwrite an existing non-empty catalog with an empty response.
+                    if !self.modelCatalog.isEmpty {
+                        self.modelFetchError = "CLI 未返回可用模型列表，已保留上次缓存"
+                    } else if !silent {
+                        self.modelFetchError = "CLI 未返回可用模型列表，可选择「自定义模型 ID…」手动输入"
+                    }
+                    return
+                }
+
+                self.modelCatalog = sanitized
+                self.availableModels = sanitized.models.map(\.id)
+                onCatalogFetched?(sanitized)
             } catch is CancellationError {
                 return
             } catch let urlError as URLError where urlError.code == .cancelled {
@@ -222,11 +233,14 @@ final class ACPLocalAgentConnectionManager {
     }
 
     /// Cancels only the active model-list fetch without interrupting discovery or handshake checks.
-    func cancelModelFetch() {
+    func cancelModelFetch(clearError: Bool = false) {
         fetchTask?.cancel()
         fetchTask = nil
         fetchToken &+= 1
         isFetchingModels = false
+        if clearError {
+            modelFetchError = nil
+        }
     }
 
     func testConnection(runner: @escaping ProbeRunner) async {

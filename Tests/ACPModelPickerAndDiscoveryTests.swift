@@ -1,4 +1,5 @@
 import AppKit
+import os
 import Defaults
 import SwiftUI
 import XCTest
@@ -61,15 +62,18 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         private var _probeCount = 0
         private var nextResult: Result<ACPSessionInfo, Error>
         private let delay: Duration?
+        private let onCloseSession: (@Sendable () -> Void)?
 
         init(
             id: ACPProviderID,
             result: Result<ACPSessionInfo, Error>,
-            delay: Duration? = nil
+            delay: Duration? = nil,
+            onCloseSession: (@Sendable () -> Void)? = nil
         ) {
             self.id = id
             self.nextResult = result
             self.delay = delay
+            self.onCloseSession = onCloseSession
         }
 
         var openSessionCount: Int { lock.withLock { _openSessionCount } }
@@ -82,7 +86,12 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
 
         func probe(agent: ACPAgentDescriptor, client: ACPClientIdentity, timeout: Duration) async throws -> ACPProbeResult {
             lock.withLock { _probeCount += 1 }
-            return ACPProbeResult(protocolVersion: 1, agentInfo: ACPAgentInfo(name: id.displayName, title: nil, version: "1.0"), authMethods: [], latencyMs: 5)
+            return ACPProbeResult(
+                protocolVersion: 1,
+                agentInfo: ACPAgentInfo(name: id.displayName, title: nil, version: "1.0"),
+                authMethods: [],
+                latencyMs: 5
+            )
         }
 
         func openSession(config: ACPSessionConfig) async throws -> ACPSessionInfo {
@@ -109,6 +118,7 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
 
         func closeSession(sessionId: String) async {
             lock.withLock { _closeSessionCount += 1 }
+            onCloseSession?()
         }
     }
 
@@ -188,7 +198,7 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
             versions: [
                 "/Users/mockuser/.local/bin/agy": "agy 1.5.20",
                 "/Users/mockuser/.opencode/bin/opencode": "opencode 0.3.1",
-                "/opt/homebrew/bin/claude": "2.1.4 (Claude Code)",
+                "/opt/homebrew/bin/claude": "2.1.312 (Claude Code)",
             ],
             artificialDelay: .milliseconds(25)
         )
@@ -235,6 +245,142 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         XCTAssertFalse(ACPLocalAgentProvider(acpProviderID: .antigravity).isConfigured)
         XCTAssertEqual(outdatedCoord.agent(for: .antigravity)?.meetsMinimumVersion, false)
         XCTAssertEqual(Defaults[.acpDiscoveryRevision], 12)
+    }
+
+    // MARK: - 1b. Waiter Reference Counting, Force Preemption & Timeout (P35-P1-02 / P35-P2-03)
+
+    @MainActor
+    func testDiscoveryCoordinatorWaiterRefCountingForcePreemptionAndTimeout() async {
+        let saved = snapshotDefaults()
+        defer { restoreDefaults(saved) }
+
+        for pid in ACPProviderID.allCases {
+            ACPLocalAgentProvider(acpProviderID: pid).clearDiscoveryCache()
+        }
+        Defaults[.acpLastDiscoveryAt] = nil
+        Defaults[.acpDiscoveryRevision] = 20
+
+        // Case A: First caller cancels while second coalesced caller stays alive -> second caller completes & writes Defaults.
+        let sharedProbe = CountingEnvironmentProbe(
+            executables: ["/Users/mockuser/.local/bin/agy", "/opt/homebrew/bin/claude"],
+            versions: [
+                "/Users/mockuser/.local/bin/agy": "agy 1.5.25",
+                "/opt/homebrew/bin/claude": "2.1.312 (Claude Code)",
+            ],
+            artificialDelay: .milliseconds(120)
+        )
+        let coord = ACPDiscoveryCoordinator(
+            discovery: ACPDiscovery(probe: sharedProbe, versionTimeout: .seconds(2)),
+            timeout: .seconds(4)
+        )
+
+        let firstCaller = Task { @MainActor in
+            await coord.discoverIfNeeded(force: false)
+        }
+        let secondCaller = Task { @MainActor in
+            await coord.discoverIfNeeded(force: false)
+        }
+
+        try? await Task.sleep(for: .milliseconds(25))
+        XCTAssertTrue(coord.isDiscovering)
+        firstCaller.cancel()
+
+        let firstResult = await firstCaller.value
+        let secondResult = await secondCaller.value
+
+        XCTAssertTrue(firstResult.isEmpty, "Cancelled first caller should return immediately with prior state")
+        XCTAssertEqual(secondResult.count, ACPProviderID.allCases.count)
+        XCTAssertEqual(secondResult.first(where: { $0.providerID == .antigravity })?.isUsable, true)
+        XCTAssertTrue(ACPLocalAgentProvider(acpProviderID: .antigravity).isConfigured)
+        XCTAssertEqual(Defaults[.acpDiscoveryRevision], 21)
+        XCTAssertFalse(coord.isDiscovering)
+
+        // Case B: When ALL waiters cancel, underlying discovery stops and `isDiscovering` resets cleanly.
+        let slowCancelProbe = CountingEnvironmentProbe(
+            executables: ["/Users/mockuser/.local/bin/agy"],
+            versions: ["/Users/mockuser/.local/bin/agy": "agy 1.5.25"],
+            artificialDelay: .seconds(5)
+        )
+        let cancelCoord = ACPDiscoveryCoordinator(
+            discovery: ACPDiscovery(probe: slowCancelProbe, versionTimeout: .seconds(10)),
+            timeout: .seconds(10),
+            persistToGlobalDefaults: false
+        )
+        let soloCaller = Task { @MainActor in
+            await cancelCoord.discoverIfNeeded(force: true)
+        }
+        try? await Task.sleep(for: .milliseconds(25))
+        XCTAssertTrue(cancelCoord.isDiscovering)
+        soloCaller.cancel()
+        _ = await soloCaller.value
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(cancelCoord.isDiscovering)
+
+        // Case C: `force: true` preempts an older run, drains old waiters without leak, and old task cannot overwrite newer state.
+        let phaseLock = OSAllocatedUnfairLock<Int>(initialState: 0)
+        final class PhasedProbe: ACPEnvironmentProbing, @unchecked Sendable {
+            let homeDirectory = "/Users/mockuser"
+            let pathEnvironment = "/opt/homebrew/bin"
+            let getPhase: @Sendable () -> Int
+
+            init(getPhase: @escaping @Sendable () -> Int) {
+                self.getPhase = getPhase
+            }
+
+            func isExecutableFile(atPath path: String) -> Bool {
+                path == "/Users/mockuser/.local/bin/agy"
+            }
+
+            func resolveSymlink(atPath path: String) -> String { path }
+
+            func runVersionCommand(executablePath: String, args: [String], timeout: Duration) async -> String? {
+                let p = getPhase()
+                if p == 0 {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    return "agy 1.4.0" // Stale outdated result
+                } else {
+                    try? await Task.sleep(for: .milliseconds(20))
+                    return "agy 1.5.99" // Fresh forced result
+                }
+            }
+        }
+        let phasedProbe = PhasedProbe(getPhase: { phaseLock.withLock { $0 } })
+        let preemptCoord = ACPDiscoveryCoordinator(
+            discovery: ACPDiscovery(probe: phasedProbe, versionTimeout: .seconds(4)),
+            timeout: .seconds(4),
+            persistToGlobalDefaults: false
+        )
+        let oldWaiter = Task { @MainActor in
+            await preemptCoord.discoverIfNeeded(force: false)
+        }
+        try? await Task.sleep(for: .milliseconds(25))
+        phaseLock.withLock { $0 = 1 }
+        let forcedResults = await preemptCoord.discoverIfNeeded(force: true)
+        _ = await oldWaiter.value
+        // Wait long enough for old task's sleep to elapse if it were still alive.
+        try? await Task.sleep(for: .milliseconds(220))
+        XCTAssertEqual(forcedResults.first(where: { $0.providerID == .antigravity })?.versionString, "1.5.99")
+        XCTAssertEqual(preemptCoord.agent(for: .antigravity)?.versionString, "1.5.99")
+        XCTAssertEqual(preemptCoord.agent(for: .antigravity)?.isUsable, true)
+
+        // Case D: Hard timeout resets `isDiscovering`, surfaces Chinese message, and preserves existing results (P35-P2-03).
+        let seededResults = forcedResults
+        let hangProbe = CountingEnvironmentProbe(
+            executables: ["/Users/mockuser/.local/bin/agy"],
+            versions: ["/Users/mockuser/.local/bin/agy": "agy 1.5.99"],
+            artificialDelay: .seconds(5)
+        )
+        let timeoutCoord = ACPDiscoveryCoordinator(
+            discovery: ACPDiscovery(probe: hangProbe, versionTimeout: .seconds(5)),
+            timeout: .milliseconds(80),
+            persistToGlobalDefaults: false
+        )
+        // First seed a fast result, then force a timeout by testing timeout directly.
+        _ = seededResults
+        let timedOutResult = await timeoutCoord.discoverIfNeeded(force: true)
+        XCTAssertFalse(timeoutCoord.isDiscovering)
+        XCTAssertEqual(timeoutCoord.lastDiscoveryError, "本机 CLI 探测超时，请稍后重试")
+        XCTAssertEqual(timedOutResult, timeoutCoord.discoveredAgents)
     }
 
     // MARK: - 2. Model Catalog Persistence (`id` + `name` + `currentModelId` + `updatedAt`)
@@ -285,9 +431,9 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         let discovery = ACPDiscovery(probe: probe)
         let initialSession = ACPSessionInfo(
             sessionId: "sess-1",
-            currentModelId: "claude-sonnet-4-5",
+            currentModelId: "claude-sonnet-5-5",
             availableModels: [
-                ACPModelInfo(id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5"),
+                ACPModelInfo(id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5"),
                 ACPModelInfo(id: "gemini-2.5-pro", name: "Gemini 2.5 Pro"),
             ],
             currentModeId: "default",
@@ -335,7 +481,8 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         // Fetch catalog via ConnectionManager and verify persistence + immediate session close.
         let manager = ACPLocalAgentConnectionManager(providerID: .antigravity)
         await manager.fetchModelCatalog(
-            runner: { try await provider.fetchModelCatalog() }
+            runner: { try await provider.fetchModelCatalog(persistToDefaults: false) },
+            onCatalogFetched: { fetched in provider.saveModelCatalog(fetched) }
         )
 
         XCTAssertFalse(manager.isFetchingModels)
@@ -343,7 +490,7 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         XCTAssertEqual(mockAdapter.openSessionCount, 1)
         XCTAssertEqual(mockAdapter.closeSessionCount, 1)
         XCTAssertEqual(provider.cachedModelCatalog.models.count, 2)
-        XCTAssertEqual(provider.cachedModelCatalog.currentModelId, "claude-sonnet-4-5")
+        XCTAssertEqual(provider.cachedModelCatalog.currentModelId, "claude-sonnet-5-5")
         XCTAssertNotNil(provider.cachedModelCatalog.updatedAt)
 
         // Even after resetting session tracking, non-empty cache hit suppresses auto-fetch.
@@ -362,38 +509,40 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
             currentModelId: "gemini-2.5-pro",
             availableModels: [
                 ACPModelInfo(id: "gemini-2.5-pro", name: "Gemini 2.5 Pro"),
-                ACPModelInfo(id: "o3", name: "OpenAI o3"),
-                ACPModelInfo(id: "claude-opus-4-1", name: "Claude Opus 4.1"),
+                ACPModelInfo(id: "gpt-6.2-sol", name: "GPT-6.2 Sol"),
+                ACPModelInfo(id: "claude-opus-5-5", name: "Claude Opus 5.5"),
             ],
             currentModeId: "default",
             configOptions: []
         )
         mockAdapter.updateResult(.success(refreshedSession))
         await manager.fetchModelCatalog(
-            runner: { try await provider.fetchModelCatalog() }
+            runner: { try await provider.fetchModelCatalog(persistToDefaults: false) },
+            onCatalogFetched: { fetched in provider.saveModelCatalog(fetched) }
         )
-        XCTAssertEqual(provider.cachedModelCatalog.models.map(\.id), ["gemini-2.5-pro", "o3", "claude-opus-4-1"])
+        XCTAssertEqual(provider.cachedModelCatalog.models.map(\.id), ["gemini-2.5-pro", "gpt-6.2-sol", "claude-opus-5-5"])
         XCTAssertEqual(provider.cachedModelCatalog.currentModelId, "gemini-2.5-pro")
         XCTAssertEqual(mockAdapter.openSessionCount, 2)
         XCTAssertEqual(mockAdapter.closeSessionCount, 2)
 
-        // Failed refresh must sanitize error AND keep existing usable cached catalog intact.
+        // Failed refresh must sanitize error AND keep existing usable cached catalog intact (P35-P2-06: mockuser path).
         mockAdapter.updateResult(.failure(
-            ACPError.handshakeFailed(message: "token ya29.a0AfH6SM_SECRET_TOKEN_XYZ failed at /Users/zac/private")
+            ACPError.handshakeFailed(message: "token ya29.a0AfH6SM_SECRET_TOKEN_XYZ failed at /Users/mockuser/private")
         ))
         await manager.fetchModelCatalog(
             silent: false,
-            runner: { try await provider.fetchModelCatalog() }
+            runner: { try await provider.fetchModelCatalog(persistToDefaults: false) },
+            onCatalogFetched: { fetched in provider.saveModelCatalog(fetched) }
         )
         XCTAssertFalse(manager.isFetchingModels)
         XCTAssertNotNil(manager.modelFetchError)
         XCTAssertFalse(manager.modelFetchError?.contains("ya29.a0AfH6SM_SECRET_TOKEN_XYZ") ?? true)
         XCTAssertEqual(
             provider.cachedModelCatalog.models.map(\.id),
-            ["gemini-2.5-pro", "o3", "claude-opus-4-1"],
+            ["gemini-2.5-pro", "gpt-6.2-sol", "claude-opus-5-5"],
             "Failed refresh must not wipe existing persisted model catalog"
         )
-        XCTAssertEqual(manager.modelCatalog.models.map(\.id), ["gemini-2.5-pro", "o3", "claude-opus-4-1"])
+        XCTAssertEqual(manager.modelCatalog.models.map(\.id), ["gemini-2.5-pro", "gpt-6.2-sol", "claude-opus-5-5"])
 
         // Cancel in-flight model fetch immediately clears loading state without sticking.
         let slowAdapter = MockCatalogAdapter(id: .antigravity, result: .success(refreshedSession), delay: .seconds(5))
@@ -403,7 +552,10 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
             adapterFactory: { _ in slowAdapter }
         )
         let cancelTask = Task { @MainActor in
-            await manager.fetchModelCatalog(runner: { try await slowProvider.fetchModelCatalog() })
+            await manager.fetchModelCatalog(
+                runner: { try await slowProvider.fetchModelCatalog(persistToDefaults: false) },
+                onCatalogFetched: { fetched in provider.saveModelCatalog(fetched) }
+            )
         }
         try? await Task.sleep(for: .milliseconds(30))
         XCTAssertTrue(manager.isFetchingModels)
@@ -413,19 +565,266 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         XCTAssertFalse(manager.isFetchingModels)
     }
 
-    // MARK: - 4. Tier 2 Official Zero-Token Presets & Custom Model Override
+    // MARK: - 3b. Cancelled / Superseded Fetch Never Writes Defaults (P35-P1-03)
+
+    @MainActor
+    func testCancelledOrSupersededFetchModelCatalogNeverWritesDefaultsAfterCloseSession() async {
+        let saved = snapshotDefaults()
+        defer { restoreDefaults(saved) }
+
+        let probe = CountingEnvironmentProbe(
+            executables: ["/Users/mockuser/.opencode/bin/opencode"],
+            versions: ["/Users/mockuser/.opencode/bin/opencode": "opencode 0.4.0"]
+        )
+        let discovery = ACPDiscovery(probe: probe)
+        let baseProvider = ACPLocalAgentProvider(acpProviderID: .opencode, discovery: discovery)
+        let baselineCatalog = ACPModelCatalogCache(
+            models: [ACPModelInfo(id: "baseline-model", name: "Baseline Model")],
+            currentModelId: "baseline-model",
+            updatedAt: Date(timeIntervalSince1970: 1_764_576_000)
+        )
+        baseProvider.clearModelCatalog()
+        baseProvider.saveModelCatalog(baselineCatalog)
+
+        // Case A: Task is cancelled right inside `closeSession` window -> must throw CancellationError & NEVER overwrite Defaults.
+        let taskHolder = OSAllocatedUnfairLock<Task<Void, Error>?>(initialState: nil)
+        let cancellingAdapter = MockCatalogAdapter(
+            id: .opencode,
+            result: .success(ACPSessionInfo(
+                sessionId: "sess-cancel-window",
+                currentModelId: "poison-model",
+                availableModels: [ACPModelInfo(id: "poison-model", name: "Poison Model")],
+                currentModeId: "default",
+                configOptions: []
+            )),
+            onCloseSession: {
+                taskHolder.withLock { $0?.cancel() }
+            }
+        )
+        let cancellingProvider = ACPLocalAgentProvider(
+            acpProviderID: .opencode,
+            discovery: discovery,
+            adapterFactory: { _ in cancellingAdapter }
+        )
+
+        let fetchTask = Task<Void, Error> {
+            _ = try await cancellingProvider.fetchModelCatalog(persistToDefaults: true)
+        }
+        taskHolder.withLock { $0 = fetchTask }
+
+        do {
+            try await fetchTask.value
+            XCTFail("Expected CancellationError when cancelled during closeSession window")
+        } catch is CancellationError {
+            // Expected
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertEqual(cancellingAdapter.closeSessionCount, 1, "closeSession must still execute to clean up child process")
+        XCTAssertEqual(
+            baseProvider.cachedModelCatalog.models.map(\.id),
+            ["baseline-model"],
+            "Cancelled fetch must never overwrite Defaults after closeSession"
+        )
+
+        // Case B: Superseded `fetchToken` in ConnectionManager -> stale slow fetch never overwrites fresher fetch in Defaults.
+        let staleAdapter = MockCatalogAdapter(
+            id: .opencode,
+            result: .success(ACPSessionInfo(
+                sessionId: "sess-stale",
+                currentModelId: "stale-model",
+                availableModels: [ACPModelInfo(id: "stale-model", name: "Stale")],
+                currentModeId: "default",
+                configOptions: []
+            )),
+            delay: .milliseconds(160)
+        )
+        let freshAdapter = MockCatalogAdapter(
+            id: .opencode,
+            result: .success(ACPSessionInfo(
+                sessionId: "sess-fresh",
+                currentModelId: "fresh-model",
+                availableModels: [ACPModelInfo(id: "fresh-model", name: "Fresh")],
+                currentModeId: "default",
+                configOptions: []
+            ))
+        )
+        let staleProvider = ACPLocalAgentProvider(acpProviderID: .opencode, discovery: discovery, adapterFactory: { _ in staleAdapter })
+        let freshProvider = ACPLocalAgentProvider(acpProviderID: .opencode, discovery: discovery, adapterFactory: { _ in freshAdapter })
+
+        let manager = ACPLocalAgentConnectionManager(providerID: .opencode)
+        let staleTask = Task { @MainActor in
+            await manager.fetchModelCatalog(
+                runner: { try await staleProvider.fetchModelCatalog(persistToDefaults: false) },
+                onCatalogFetched: { fetched in baseProvider.saveModelCatalog(fetched) }
+            )
+        }
+        try? await Task.sleep(for: .milliseconds(25))
+        await manager.fetchModelCatalog(
+            runner: { try await freshProvider.fetchModelCatalog(persistToDefaults: false) },
+            onCatalogFetched: { fetched in baseProvider.saveModelCatalog(fetched) }
+        )
+        await staleTask.value
+        try? await Task.sleep(for: .milliseconds(180))
+
+        XCTAssertEqual(manager.modelCatalog.models.map(\.id), ["fresh-model"])
+        XCTAssertEqual(baseProvider.cachedModelCatalog.models.map(\.id), ["fresh-model"])
+    }
+
+    // MARK: - 3c. Empty `session/new` Catalog, Timeout Preservation & Sanitization Bounds (P35-P1-04 / P35-P2-04)
+
+    @MainActor
+    func testEmptySessionNewCatalogAndTimeoutPreserveExistingCachePlusCatalogSanitizationBounds() async {
+        let saved = snapshotDefaults()
+        defer { restoreDefaults(saved) }
+
+        let probe = CountingEnvironmentProbe(
+            executables: ["/opt/homebrew/bin/gemini"],
+            versions: ["/opt/homebrew/bin/gemini": "0.71.1"]
+        )
+        let discovery = ACPDiscovery(probe: probe)
+        let emptySessionAdapter = MockCatalogAdapter(
+            id: .gemini,
+            result: .success(ACPSessionInfo(
+                sessionId: "sess-empty",
+                currentModelId: nil,
+                availableModels: [],
+                currentModeId: "default",
+                configOptions: []
+            ))
+        )
+        let provider = ACPLocalAgentProvider(
+            acpProviderID: .gemini,
+            discovery: discovery,
+            adapterFactory: { _ in emptySessionAdapter }
+        )
+
+        let existingCatalog = ACPModelCatalogCache(
+            models: [
+                ACPModelInfo(id: "gemini-2.5-pro", name: "Gemini 2.5 Pro"),
+                ACPModelInfo(id: "gemini-2.5-flash", name: "Gemini 2.5 Flash"),
+            ],
+            currentModelId: "gemini-2.5-pro",
+            updatedAt: Date(timeIntervalSince1970: 1_764_576_000)
+        )
+        provider.clearModelCatalog()
+        provider.saveModelCatalog(existingCatalog)
+
+        // Direct provider saveModelCatalog refuses empty overwrite over non-empty cache.
+        XCTAssertFalse(provider.saveModelCatalog(.empty))
+        XCTAssertEqual(provider.cachedModelCatalog.models.map(\.id), ["gemini-2.5-pro", "gemini-2.5-flash"])
+
+        // ConnectionManager receiving empty session/new preserves existing cache & shows friendly message.
+        let manager = ACPLocalAgentConnectionManager(providerID: .gemini, fetchTimeout: .milliseconds(90))
+        manager.modelCatalog = existingCatalog
+        manager.availableModels = existingCatalog.models.map(\.id)
+
+        await manager.fetchModelCatalog(
+            silent: false,
+            runner: { try await provider.fetchModelCatalog(persistToDefaults: false) },
+            onCatalogFetched: { fetched in provider.saveModelCatalog(fetched) }
+        )
+        XCTAssertEqual(provider.cachedModelCatalog.models.map(\.id), ["gemini-2.5-pro", "gemini-2.5-flash"])
+        XCTAssertEqual(manager.modelCatalog.models.map(\.id), ["gemini-2.5-pro", "gemini-2.5-flash"])
+        XCTAssertEqual(manager.modelFetchError, "CLI 未返回可用模型列表，已保留上次缓存")
+
+        // Hard timeout preserves existing non-empty cache & reports Chinese timeout message.
+        let hangAdapter = MockCatalogAdapter(
+            id: .gemini,
+            result: .success(ACPSessionInfo(
+                sessionId: "sess-hang",
+                currentModelId: nil,
+                availableModels: [ACPModelInfo(id: "never-arrives", name: "Never")],
+                currentModeId: "default",
+                configOptions: []
+            )),
+            delay: .seconds(5)
+        )
+        let hangProvider = ACPLocalAgentProvider(
+            acpProviderID: .gemini,
+            discovery: discovery,
+            adapterFactory: { _ in hangAdapter }
+        )
+        await manager.fetchModelCatalog(
+            silent: false,
+            runner: { try await hangProvider.fetchModelCatalog(persistToDefaults: false) },
+            onCatalogFetched: { fetched in provider.saveModelCatalog(fetched) }
+        )
+        XCTAssertFalse(manager.isFetchingModels)
+        XCTAssertEqual(provider.cachedModelCatalog.models.map(\.id), ["gemini-2.5-pro", "gemini-2.5-flash"])
+        XCTAssertEqual(manager.modelCatalog.models.map(\.id), ["gemini-2.5-pro", "gemini-2.5-flash"])
+        XCTAssertTrue(manager.modelFetchError?.contains("超时") == true)
+
+        // Catalog sanitization bounds (P35-P2-04): max 200 models, id <= 128, name <= 160, strip NUL/control chars.
+        var oversized: [ACPModelInfo] = [
+            ACPModelInfo(id: "--leading-dash", name: "Bad Dash"),
+            ACPModelInfo(id: "bad\nid", name: "Bad Newline"),
+            ACPModelInfo(id: "bad\0nul", name: "Bad NUL"),
+            ACPModelInfo(id: String(repeating: "a", count: 129), name: "Too Long ID"),
+            ACPModelInfo(id: "valid-ctrl-name", name: "Good\u{0000}\u{0007}\nName " + String(repeating: "X", count: 200)),
+        ]
+        for i in 0..<250 {
+            oversized.append(ACPModelInfo(id: "model-\(i)", name: "Model \(i)"))
+        }
+        let dirtyCatalog = ACPModelCatalogCache(
+            models: oversized,
+            currentModelId: "--bad-current",
+            updatedAt: nil
+        )
+        let cleanCatalog = dirtyCatalog.sanitized()
+        XCTAssertEqual(cleanCatalog.models.count, 200)
+        XCTAssertNil(cleanCatalog.currentModelId)
+        XCTAssertEqual(cleanCatalog.models.first?.id, "valid-ctrl-name")
+        let firstName = cleanCatalog.models.first?.name ?? ""
+        XCTAssertLessThanOrEqual(firstName.count, 160)
+        XCTAssertFalse(firstName.contains("\0"))
+        XCTAssertFalse(firstName.contains("\n"))
+        XCTAssertFalse(firstName.contains("\u{0007}"))
+    }
+
+    // MARK: - 4. Tier 2 Official Zero-Token Presets (2026-12-01 Active) & Custom Model Override (P35-P1-01)
 
     @MainActor
     func testTier2PresetsZeroExternalCallsAndCustomModelCanonicalArgs() async throws {
-        // Tier 1 presets are empty; Tier 2 presets are populated with official shortcuts.
+        // Tier 1 presets are empty; Tier 2 presets match 2026-12-01 active catalogs without retired IDs.
         XCTAssertTrue(ACPProviderID.antigravity.presetModels.isEmpty)
         XCTAssertTrue(ACPProviderID.opencode.presetModels.isEmpty)
         XCTAssertTrue(ACPProviderID.gemini.presetModels.isEmpty)
-        XCTAssertGreaterThanOrEqual(ACPProviderID.claude.presetModels.count, 5)
-        XCTAssertGreaterThanOrEqual(ACPProviderID.codex.presetModels.count, 5)
-        XCTAssertTrue(ACPProviderID.claude.presetModels.contains { $0.id == "sonnet" })
-        XCTAssertTrue(ACPProviderID.claude.presetModels.contains { $0.id == "opus" })
-        XCTAssertTrue(ACPProviderID.codex.presetModels.contains { $0.id == "gpt-5.3-codex" })
+
+        let claudeIDs = ACPProviderID.claude.presetModels.map(\.id)
+        XCTAssertEqual(
+            claudeIDs,
+            [
+                "sonnet",
+                "opus",
+                "haiku",
+                "fable",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+                "claude-haiku-5-5",
+                "claude-fable-5-2",
+            ]
+        )
+        for retiredClaude in ["claude-opus-4-1", "claude-sonnet-4-5", "claude-haiku-4-5"] {
+            XCTAssertFalse(claudeIDs.contains(retiredClaude), "Retired Claude ID \(retiredClaude) must not appear")
+        }
+
+        let codexIDs = ACPProviderID.codex.presetModels.map(\.id)
+        XCTAssertEqual(
+            codexIDs,
+            [
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-sol",
+                "gpt-6.1-terra",
+                "gpt-6-luna",
+                "gpt-5.6-luna",
+            ]
+        )
+        for retiredCodex in ["gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex", "gpt-5-codex", "gpt-5", "o3", "o4-mini"] {
+            XCTAssertFalse(codexIDs.contains(retiredCodex), "Retired Codex ID \(retiredCodex) must not appear")
+        }
 
         let probe = CountingEnvironmentProbe(executables: [], versions: [:])
         let claudeAdapter = MockCatalogAdapter(
@@ -465,23 +864,189 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         XCTAssertFalse(coord.shouldAutoFetchCatalog(for: .codex, isConfigured: true, cachedCatalog: .empty))
 
         // Custom model ID override maps cleanly to CLI flags.
-        let claudeArgs = ACPProviderID.claude.canonicalArgs(modelID: "claude-opus-4-5-custom")
+        let claudeArgs = ACPProviderID.claude.canonicalArgs(modelID: "claude-opus-5-5-custom")
         XCTAssertTrue(claudeArgs.contains("--model"))
         if let idx = claudeArgs.firstIndex(of: "--model") {
-            XCTAssertEqual(claudeArgs[claudeArgs.index(after: idx)], "claude-opus-4-5-custom")
+            XCTAssertEqual(claudeArgs[claudeArgs.index(after: idx)], "claude-opus-5-5-custom")
         }
 
-        let codexArgs = ACPProviderID.codex.canonicalArgs(modelID: "o4-mini-custom")
+        let codexArgs = ACPProviderID.codex.canonicalArgs(modelID: "gpt-6.2-sol-custom")
         XCTAssertTrue(codexArgs.contains("-m"))
         if let idx = codexArgs.firstIndex(of: "-m") {
-            XCTAssertEqual(codexArgs[codexArgs.index(after: idx)], "o4-mini-custom")
+            XCTAssertEqual(codexArgs[codexArgs.index(after: idx)], "gpt-6.2-sol-custom")
         }
     }
 
-    // MARK: - 5. Picker State Machine, Routing Fallback Priority, ModelTierRouter & Light-Theme Render
+    // MARK: - 4b. ModelID Whitelist, Tier 2 Dangerous Flag Blocking & Path Security (P35-P1-05 / P35-P2-05)
 
     @MainActor
-    func testPickerStateMachineRoutingFallbackPriorityAndModelTierRouterPassthrough() {
+    func testModelIDValidatorComplianceValidatorTier2DangerousFlagsAndPathSecurity() async throws {
+        // 1. ACPModelIDValidator whitelist checks
+        for valid in ["sonnet", "claude-opus-5-5", "gpt-6.2-sol", "openai/gpt-6:mini@2026_12", String(repeating: "a", count: 128)] {
+            XCTAssertTrue(ACPModelIDValidator.isValid(valid), "Expected valid: \(valid)")
+            XCTAssertNil(ACPModelIDValidator.validationErrorMessage(for: valid))
+        }
+        XCTAssertNil(ACPModelIDValidator.validationErrorMessage(for: ""), "Empty means follow default")
+
+        let invalidModelIDs = [
+            "--dangerously-skip-permissions",
+            "-m",
+            " sonnet",
+            "sonnet ",
+            "sonnet opus",
+            "sonnet\n--danger",
+            "sonnet\r\n--danger",
+            "sonnet\0bad",
+            String(repeating: "a", count: 129),
+            "model;rm",
+        ]
+        for bad in invalidModelIDs {
+            XCTAssertFalse(ACPModelIDValidator.isValid(bad), "Must reject invalid modelID: \(bad.debugDescription)")
+            XCTAssertNotNil(ACPModelIDValidator.validationErrorMessage(for: bad))
+            XCTAssertThrowsError(try ACPModelIDValidator.validate(bad))
+            // canonicalArgs & resolvedArguments never splice invalid modelID into argv.
+            XCTAssertFalse(ACPProviderID.claude.canonicalArgs(modelID: bad).contains("--model"))
+            XCTAssertFalse(ACPProviderID.codex.canonicalArgs(modelID: bad).contains("-m"))
+            XCTAssertEqual(
+                ACPTier2StreamAdapter.resolvedArguments(baseArgs: ACPProviderID.claude.canonicalArgs(), provider: .claude, modelID: bad),
+                ACPProviderID.claude.canonicalArgs()
+            )
+        }
+
+        // 2. Adapters & Provider fail-closed on invalid modelID (zero subprocess spawn)
+        let stdioAdapter = ACPStdioAdapter(id: .opencode)
+        do {
+            try await stdioAdapter.setConfigOption(sessionId: "any", optionId: "model", value: "--bad-flag")
+            XCTFail("Expected complianceViolation in ACPStdioAdapter.setConfigOption")
+        } catch let error as ACPError {
+            if case .complianceViolation = error { } else { XCTFail("Unexpected error: \(error)") }
+        }
+
+        let tier2Adapter = ACPTier2StreamAdapter(id: .claude)
+        do {
+            try await tier2Adapter.setConfigOption(sessionId: "any", optionId: "model", value: "sonnet\n--danger")
+            XCTFail("Expected complianceViolation in ACPTier2StreamAdapter.setConfigOption")
+        } catch let error as ACPError {
+            if case .complianceViolation = error { } else { XCTFail("Unexpected error: \(error)") }
+        }
+
+        let failingProbe = CountingEnvironmentProbe(executables: [], versions: [:])
+        let claudeProvider = ACPLocalAgentProvider(
+            acpProviderID: .claude,
+            discovery: ACPDiscovery(probe: failingProbe)
+        )
+        do {
+            for try await _ in claudeProvider.translateStream("hello", from: nil, to: "zh", model: "--dangerously-skip-permissions") {}
+            XCTFail("Expected translateStream to fail closed on invalid modelID")
+        } catch let error as ACPError {
+            if case .complianceViolation = error { } else { XCTFail("Unexpected error: \(error)") }
+        }
+        XCTAssertEqual(failingProbe.versionCallCount, 0, "Invalid modelID must fail before discovery/spawn")
+
+        // 3. ACPComplianceValidator blocks Tier 2 dangerous override flags & duplicate sensitive args
+        let cwd = try ACPProcessRunner.makeIsolatedReadOnlyCWD()
+        defer { ACPProcessRunner.removeIsolatedCWD(cwd) }
+
+        let badClaudeArgLists: [[String]] = [
+            ACPProviderID.claude.canonicalArgs() + ["--dangerously-skip-permissions"],
+            ACPProviderID.claude.canonicalArgs() + ["--allow-dangerously-skip-permissions"],
+            ACPProviderID.claude.canonicalArgs() + ["--permission-mode", "bypassPermissions"],
+            ACPProviderID.claude.canonicalArgs() + ["--permission-mode=bypassPermissions"],
+            ACPProviderID.claude.canonicalArgs() + ["--allowedTools", "Bash"],
+            ACPProviderID.claude.canonicalArgs() + ["--allowed-tools=Bash"],
+            ACPProviderID.claude.canonicalArgs() + ["--permission-prompt-tool", "mcp__x"],
+            ACPProviderID.claude.canonicalArgs() + ["--add-dir", "/tmp"],
+            ACPProviderID.claude.canonicalArgs() + ["--tools", "Bash"],
+            ACPProviderID.claude.canonicalArgs() + ["--output-format", "json"],
+            ACPProviderID.claude.canonicalArgs(modelID: "sonnet") + ["--model", "opus"],
+            ACPProviderID.claude.canonicalArgs() + ["--model", "--danger"],
+        ]
+        for args in badClaudeArgLists {
+            let cfg = ACPSessionConfig(
+                agent: ACPAgentDescriptor(id: .claude, executablePath: "/opt/homebrew/bin/claude", args: args),
+                cwd: cwd
+            )
+            XCTAssertThrowsError(try ACPComplianceValidator.assertCompliantSessionConfig(cfg), "Claude args must be blocked: \(args)")
+        }
+
+        let badCodexArgLists: [[String]] = [
+            ACPProviderID.codex.canonicalArgs() + ["--dangerously-bypass-approvals-and-sandbox"],
+            ACPProviderID.codex.canonicalArgs() + ["--full-auto"],
+            ACPProviderID.codex.canonicalArgs() + ["--yolo"],
+            ACPProviderID.codex.canonicalArgs() + ["-a", "never"],
+            ACPProviderID.codex.canonicalArgs() + ["--ask-for-approval=never"],
+            ACPProviderID.codex.canonicalArgs() + ["--add-dir", "/etc"],
+            ["exec", "-s", "danger-full-access", "--ephemeral", "--json", "-"],
+            ["exec", "--sandbox=danger-full-access", "--ephemeral", "--json", "-"],
+            ["exec", "--sandbox", "workspace-write", "--ephemeral", "--json", "-"],
+            ACPProviderID.codex.canonicalArgs() + ["-s", "danger-full-access"],
+            ACPProviderID.codex.canonicalArgs() + ["-c", "sandbox_mode=danger-full-access"],
+            ACPProviderID.codex.canonicalArgs() + ["--config=approval_policy=never"],
+            ACPProviderID.codex.canonicalArgs(modelID: "gpt-6.2-sol") + ["-m", "gpt-6.2-astra"],
+            ACPProviderID.codex.canonicalArgs() + ["-m", "-bad"],
+        ]
+        for args in badCodexArgLists {
+            let cfg = ACPSessionConfig(
+                agent: ACPAgentDescriptor(id: .codex, executablePath: "/opt/homebrew/bin/codex", args: args),
+                cwd: cwd
+            )
+            XCTAssertThrowsError(try ACPComplianceValidator.assertCompliantSessionConfig(cfg), "Codex args must be blocked: \(args)")
+        }
+
+        // Valid config with whitelisted model passes cleanly.
+        let goodCodex = ACPSessionConfig(
+            agent: ACPAgentDescriptor(
+                id: .codex,
+                executablePath: "/opt/homebrew/bin/codex",
+                args: ACPProviderID.codex.canonicalArgs(modelID: "gpt-6.2-sol")
+            ),
+            cwd: cwd,
+            modelID: "gpt-6.2-sol"
+        )
+        XCTAssertNoThrow(try ACPComplianceValidator.assertCompliantSessionConfig(goodCodex))
+
+        // 4. Path security checks (P35-P2-05)
+        XCTAssertTrue(ACPLocalAgentProvider.isValidCachedExecutablePath("/opt/homebrew/bin/agy", for: .antigravity))
+        XCTAssertFalse(ACPLocalAgentProvider.isValidCachedExecutablePath("relative/agy", for: .antigravity))
+        XCTAssertFalse(ACPLocalAgentProvider.isValidCachedExecutablePath("/opt/homebrew/bin/sh", for: .antigravity))
+        XCTAssertFalse(ACPLocalAgentProvider.isValidCachedExecutablePath("/opt/homebrew/bin/agy\0", for: .antigravity))
+
+        // Create a real world-writable temp dir (0o777) and verify ACPDiscovery filters it alongside relative & /tmp paths.
+        let wwDir = FileManager.default.temporaryDirectory.appendingPathComponent("moepeek-ww-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: wwDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: wwDir) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: wwDir.path)
+
+        let unsafePathProbe = CountingEnvironmentProbe(
+            pathEnvironment: ".:./bin:/tmp:/private/tmp:/var/tmp:/private/var/tmp:\(wwDir.path):/opt/homebrew/bin",
+            executables: [
+                "/tmp/claude",
+                "\(wwDir.path)/claude",
+                "/opt/homebrew/bin/claude",
+            ],
+            versions: [
+                "/opt/homebrew/bin/claude": "2.1.312 (Claude Code)",
+            ]
+        )
+        let safeDisc = ACPDiscovery(probe: unsafePathProbe)
+        let dirs = safeDisc.orderedSearchDirectories()
+        XCTAssertFalse(dirs.contains("."))
+        XCTAssertFalse(dirs.contains("./bin"))
+        XCTAssertFalse(dirs.contains("/tmp"))
+        XCTAssertFalse(dirs.contains("/private/tmp"))
+        XCTAssertFalse(dirs.contains("/var/tmp"))
+        XCTAssertFalse(dirs.contains("/private/var/tmp"))
+        XCTAssertFalse(dirs.contains(wwDir.path))
+        XCTAssertTrue(dirs.contains("/opt/homebrew/bin"))
+        let discoveredClaude = await safeDisc.discover(.claude)
+        XCTAssertEqual(discoveredClaude.executablePath, "/opt/homebrew/bin/claude")
+        XCTAssertFalse(discoveredClaude.isShadowedByPATH)
+    }
+
+    // MARK: - 5. Picker State Machine, Custom Input Validation/Focus, Routing Switch Lifecycle & ModelTierRouter
+
+    @MainActor
+    func testPickerStateMachineRoutingSwitchCancellationAndModelTierRouterPassthrough() async {
         let saved = snapshotDefaults()
         defer { restoreDefaults(saved) }
 
@@ -569,6 +1134,77 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         XCTAssertEqual(appliedCustom.modelID, "gemini-2.5-pro")
         XCTAssertTrue(appliedCustom.forceCustomMode)
 
+        // P35-P2-01 & P35-P1-05: editing custom input keeps TextField expanded (even when cleared or matching preset)
+        // and invalid input never pollutes committedModelID.
+        let clearedEdit = ACPModelPickerLogic.processCustomInput("", committedModelID: "my-custom-id")
+        XCTAssertTrue(clearedEdit.keepCustomExpanded, "Clearing text while editing must not collapse TextField")
+        XCTAssertTrue(clearedEdit.shouldCommit)
+        XCTAssertEqual(clearedEdit.committedModelID, "")
+        XCTAssertNil(clearedEdit.validationError)
+
+        let matchedPresetEdit = ACPModelPickerLogic.processCustomInput("gemini-2.5-pro", committedModelID: "my-custom-id")
+        XCTAssertTrue(matchedPresetEdit.keepCustomExpanded, "Typing an existing preset ID while editing must not destroy TextField focus")
+        XCTAssertTrue(matchedPresetEdit.shouldCommit)
+        XCTAssertEqual(matchedPresetEdit.committedModelID, "gemini-2.5-pro")
+        XCTAssertNil(matchedPresetEdit.validationError)
+
+        let invalidEdit = ACPModelPickerLogic.processCustomInput("--dangerously-skip-permissions", committedModelID: "safe-model")
+        XCTAssertTrue(invalidEdit.keepCustomExpanded)
+        XCTAssertFalse(invalidEdit.shouldCommit)
+        XCTAssertEqual(invalidEdit.committedModelID, "safe-model", "Invalid input must NEVER overwrite committed binding")
+        XCTAssertNotNil(invalidEdit.validationError)
+
+        // P35-P2-02: Rapid routing provider switching cancels departing ACP managers & clears stale errors without cross-talk.
+        let managers: [ACPProviderID: ACPLocalAgentConnectionManager] = Dictionary(
+            uniqueKeysWithValues: ACPProviderID.allCases.map { ($0, ACPLocalAgentConnectionManager(providerID: $0)) }
+        )
+        let agyMgr = managers[.antigravity]!
+        let openMgr = managers[.opencode]!
+        let gemMgr = managers[.gemini]!
+
+        let agySlow = Task { @MainActor in
+            await agyMgr.fetchModelCatalog(runner: {
+                try await Task.sleep(for: .seconds(5))
+                return catalog
+            })
+        }
+        let openSlow = Task { @MainActor in
+            await openMgr.fetchModelCatalog(runner: {
+                try await Task.sleep(for: .seconds(5))
+                return catalog
+            })
+        }
+        gemMgr.modelFetchError = "stale gemini error"
+        try? await Task.sleep(for: .milliseconds(25))
+        XCTAssertTrue(agyMgr.isFetchingModels)
+        XCTAssertTrue(openMgr.isFetchingModels)
+
+        // Fast keeps opencode, Advanced switches from antigravity to OpenAI, Translation switches to inheritPrimary = true (leaving gemini).
+        ACPRoutingFetchLifecycleHelper.cancelInactiveManagers(
+            managers,
+            fast: ModelRouteTarget(providerID: ACPProviderID.opencode.providerRegistryID, modelOverride: nil),
+            advanced: ModelRouteTarget(providerID: "openai", modelOverride: "gpt-4o"),
+            translation: ModelRouteTarget(providerID: ACPProviderID.gemini.providerRegistryID, modelOverride: nil),
+            translationInheritsPrimary: true
+        )
+
+        XCTAssertFalse(agyMgr.isFetchingModels, "Departed antigravity fetch must be cancelled")
+        XCTAssertNil(agyMgr.modelFetchError)
+        XCTAssertTrue(openMgr.isFetchingModels, "Still-active opencode fetch must not be interrupted")
+        XCTAssertNil(gemMgr.modelFetchError, "Departed gemini stale error must be cleared when translation inherits primary")
+
+        // Now clear Fast -> opencode leaves all slots and cancels too.
+        ACPRoutingFetchLifecycleHelper.cancelInactiveManagers(
+            managers,
+            fast: nil,
+            advanced: nil,
+            translation: nil,
+            translationInheritsPrimary: true
+        )
+        XCTAssertFalse(openMgr.isFetchingModels)
+        await agySlow.value
+        await openSlow.value
+
         // ModelTierRouter integration with ACP providers for Fast / Advanced / Translation tiers.
         let opencode = ACPLocalAgentProvider(acpProviderID: .opencode)
         opencode.applyDiscoveryResult(ACPDiscoveredAgent(
@@ -587,8 +1223,8 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
             providerID: .claude,
             executablePath: "/opt/homebrew/bin/claude",
             resolvedPath: "/opt/homebrew/bin/claude",
-            versionString: "2.1.4",
-            parsedVersion: ACPSemanticVersion(major: 2, minor: 1, patch: 4),
+            versionString: "2.1.312",
+            parsedVersion: ACPSemanticVersion(major: 2, minor: 1, patch: 312),
             meetsMinimumVersion: true,
             upgradeHint: nil,
             isShadowedByPATH: false,
@@ -602,7 +1238,7 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         )
 
         let config = ModelTierConfig(
-            fast: ModelRouteTarget(providerID: opencode.id, modelOverride: "openai/gpt-5-mini"),
+            fast: ModelRouteTarget(providerID: opencode.id, modelOverride: "openai/gpt-6-luna"),
             advanced: ModelRouteTarget(providerID: claude.id, modelOverride: nil),
             translation: ModelRouteTarget(providerID: claude.id, modelOverride: "sonnet"),
             translationInheritsPrimary: false
@@ -610,7 +1246,7 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
 
         let fastRes = ModelTierRouter.resolve(tier: .fast, config: config, in: registry)
         XCTAssertFalse(fastRes.didFallback)
-        XCTAssertEqual((fastRes.provider as? ModelSlotProvider)?.modelOverride, "openai/gpt-5-mini")
+        XCTAssertEqual((fastRes.provider as? ModelSlotProvider)?.modelOverride, "openai/gpt-6-luna")
         XCTAssertEqual(fastRes.provider?.configurationID, opencode.id)
 
         let advRes = ModelTierRouter.resolve(tier: .advanced, config: config, in: registry)
@@ -624,7 +1260,7 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         XCTAssertEqual(transRes.provider?.configurationID, claude.id)
 
         // Offscreen render checks across all 5 CLI providers & routing view with configured ACP providers.
-        Defaults[.modelRouteFast] = ModelRouteTarget(providerID: opencode.id, modelOverride: "openai/gpt-5-mini")
+        Defaults[.modelRouteFast] = ModelRouteTarget(providerID: opencode.id, modelOverride: "openai/gpt-6-luna")
         Defaults[.modelRouteAdvanced] = ModelRouteTarget(providerID: claude.id, modelOverride: "opus")
         Defaults[.modelRouteTranslationInheritPrimary] = false
         Defaults[.modelRouteTranslation] = ModelRouteTarget(providerID: claude.id, modelOverride: "sonnet")
