@@ -124,10 +124,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Pure-entrypoint URL dispatcher supporting:
-    /// 1. Primary lookup route: `moepeekplus://lookup?q=<text>&mode=<lookup|translate|explain|ask>`
-    /// 2. Direct translate route: `moepeekplus://translate?text=<text>` (and legacy `mopeekplus://translate?text=<text>`)
+    /// 1. Official one-click config staging: `moepeekplus://configure?endpoint=...&token=...` (opens About tab for explicit user confirmation — never overwrites silently)
+    /// 2. Primary lookup route: `moepeekplus://lookup?q=<text>&mode=<lookup|translate|explain|ask>`
+    /// 3. Direct translate route: `moepeekplus://translate?text=<text>` (and legacy `mopeekplus://translate?text=<text>`)
     @discardableResult
     func handleIncomingURL(_ url: URL) -> Bool {
+        if let officialLink = OfficialConfigProvisioner.parseDeepLink(url) {
+            OfficialConfigProvisioner.shared.stageIncomingDeepLink(officialLink)
+            Defaults[.selectedSettingsTab] = .about
+            settingsController.showWindow()
+            return true
+        }
+
         if let lookupRequest = LookupURLRouter.route(url) {
             openLookupPopup(initialQuery: lookupRequest.query, mode: lookupRequest.mode)
             return true

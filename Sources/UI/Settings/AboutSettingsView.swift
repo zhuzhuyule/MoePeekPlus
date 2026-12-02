@@ -1,58 +1,419 @@
+import AppKit
+import Defaults
 import SwiftUI
 
 struct AboutSettingsView: View {
     let updaterController: UpdaterController?
+    let registry: TranslationProviderRegistry?
+
+    @Default(.officialConfigStatus) private var officialStatus
+    @State private var provisioner = OfficialConfigProvisioner.shared
+
+    // Manual GitHub update check state
+    @State private var isCheckingUpdate = false
+    @State private var updateResult: GitHubReleaseUpdateChecker.CheckResult?
+
+    // One-click official config state
+    @State private var configInput = ""
+    @State private var isResolvingConfig = false
+    @State private var configError: String?
+    @State private var configSuccessBanner: String?
+    @State private var pendingPreview: (manifest: OfficialConfigManifest, sourceHost: String)?
+
+    init(
+        updaterController: UpdaterController?,
+        registry: TranslationProviderRegistry? = nil
+    ) {
+        self.updaterController = updaterController
+        self.registry = registry
+    }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
     }
 
     private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            ScrollView {
-                VStack {
-                    Spacer(minLength: 0)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                brandAndUpdateCard
+                officialConfigCard
+                openSourceSupportCard
+                originAndLicenseCard
+            }
+            .padding(20)
+            .frame(maxWidth: 680, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .background(LightThemeTokens.subtleSurface)
+        .onAppear {
+            consumeStagedDeepLinkIfPresent()
+        }
+        .onChange(of: provisioner.stagedInput) { _, _ in
+            consumeStagedDeepLinkIfPresent()
+        }
+    }
 
-                    SettingsLightCard(spacing: 12, padding: 28, cornerRadius: 12) {
-                        VStack(spacing: 12) {
-                            Image(nsImage: NSApp.applicationIconImage)
-                                .resizable()
-                                .frame(width: 80, height: 80)
+    // MARK: - 1. Brand, Version & Manual GitHub Update Check
 
-                            Text("MoePeekPlus")
-                                .font(.title2.bold())
-                                .foregroundStyle(LightThemeTokens.textPrimary)
+    private var brandAndUpdateCard: some View {
+        SettingsLightCard(spacing: 12, padding: 18, cornerRadius: 10) {
+            HStack(alignment: .center, spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 56, height: 56)
 
-                            Text("Version \(appVersion) (\(buildNumber))")
-                                .font(.subheadline)
-                                .foregroundStyle(LightThemeTokens.textSecondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text("MoePeekPlus")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
 
-                            SettingsLightDivider()
-                                .frame(maxWidth: 220)
-
-                            Text("Copyright © 2025-2026 MoePeekPlus. All rights reserved.")
-                                .font(.caption)
-                                .foregroundStyle(LightThemeTokens.textTertiary)
-
-                            Text("Licensed under AGPL-3.0")
-                                .font(.caption)
-                                .foregroundStyle(LightThemeTokens.textTertiary)
-                        }
-                        .frame(maxWidth: .infinity)
+                        Text("v\(appVersion) (\(buildNumber))")
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(LightThemeTokens.subtleSurface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75))
                     }
-                    .frame(maxWidth: 380)
 
-                    Spacer(minLength: 0)
+                    Text(String(localized: "macOS 划词翻译、多视角 AI 解释与离线/自有网关 OCR 效率工作台"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
                 }
-                .padding(20)
-                .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    checkForGitHubUpdates()
+                } label: {
+                    HStack(spacing: 5) {
+                        if isCheckingUpdate {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        Text(isCheckingUpdate ? String(localized: "检查中…") : String(localized: "检查更新"))
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isCheckingUpdate)
+            }
+
+            if let updateResult {
+                SettingsLightDivider()
+                updateResultBanner(updateResult)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(LightThemeTokens.subtleSurface)
+    }
+
+    @ViewBuilder
+    private func updateResultBanner(_ result: GitHubReleaseUpdateChecker.CheckResult) -> some View {
+        switch result {
+        case let .upToDate(current):
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(LightThemeTokens.localBadgeText)
+                Text(String(localized: "当前已是最新版本（v\(current)）。"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+            }
+        case let .noPublicReleaseYet(current):
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                Text(String(localized: "GitHub 暂未发布公开 Release，当前运行本地版本 v\(current)。"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+            }
+        case let .updateAvailable(latest, releaseURL, _):
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                Text(String(localized: "发现新版本 \(latest)"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+                Spacer()
+                Button(String(localized: "前往 GitHub 下载")) {
+                    NSWorkspace.shared.open(releaseURL)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        case let .failed(message):
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(LightThemeTokens.errorText)
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(LightThemeTokens.errorText)
+            }
+        }
+    }
+
+    // MARK: - 2. Official One-Click Configuration (Optional Channel Service, BYOK Always Free)
+
+    private var officialConfigCard: some View {
+        SettingsLightCard(spacing: 10, padding: 16, cornerRadius: 10) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "bolt.shield.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                    Text(String(localized: "⚡ 一键官方配置（免折腾云端通道）"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                }
+                Spacer()
+                Text(String(localized: "可选 · 客户端本体永久免费"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textTertiary)
+            }
+
+            Text(String(localized: "不想自己配置 API Key、OCR 或 TTS 网关时，可粘贴官方通行证兑换码、一键配置链接（moepeekplus://configure?...）或配置 JSON，确认后 1 秒自动配齐并随时可一键切回自带配置（BYOK）。"))
+                .font(.system(size: 12))
+                .foregroundStyle(LightThemeTokens.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let status = officialStatus {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(LightThemeTokens.localBadgeText)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(localized: "已启用：\(status.planName)（来源：\(status.sourceHost)）"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        let parts = [
+                            status.configuredLLM ? "AI / 翻译" : nil,
+                            status.configuredOCR ? "高精度 OCR" : nil,
+                            status.configuredTTS ? "云端 TTS" : nil,
+                        ].compactMap { $0 }.joined(separator: " · ")
+                        Text(String(localized: "已接管模块：\(parts)"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                    }
+                    Spacer()
+                    if let registry {
+                        Button(String(localized: "还原自带配置 (BYOK)")) {
+                            _ = provisioner.restoreBYOKBackup(registry: registry)
+                            pendingPreview = nil
+                            configError = nil
+                            configSuccessBanner = String(localized: "已无损还原到原有自带配置（BYOK）。")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(10)
+                .background(LightThemeTokens.localBadgeBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+
+            HStack(spacing: 8) {
+                TextField(String(localized: "粘贴兑换码、https:// 配置地址、moepeekplus://configure?... 或 JSON"), text: $configInput)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+
+                Button {
+                    resolvePendingConfig()
+                } label: {
+                    if isResolvingConfig {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Text(String(localized: "解析预览"))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(isResolvingConfig || configInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let preview = pendingPreview {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(String(localized: "待确认配置：\(preview.manifest.planName)"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        Spacer()
+                        Text(String(localized: "来源：\(preview.sourceHost)"))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                    }
+
+                    ForEach(preview.manifest.summaryLines, id: \.self) { line in
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.activePillText)
+                            Text(line)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Button(String(localized: "确认应用官方配置")) {
+                            guard let registry else { return }
+                            _ = provisioner.applyManifest(
+                                preview.manifest,
+                                sourceHost: preview.sourceHost,
+                                registry: registry
+                            )
+                            pendingPreview = nil
+                            configInput = ""
+                            configError = nil
+                            configSuccessBanner = String(localized: "官方配置已写入并自动备份原有 BYOK 路由，随时可一键还原。")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(registry == nil)
+
+                        Button(String(localized: "取消")) {
+                            pendingPreview = nil
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(10)
+                .background(LightThemeTokens.activePillBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 1)
+                )
+            }
+
+            if let configError {
+                Text(configError)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LightThemeTokens.errorText)
+            }
+
+            if let configSuccessBanner {
+                Text(configSuccessBanner)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LightThemeTokens.localBadgeText)
+            }
+        }
+    }
+
+    // MARK: - 3. Open Source & Voluntary Sponsorship
+
+    private var openSourceSupportCard: some View {
+        SettingsLightCard(spacing: 10, padding: 16, cornerRadius: 10) {
+            Text(String(localized: "开源社区与自愿支持"))
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+
+            Text(String(localized: "MoePeekPlus 客户端永久开源免费、无功能付费墙、无弹窗打扰。如果你喜欢这款工具，欢迎点个 Star、反馈建议或自愿赞助支持持续维护。"))
+                .font(.system(size: 12))
+                .foregroundStyle(LightThemeTokens.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button {
+                    NSWorkspace.shared.open(GitHubReleaseUpdateChecker.repositoryURL)
+                } label: {
+                    Label(String(localized: "GitHub 仓库"), systemImage: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    NSWorkspace.shared.open(GitHubReleaseUpdateChecker.issuesURL)
+                } label: {
+                    Label(String(localized: "提交反馈"), systemImage: "ladybug")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    NSWorkspace.shared.open(GitHubReleaseUpdateChecker.sponsorURL)
+                } label: {
+                    Label(String(localized: "自愿打赏 / 赞助"), systemImage: "heart")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    // MARK: - 4. Origin & AGPL-3.0 Compliance
+
+    private var originAndLicenseCard: some View {
+        SettingsLightCard(spacing: 6, padding: 16, cornerRadius: 10) {
+            Text(String(localized: "开源协议与起源致谢（AGPL-3.0）"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+
+            Text(String(localized: "MoePeekPlus 基于开源项目 cosZone/MoePeek（AGPL-3.0）深度重构与演进，完整新增四槽位并发工作台、智能悬浮胶囊与多视角解释、离线二维码、本地 ACP CLI 及自有 OCR/VLM/TTS 网关等能力。客户端源码继续遵循 GNU AGPL-3.0 协议开放。"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(LightThemeTokens.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 12) {
+                Button(String(localized: "查看上游原项目 (cosZone/MoePeek)")) {
+                    NSWorkspace.shared.open(GitHubReleaseUpdateChecker.upstreamRepositoryURL)
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11.5))
+
+                Spacer()
+
+                Text("Copyright © 2025-2026 MoePeekPlus · AGPL-3.0")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textTertiary)
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func consumeStagedDeepLinkIfPresent() {
+        if let staged = provisioner.stagedInput, !staged.isEmpty {
+            configInput = staged
+            provisioner.stagedInput = nil
+            resolvePendingConfig()
+        }
+    }
+
+    private func checkForGitHubUpdates() {
+        isCheckingUpdate = true
+        updateResult = nil
+        let current = appVersion
+        Task { @MainActor in
+            let res = await GitHubReleaseUpdateChecker.checkLatestRelease(currentVersion: current)
+            updateResult = res
+            isCheckingUpdate = false
+        }
+    }
+
+    private func resolvePendingConfig() {
+        let input = configInput
+        isResolvingConfig = true
+        configError = nil
+        configSuccessBanner = nil
+        pendingPreview = nil
+        Task { @MainActor in
+            defer { isResolvingConfig = false }
+            do {
+                let resolved = try await OfficialConfigProvisioner.resolveManifest(from: input)
+                pendingPreview = resolved
+            } catch {
+                configError = error.localizedDescription
+            }
+        }
     }
 }

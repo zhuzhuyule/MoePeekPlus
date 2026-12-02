@@ -901,6 +901,129 @@ struct Phase25DynamicCapsuleTests {
         #expect(coordinator.activeOCRAction == .tableToMarkdown)
     }
 
+    @Test @MainActor func githubUpdateCheckerAndOfficialConfigProvisionerSecurityAndRollback() async throws {
+        // 1. SemVer comparison in GitHubReleaseUpdateChecker
+        #expect(GitHubReleaseUpdateChecker.isVersion("v1.0.1", newerThan: "1.0.0") == true)
+        #expect(GitHubReleaseUpdateChecker.isVersion("v2.0.0", newerThan: "1.9.9") == true)
+        #expect(GitHubReleaseUpdateChecker.isVersion("v1.0.0", newerThan: "1.0.0") == false)
+        #expect(GitHubReleaseUpdateChecker.isVersion("v0.21.0", newerThan: "1.0.0") == false)
+
+        // 2. Manual GitHub checker handles updateAvailable and 404 gracefully without network
+        let updateJSON = Data(#"{"tag_name":"v1.2.0","html_url":"https://github.com/zhuzhuyule/MoePeekPlus/releases/tag/v1.2.0","body":"Notes"}"#.utf8)
+        let checkNew = await GitHubReleaseUpdateChecker.checkLatestRelease(currentVersion: "1.0.0") { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (updateJSON, resp)
+        }
+        if case let .updateAvailable(latest, url, _) = checkNew {
+            #expect(latest == "v1.2.0")
+            #expect(url.host == "github.com")
+        } else {
+            Issue.record("Expected .updateAvailable, got \(checkNew)")
+        }
+
+        let check404 = await GitHubReleaseUpdateChecker.checkLatestRelease(currentVersion: "1.0.0") { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (Data(), resp)
+        }
+        #expect(check404 == .noPublicReleaseYet(currentVersion: "1.0.0"))
+
+        // 3. OfficialConfigProvisioner deep-link parsing & strict HTTPS / SSRF blocking
+        let validDeepLink = URL(string: "moepeekplus://configure?endpoint=https%3A%2F%2Fpeek.example.com%2Fapi%2Fv1%2Fprovision&token=MPP-TEST-1234")!
+        let parsed = OfficialConfigProvisioner.parseDeepLink(validDeepLink)
+        #expect(parsed?.endpointURL?.host == "peek.example.com")
+        #expect(parsed?.token == "MPP-TEST-1234")
+
+        // Reject plaintext HTTP and loopback/private SSRF hosts
+        #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "http://peek.example.com/api")!) == false)
+        #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "https://127.0.0.1/api")!) == false)
+        #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "https://192.168.1.10/api")!) == false)
+        #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "https://100.64.0.15/api")!) == false)
+        #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "https://peek.example.com/api/v1/provision")!) == true)
+
+        // 4. Local JSON manifest validation rejects plaintext LLM baseURL
+        let insecureManifest = #"{"schemaVersion":1,"planName":"Bad","llm":{"baseURL":"http://evil.example.com/v1","apiKey":"k","fastModel":"m"}}"#
+        do {
+            _ = try await OfficialConfigProvisioner.resolveManifest(from: insecureManifest)
+            Issue.record("Expected insecureOrPrivateEndpoint error")
+        } catch let err as OfficialConfigError {
+            #expect(err == .insecureOrPrivateEndpoint)
+        }
+
+        // 5. Valid JSON manifest resolves cleanly and provides human-readable preview summary
+        let validManifestJSON = """
+        {
+          "schemaVersion": 1,
+          "planName": "官方畅享月卡",
+          "providerLabel": "MoePeekPlus 官方通道",
+          "llm": {
+            "baseURL": "https://api.example.com/v1",
+            "apiKey": "mpp_live_demo_token",
+            "fastModel": "gemini-flash",
+            "advancedModel": "claude-sonnet",
+            "visionModel": "gemini-vision"
+          },
+          "ocr": {
+            "endpointURL": "https://ocr.example.com/v1/ocr"
+          }
+        }
+        """
+        let resolved = try await OfficialConfigProvisioner.resolveManifest(from: validManifestJSON)
+        #expect(resolved.manifest.planName == "官方畅享月卡")
+        #expect(resolved.manifest.summaryLines.count == 2)
+
+        // 6. Apply + lossless BYOK rollback preserves prior user state
+        let savedEnabled = Defaults[.enabledProviders]
+        let savedOrder = Defaults[.providerOrder]
+        let savedCustom = Defaults[.customProviders]
+        let savedFast = Defaults[.modelRouteFast]
+        let savedAdv = Defaults[.modelRouteAdvanced]
+        let savedVis = Defaults[.modelRouteVision]
+        let savedOCRStrategy = Defaults[.ocrRoutingStrategy]
+        let savedOCRPreset = Defaults[.ocrGatewayPreset]
+        let savedOCRCustomURL = Defaults[.ocrGatewayCustomURL]
+        let savedStatus = Defaults[.officialConfigStatus]
+        let savedBackup = Defaults[.officialConfigBYOKBackup]
+        defer {
+            Defaults[.enabledProviders] = savedEnabled
+            Defaults[.providerOrder] = savedOrder
+            Defaults[.customProviders] = savedCustom
+            Defaults[.modelRouteFast] = savedFast
+            Defaults[.modelRouteAdvanced] = savedAdv
+            Defaults[.modelRouteVision] = savedVis
+            Defaults[.ocrRoutingStrategy] = savedOCRStrategy
+            Defaults[.ocrGatewayPreset] = savedOCRPreset
+            Defaults[.ocrGatewayCustomURL] = savedOCRCustomURL
+            Defaults[.officialConfigStatus] = savedStatus
+            Defaults[.officialConfigBYOKBackup] = savedBackup
+            KeychainSecretStore.shared.deleteSecret(forKey: "provider_\(OfficialConfigProvisioner.officialProviderID)_apiKey")
+        }
+
+        Defaults[.officialConfigStatus] = nil
+        Defaults[.officialConfigBYOKBackup] = nil
+        Defaults[.ocrRoutingStrategy] = .appleVisionOnly
+        let testRegistry = TranslationProviderRegistry(
+            providers: [],
+            enabledProviderIDs: { Defaults[.enabledProviders] },
+            providerOrder: { Defaults[.providerOrder] },
+            onDemandProviderIDs: { [] }
+        )
+        let provisioner = OfficialConfigProvisioner()
+        let status = provisioner.applyManifest(resolved.manifest, sourceHost: "api.example.com", registry: testRegistry)
+        #expect(status.configuredLLM == true)
+        #expect(status.configuredOCR == true)
+        #expect(Defaults[.officialConfigStatus]?.planName == "官方畅享月卡")
+        #expect(Defaults[.modelRouteFast]?.providerID == OfficialConfigProvisioner.officialProviderID)
+        #expect(Defaults[.ocrRoutingStrategy] == .gatewayFirst)
+
+        // Rollback restores original BYOK routing and removes the official provider cleanly
+        let restored = provisioner.restoreBYOKBackup(registry: testRegistry)
+        #expect(restored == true)
+        #expect(Defaults[.officialConfigStatus] == nil)
+        #expect(Defaults[.officialConfigBYOKBackup] == nil)
+        #expect(Defaults[.ocrRoutingStrategy] == .appleVisionOnly)
+        #expect(!Defaults[.customProviders].contains(where: { $0.id == OfficialConfigProvisioner.officialProviderID }))
+    }
+
     @Test func capsuleSearchActionOpensValidatedURLAndDismissesWithoutOpeningPopup() {
         let uniquePB = NSPasteboard.withUniqueName()
         defer { uniquePB.releaseGlobally() }

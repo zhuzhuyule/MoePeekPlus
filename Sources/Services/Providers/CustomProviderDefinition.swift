@@ -17,12 +17,13 @@ struct CustomProviderDefinition: Codable, Hashable, Defaults.Serializable {
     }
 
     init(
+        id: String = "custom_\(UUID().uuidString.lowercased())",
         name: String,
         defaultBaseURL: String,
         defaultModel: String,
         supportsVision: Bool = false
     ) {
-        self.id = "custom_\(UUID().uuidString.lowercased())"
+        self.id = id
         self.name = name
         self.defaultBaseURL = defaultBaseURL
         self.defaultModel = defaultModel

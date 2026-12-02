@@ -1,184 +1,82 @@
-<p align="center">
-  <img src="Resources/AppIcon.icon/Assets/MoePeek.png" width="128" height="128" alt="MoePeek Icon" />
-</p>
+<div align="center">
 
-<h1 align="center">MoePeek</h1>
+# MoePeekPlus
 
-<p align="center">
-  A lightweight, native macOS menu bar translator. Select text, get translation.
-</p>
+**Native macOS AI Selection, Multi-Lens Explanation & Offline/Custom-Gateway OCR Workbench**
 
-<p align="center">
-  English | <a href="README_zh.md">中文</a>
-</p>
+[简体中文](README_zh.md) · [Releases](https://github.com/zhuzhuyule/MoePeekPlus/releases) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/zhuzhuyule/MoePeekPlus/issues)
 
-<p align="center">
-  <a href="https://github.com/cosZone/MoePeek/releases/latest"><img src="https://img.shields.io/github/v/release/cosZone/MoePeek" alt="GitHub Release" /></a>
-  <a href="https://github.com/cosZone/MoePeek/releases"><img src="https://img.shields.io/github/downloads/cosZone/MoePeek/total" alt="Downloads" /></a>
-  <img src="https://img.shields.io/badge/platform-macOS%2015%2B-blue" alt="Platform" />
-  <img src="https://img.shields.io/badge/swift-6.0-orange" alt="Swift" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-green" alt="License" /></a>
-</p>
+[![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-0F172A?style=flat-square&logo=apple)](https://github.com/zhuzhuyule/MoePeekPlus/releases)
+[![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-2563EB?style=flat-square)](LICENSE)
 
-<p align="center">
-  <img src="Resources/MoePeek-promo.webp" alt="MoePeek Preview" />
-</p>
+</div>
 
-## Features
+---
 
-**Translation Modes**
+**MoePeekPlus** is a lightweight, native Swift 6 macOS menu-bar workbench built for instant text selection, screenshot OCR, multi-perspective AI explanation, and offline developer micro-tools — with zero Electron bloat, automatic macOS Light/Dark adaptation, and 100% open-source BYOK (Bring Your Own Key) freedom.
 
-- **Smart Translation**: Use selected content first, fall back to the clipboard snapshot captured when invoked, or open manual input when both are empty
-- **Select & Translate**: Select text in any app, get instant translation in a floating panel
-- **OCR Screenshot**: Capture a screen region and translate the recognized text
-- **Clipboard Translation**: Translate whatever's on your clipboard
-- **Manual Input**: Type or paste text to translate on demand
+## Key Highlights
 
-**Built-in Translation Services**
+- **4-Slot Concurrent Workbench (`Translate` / `Explain` / `Ask` / `Pure OCR`)**: Switch tabs freely without cancelling in-flight streams; each tab caches and completes independently in the background.
+- **Configurable Top Bar & Multi-Lens `Explain ▾` Split Menu**:
+  - 7 built-in lenses (`Standard`, `ELI5`, `KISS`, `Feynman`, `First Principles`, `Critical / Devil's Advocate`, `Actionable`) + up to 6 user-defined custom lenses.
+  - Click once for instant single-lens output, or check **2–3 lenses** to run a single combined multi-perspective request.
+- **Screenshot & Pure OCR Power Tools**:
+  - Offline **Apple Vision** by default (zero data leaves your Mac), plus optional self-hosted OCR gateways (Indra / RapidOCR) and custom Vision-LLM (VLM) OCR with automatic Apple Vision fallback.
+  - Built-in **universal offline QR/Barcode scanner** across all OCR engines (with Wi-Fi / TOTP secret masking and concealed pasteboard flags).
+  - 5 one-click OCR post-processing actions right in the Pure OCR top bar: `Table → Markdown`, `Formula → LaTeX`, `Code Restore`, `Receipt / Info Extract`, `Smart Reflow`.
+- **Smart Floating Capsule & Non-Scrolling `More ▾` Menu**:
+  - Drag-reorderable first-level capsule actions (independent configs for text selection vs. screenshot), including optional `ELI5`, `KISS`, `Copy & Dismiss`, and `Browser Search`.
+  - Zero-latency local micro-tools (only surfaced when relevant): URL clean/decode/QR, FX & unit conversion, math evaluation, timestamp/color/JWT/Cron/Unicode/case conversion, and secret-redacted copy.
+  - Context-aware `More ▾` menu capped at 8 items with zero scrolling, zero focus stealing, and per-app `Option (⌥)-only` or disabled rules.
+- **Zero-Cost Local & Flexible AI Routing**:
+  - 3-tier routing (`Fast` / `Advanced` / `Dedicated Translation` + independent `Vision` tier) across OpenAI-compatible APIs, Anthropic, Ollama, LM Studio, free translators, and local logged-in **ACP CLI** agents (`agy`, `opencode`, `gemini`, `claude`, `codex`) with Free-First dynamic model sorting.
+  - Quick lookup window (`peek <word>` CLI & `moepeekplus://lookup?q=...`) and opt-in clipboard monitor with secret filtering.
+- **Crisp Flat Patch UI**: Dual-ring high-definition borders visible over any white, black, or vivid background; automatically follows macOS Light / Dark mode with WCAG AA contrast.
 
-| Free | API | LLM | System |
-|------|-----|-----|--------|
-| Google Translate | DeepL | OpenAI | Apple Translation |
-| Bing Translate | Baidu | Anthropic | *(macOS 15+, on-device)* |
-| Youdao Translate | NiuTrans | DeepSeek | |
-| | Caiyun | OpenRouter | |
-| | DeepLX | Requesty | |
-| | | 智谱 GLM | |
-| | | Ollama (local) | |
-| | | LM Studio (local) | |
+## Evolution from `cosZone/MoePeek`
 
-**And More**
+MoePeekPlus is a deeply refactored evolution of the open-source [cosZone/MoePeek](https://github.com/cosZone/MoePeek) project (AGPL-3.0).
 
-- Smart language detection across 14 languages, auto-flips translation direction
-- Text-to-speech playback for translated text using Apple's built-in speech synthesis
-- Non-activating floating panels that never steal focus from your current app
-- 3-tier text grabbing: Accessibility API → AppleScript → Clipboard fallback
-- Markdown rendering for LLM results, plus optional rich text capture that keeps formatting and images from apps like Word
-- Fully customizable keyboard shortcuts
-- Built-in auto-updater via Sparkle
-
-## Why MoePeek
-
-- **~7 MB app size**: Pure Swift 6, only 4 dependencies. No Electron, no WebView.
-- **~50 MB background memory**: Systematic memory leak prevention for long-running sessions.
-- **Privacy-friendly**: Apple Translation runs entirely on-device.
-- **Open source**: AGPL-3.0 licensed. Issues and feedback welcome.
-
-## Limitations & Alternatives
-
-MoePeek is a personal, **AI vibe-coded** side project. It works well for my own use cases, but it's not designed to be a polished, production-grade tool — there are plenty of edge cases in text selection and window handling that commercial tools have spent years ironing out, and MoePeek likely misses many of them.
-
-If you need a more robust solution, these apps are excellent:
-
-- **[Clicknow](https://clicknow.ai/)** — feature-rich, actively maintained selection translator
-- **[PopClip](https://www.popclip.app/)** — the gold standard for macOS text selection actions, with a rich extension ecosystem
+| Area | Upstream `MoePeek` | `MoePeekPlus` |
+| :--- | :--- | :--- |
+| **Core Workflow** | Translation popup + basic OCR | 4-slot concurrent workbench (`Translate / Explain / Ask / Pure OCR`) with background keep-alive |
+| **Explain & AI** | Translation only | 7 built-in lenses (`ELI5`, `KISS`, `Feynman`, `First Principles`, `Critical`, `Actionable`) + multi-select combo (`≤3`) + custom lenses + multi-turn follow-up |
+| **OCR & Vision** | Apple Vision OCR | Apple Vision + self-hosted OCR gateway + custom VLM OCR + universal offline QR/Barcode scanner + 5 OCR post-processing actions (`Table→MD`, `Formula→LaTeX`, `Code Restore`, etc.) |
+| **Floating Capsule** | Single hover/click icon | Customizable first-level capsule + smart trailing micro-tools (FX/Units/JWT/Cron/Color/Math/Redact) + context-aware non-scrolling `More ▾` menu |
+| **Model & Cost Options** | Cloud API / Apple Translation | 3-tier + Vision routing, Keychain secret store, local **ACP CLI** zero-cost integration, optional one-click official channel config with 1-click BYOK rollback |
+| **Distribution & Updates** | Sparkle auto-updater | Zero Sparkle, manual GitHub Releases check, independent bundle `com.zac.MoePeekPlus` |
 
 ## Installation
 
-Download the latest `.dmg` or `.zip` from [GitHub Releases](https://github.com/cosZone/MoePeek/releases) and drag `MoePeek.app` into `/Applications`.
+1. Download the latest `MoePeekPlus-v*-macOS.dmg` from [GitHub Releases](https://github.com/zhuzhuyule/MoePeekPlus/releases).
+2. Drag `MoePeekPlus.app` into `/Applications`.
+3. Grant **Accessibility** (for text selection) and **Screen Recording** (for screenshot OCR) on first launch.
+4. *(Optional CLI)* Link `Scripts/peek` to `/opt/homebrew/bin/peek` for instant terminal lookup (`peek ephemeral`).
 
-## Usage
+> If a release build is ad-hoc signed rather than notarized, run `xattr -cr /Applications/MoePeekPlus.app` once before opening.
 
-On first launch, MoePeek walks you through an onboarding flow to grant the required permissions:
+## Configuration & Pricing Model
 
-- **Accessibility**: Needed to grab selected text via the Accessibility API
-- **Screen Recording**: Needed for OCR screenshot translation
+MoePeekPlus is **100% free and open-source (AGPL-3.0)** with **zero feature paywalls**:
 
-### Default Shortcuts
+1. **BYOK / Local Free (Default)**: Use Apple Vision OCR, Apple Translation, Ollama/LM Studio, local ACP CLI tools, or your own OpenAI/Anthropic/DeepSeek API keys directly — everything is stored locally in macOS Keychain.
+2. **Optional Official One-Click Config**: For users who prefer not to manage API keys, OCR servers, or TTS gateways themselves, **Settings → About → One-Click Official Config** supports pasting a redemption code, `moepeekplus://configure?...` link, or config JSON (with explicit preview confirmation and **1-click rollback to BYOK**).
+3. **Voluntary Sponsorship**: If MoePeekPlus saves you time, you can support ongoing maintenance via GitHub Sponsors or the support links in **Settings → About**.
 
-| Action | Shortcut |
-|--------|----------|
-| Smart Translation | Not set |
-| Translate Selection | `⌥ D` |
-| OCR Screenshot | `⌥ S` |
-| Manual Input | `⌥ A` |
-| Clipboard Translation | `⌥ V` |
+## Build from Source
 
-All shortcuts can be customized in **Settings → General**. Smart Translation is opt-in and never changes existing shortcut bindings; assign it there if you want the unified fallback behavior.
-
-### OpenClip Integration
-
-Use [OpenClip](https://github.com/ganeshmshetty/openclip) to send selected text to MoePeek:
-
-1. Install MoePeek and complete its initial setup.
-2. Download [`MoePeek.openclipext.zip`](https://github.com/cosZone/MoePeek/releases/latest/download/MoePeek.openclipext.zip) from the latest release and unzip it.
-3. Open `MoePeek.openclipext` with OpenClip and confirm the installation.
-4. Select text and choose **MoePeek** in OpenClip. The translation appears in MoePeek using your configured services and target language.
-
-### PopClip Integration
-
-If you use [PopClip](https://www.popclip.app/), you can translate selected text with a single click from the PopClip bar.
-
-**Install the extension:**
-
-1. Make sure MoePeek is installed and running.
-2. Download [`MoePeek.popclipext.zip`](https://github.com/cosZone/MoePeek/releases/latest/download/MoePeek.popclipext.zip) from the latest release and unzip it.
-3. Remove the quarantine attribute so macOS allows the extension to load:
-   ```bash
-   xattr -dr com.apple.quarantine /path/to/MoePeek.popclipext
-   ```
-4. Double-click `MoePeek.popclipext` — PopClip will install it automatically.
-5. Select any text in any app → click the **MoePeek** icon in the PopClip bar.
-
-> **Note:** If PopClip shows an error, also make sure MoePeek.app itself has been un-quarantined — see the [FAQ below](#moepeekapp-is-damaged-and-cant-be-opened). ([Related issue](https://github.com/cosZone/MoePeek/issues/9#issuecomment-4167992729))
-
-## FAQ
-
-### "MoePeek.app is damaged and can't be opened"
-
-The app is not notarized with Apple, so macOS Gatekeeper may block it. This does not mean the file is corrupted. To fix:
-
-1. Open **Terminal**
-2. Run:
+Requires macOS 15+, Xcode 16+, and [Tuist](https://tuist.io) (managed via `.mise.toml`):
 
 ```bash
-sudo xattr -r -d com.apple.quarantine /Applications/MoePeek.app
+cp Configurations/Signing.xcconfig.example Configurations/Signing.xcconfig
+tuist install && tuist generate --no-open
+xcodebuild test -workspace MoePeekPlus.xcworkspace -scheme MoePeekPlus -destination 'platform=macOS' CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO
 ```
 
-Then launch the app as usual.
+## Origin & License
 
-### Onboarding screen doesn't appear / want to re-trigger onboarding
+MoePeekPlus is derived from and deeply evolved upon [cosZone/MoePeek](https://github.com/cosZone/MoePeek) (licensed under **GNU AGPL-3.0**). We gratefully acknowledge the original author's clean Swift 6 foundation.
 
-Reset all user preferences to restore the first-launch state:
-
-```bash
-defaults delete com.nahida.MoePeek
-```
-
-Then relaunch the app.
-
-## Contributing
-
-Issues and PRs are welcome! A few things to know:
-
-- I work a day job, so I may not respond immediately — I typically batch-process issues and PRs on weekends.
-- Feel free to fork and build your own version. Per the AGPL-3.0 license, derivative works **must also be open source**.
-
-## Acknowledgements
-
-MoePeek was inspired by [Easydict](https://github.com/tisfeng/Easydict) and [Bob](https://github.com/ripperhe/Bob). Thank you for paving the way.
-
-Built with:
-
-- [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) by Sindre Sorhus
-- [Defaults](https://github.com/sindresorhus/Defaults) by Sindre Sorhus
-- [Sparkle](https://sparkle-project.org/) for auto-updates
-- [Textual](https://github.com/gonzalezreal/textual) for Markdown rendering
-
-## Contributors
-
-<a href="https://github.com/cosZone/MoePeek/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=cosZone/MoePeek" />
-</a>
-
-## Sponsor
-
-<a href="https://afdian.com/a/cosyu"><img width="20%" src="https://pic1.afdiancdn.com/static/img/welcome/button-sponsorme.jpg" alt="Sponsor on Afdian"></a>
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=cosZone/MoePeek&type=date&legend=top-left)](https://www.star-history.com/#cosZone/MoePeek&type=date&legend=top-left)
-
-## License
-
-[AGPL-3.0](LICENSE)
+The MoePeekPlus desktop client source code is released under the **GNU Affero General Public License v3.0** — see [LICENSE](LICENSE) for full terms.

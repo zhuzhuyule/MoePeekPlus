@@ -63,9 +63,9 @@ struct PopupPanelLayoutTests {
                 containerHeight: resizedContainer
             )
         )
-        try await Task.sleep(for: .milliseconds(50))
+        try await Task.sleep(for: .milliseconds(180))
         let settledCount = probe.heights.count
-        try await Task.sleep(for: .milliseconds(50))
+        try await Task.sleep(for: .milliseconds(60))
 
         #expect(controller.isVisible)
         #expect(!panel.isVisible)

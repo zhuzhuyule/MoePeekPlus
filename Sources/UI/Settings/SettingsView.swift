@@ -128,7 +128,7 @@ struct SettingsView: View {
         case .audio:
             TTSSettingsView(registry: ttsRegistry, translationRegistry: registry, coordinator: ttsCoordinator)
         case .about:
-            AboutSettingsView(updaterController: updaterController)
+            AboutSettingsView(updaterController: updaterController, registry: registry)
         }
     }
 }

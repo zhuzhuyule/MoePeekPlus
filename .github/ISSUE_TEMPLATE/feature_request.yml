@@ -1,0 +1,17 @@
+name: Feature Request / 功能建议
+description: Suggest a new explain lens, OCR post-processing action, or workflow improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / 使用场景
+      placeholder: Describe the friction or workflow you want MoePeekPlus to streamline.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+    validations:
+      required: true

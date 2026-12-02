@@ -467,4 +467,8 @@ extension Defaults.Keys {
 
     // Main popup top bar (including OCR), multi-lens Explain dropdown & OCR special actions
     static let popupToolbarConfig = Key<PopupToolbarConfig>("popupToolbarConfig", default: .default)
+
+    // Official one-click channel configuration state & lossless BYOK rollback snapshot (no secrets stored here)
+    static let officialConfigStatus = Key<OfficialConfigStatus?>("officialConfigStatus", default: nil)
+    static let officialConfigBYOKBackup = Key<OfficialConfigBYOKBackup?>("officialConfigBYOKBackup", default: nil)
 }
