@@ -403,7 +403,9 @@ final class TranslationCoordinator {
         case .explain:
             releaseScreenshotContext()
             canReplaceSelection = true
+            isLookupMode = false
             prepareActionSession(with: text, slot: .explain)
+            activePromptStyle = .standard
             startExplain()
             return nil
         case .ask:
@@ -425,6 +427,25 @@ final class TranslationCoordinator {
         isLookupMode = false
         prepareActionSession(with: text, slot: .ask)
         submitAskFollowUp(instruction)
+    }
+
+    /// Triggered by a first-level capsule button or「更多 ▾」preset for styled explanations
+    /// (e.g. ELI5 "给 5 岁小孩讲懂" or KISS "极简核心"). Opens directly into the「解释」slot.
+    func triggerStyledExplain(text: String, style: SmartPromptStyle) {
+        releaseScreenshotContext()
+        canReplaceSelection = true
+        isLookupMode = false
+        prepareActionSession(with: text, slot: .explain)
+        activePromptStyle = style
+        startExplain(forceRefresh: false)
+    }
+
+    /// Switches explanation mode (`标准` / `ELI5` / `KISS`) inside the「解释」slot.
+    /// Hits `sessionCache` instantaneously when the selected style has already been generated for this text.
+    func switchExplainStyle(_ style: SmartPromptStyle) {
+        guard activePromptStyle != style else { return }
+        activePromptStyle = style
+        startExplain(forceRefresh: false)
     }
 
     /// Triggered by a built-in targeted translation preset inside the floating capsule「更多」menu
@@ -1231,6 +1252,12 @@ final class TranslationCoordinator {
         let systemPrompt: String
         let userPrompt: String
         switch style {
+        case .eli5:
+            systemPrompt = ActionPromptTemplates.explainELI5SystemPrompt
+            userPrompt = ActionPromptTemplates.explainELI5UserPrompt(for: trimmed)
+        case .kiss:
+            systemPrompt = ActionPromptTemplates.explainKISSSystemPrompt
+            userPrompt = ActionPromptTemplates.explainKISSUserPrompt(for: trimmed)
         case .explainError:
             systemPrompt = ActionPromptTemplates.explainErrorSystemPrompt
             userPrompt = ActionPromptTemplates.explainErrorUserPrompt(for: trimmed)

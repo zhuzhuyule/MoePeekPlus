@@ -13,6 +13,8 @@ enum CapsuleActionMode: String, CaseIterable, Codable, Equatable, Hashable, Iden
 enum CapsuleActionKind: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Sendable {
     case translate
     case explain
+    case explainELI5
+    case explainKISS
     case ask
     case copy
     case search
@@ -24,6 +26,8 @@ enum CapsuleActionKind: String, CaseIterable, Codable, Equatable, Hashable, Iden
         switch self {
         case .translate: "翻译"
         case .explain: "解释"
+        case .explainELI5: "ELI5 解释（5岁听懂）"
+        case .explainKISS: "KISS 解释（极简核心）"
         case .ask: "问 AI"
         case .copy: "复制"
         case .search: "搜索"
@@ -35,6 +39,8 @@ enum CapsuleActionKind: String, CaseIterable, Codable, Equatable, Hashable, Iden
         switch self {
         case .translate: "character.bubble"
         case .explain: "text.magnifyingglass"
+        case .explainELI5: "face.smiling"
+        case .explainKISS: "bolt"
         case .ask: "sparkles"
         case .copy: "doc.on.doc"
         case .search: "magnifyingglass"
@@ -80,6 +86,8 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
                 CapsuleActionItem(kind: .explain, isEnabled: true),
                 CapsuleActionItem(kind: .ask, isEnabled: true),
                 CapsuleActionItem(kind: .copy, isEnabled: true),
+                CapsuleActionItem(kind: .explainELI5, isEnabled: false),
+                CapsuleActionItem(kind: .explainKISS, isEnabled: false),
                 CapsuleActionItem(kind: .search, isEnabled: false),
                 CapsuleActionItem(kind: .pureOCR, isEnabled: false),
             ]
@@ -89,6 +97,8 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
                 CapsuleActionItem(kind: .explain, isEnabled: true),
                 CapsuleActionItem(kind: .ask, isEnabled: true),
                 CapsuleActionItem(kind: .pureOCR, isEnabled: true),
+                CapsuleActionItem(kind: .explainELI5, isEnabled: false),
+                CapsuleActionItem(kind: .explainKISS, isEnabled: false),
                 CapsuleActionItem(kind: .copy, isEnabled: false),
                 CapsuleActionItem(kind: .search, isEnabled: false),
             ]

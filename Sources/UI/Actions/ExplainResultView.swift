@@ -95,6 +95,9 @@ struct ExplainResultView: View {
                 Divider()
                     .padding(.horizontal, 10)
 
+                // Style switcher bar: 标准 / ELI5 (5岁听懂) / KISS (极简核心)
+                explainStyleBar
+
                 // Body
                 Group {
                     switch coordinator.explainState {
@@ -102,7 +105,7 @@ struct ExplainResultView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("正在生成简明解释…")
+                            Text(loadingHintText)
                                 .font(.popup(name: fontName, size: CGFloat(fontSize)))
                                 .foregroundStyle(LightThemeTokens.textSecondary)
                         }
@@ -151,5 +154,54 @@ struct ExplainResultView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
+    }
+
+    private var loadingHintText: String {
+        switch coordinator.activePromptStyle {
+        case .eli5:
+            String(localized: "正在用 5 岁小孩也能听懂的话解释…")
+        case .kiss:
+            String(localized: "正在用 KISS 极简方式提炼核心…")
+        default:
+            String(localized: "正在生成简明解释…")
+        }
+    }
+
+    private var explainStyleBar: some View {
+        let activePickerStyle = coordinator.activePromptStyle.normalizedExplainPickerStyle
+        return HStack(spacing: 5) {
+            ForEach(SmartPromptStyle.explainPickerStyles, id: \.self) { style in
+                let isSelected = activePickerStyle == style
+                Button {
+                    coordinator.switchExplainStyle(style)
+                } label: {
+                    Text(style.explainPickerTitle)
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(isSelected ? LightThemeTokens.activePillBackground : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder.opacity(0.65),
+                                    lineWidth: 0.75
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(style.explainPickerTooltip)
+                .background { InteractiveMarker() }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 7)
+        .padding(.bottom, 2)
     }
 }

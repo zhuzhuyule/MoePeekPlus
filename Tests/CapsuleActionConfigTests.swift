@@ -47,21 +47,21 @@ import Testing
     @Test func reordersViaIndexSetAndSingleIndexWithoutDroppingOrDuplicating() {
         var config = CapsuleActionConfig.default
 
-        // Move index 4 (.search) to index 0 using SwiftUI onMove semantics
+        // Move index 4 (.explainELI5) to index 0 using SwiftUI onMove semantics
         config.move(in: .selection, fromOffsets: IndexSet(integer: 4), toOffset: 0)
-        #expect(config.actions(for: .selection).map(\.kind) == [.search, .translate, .explain, .ask, .copy, .pureOCR])
+        #expect(config.actions(for: .selection).map(\.kind) == [.explainELI5, .translate, .explain, .ask, .copy, .explainKISS, .search, .pureOCR])
 
-        // Move index 0 (.search) to end (toOffset: 6)
-        config.move(in: .selection, fromOffsets: IndexSet(integer: 0), toOffset: 6)
-        #expect(config.actions(for: .selection).map(\.kind) == [.translate, .explain, .ask, .copy, .pureOCR, .search])
+        // Move index 0 (.explainELI5) to end (toOffset: 8)
+        config.move(in: .selection, fromOffsets: IndexSet(integer: 0), toOffset: 8)
+        #expect(config.actions(for: .selection).map(\.kind) == [.translate, .explain, .ask, .copy, .explainKISS, .search, .pureOCR, .explainELI5])
 
         // Move multiple indices [1, 2] (.explain, .ask) to end
-        config.move(in: .selection, fromOffsets: IndexSet([1, 2]), toOffset: 6)
-        #expect(config.actions(for: .selection).map(\.kind) == [.translate, .copy, .pureOCR, .search, .explain, .ask])
+        config.move(in: .selection, fromOffsets: IndexSet([1, 2]), toOffset: 8)
+        #expect(config.actions(for: .selection).map(\.kind) == [.translate, .copy, .explainKISS, .search, .pureOCR, .explainELI5, .explain, .ask])
 
         // Single-index move helper
         #expect(config.move(in: .screenshot, from: 3, to: 0) == true)
-        #expect(config.actions(for: .screenshot).map(\.kind) == [.pureOCR, .translate, .explain, .ask, .copy, .search])
+        #expect(config.actions(for: .screenshot).map(\.kind) == [.pureOCR, .translate, .explain, .ask, .explainELI5, .explainKISS, .copy, .search])
 
         // Out-of-bounds single-index move fails safely without mutating
         let before = config.actions(for: .screenshot)

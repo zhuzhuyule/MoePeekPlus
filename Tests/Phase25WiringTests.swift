@@ -742,6 +742,77 @@ struct Phase25DynamicCapsuleTests {
         #expect(abs(hoverSize.height - lockedSize.height) < 0.01)
     }
 
+    @Test @MainActor func advancedExplainELI5AndKISSCapsuleAndMoreMenuRouting() {
+        // 1. Both ELI5 and KISS are available as first-level capsule actions (opt-in by default)
+        var capConfig = CapsuleActionConfig.default
+        #expect(!capConfig.isEnabled(.explainELI5, in: .selection))
+        #expect(!capConfig.isEnabled(.explainKISS, in: .selection))
+        let enabledELI5 = capConfig.setEnabled(true, for: .explainELI5, in: .selection)
+        let enabledKISS = capConfig.setEnabled(true, for: .explainKISS, in: .selection)
+        #expect(enabledELI5)
+        #expect(enabledKISS)
+
+        let actions = TriggerCapsuleAction.actions(for: .selection, config: capConfig)
+        #expect(actions.contains(.explainWithStyle(.eli5)))
+        #expect(actions.contains(.explainWithStyle(.kiss)))
+
+        // 2. State machine dispatches styled explain cleanly
+        var sm = TriggerCapsuleStateMachine()
+        _ = sm.send(.show)
+        _ = sm.send(.mouseEntered)
+        _ = sm.send(.hoverDelayFired)
+        let effects = sm.send(.styledExplainClicked(.eli5))
+        #expect(effects.contains(.triggerStyledExplain(.eli5)))
+        #expect(sm.state == .hidden)
+
+        // 3. Built-in presets in「更多 ▾」also wire ELI5 & KISS into onStyledExplainRequested
+        var smartCfg = SmartCapsuleConfig.default
+        smartCfg.enabledBuiltInServices = [.explainELI5, .explainKISS]
+        let resolution = SmartTrailingResolver.resolve(for: "Quantum entanglement links particles across distance.", config: smartCfg)
+        #expect(resolution.moreItems.contains(where: { $0.id == "preset:explainELI5" }))
+        #expect(resolution.moreItems.contains(where: { $0.id == "preset:explainKISS" }))
+
+        let uniquePB = NSPasteboard.withUniqueName()
+        defer { uniquePB.releaseGlobally() }
+        var received: [(SmartPromptStyle, String)] = []
+        let controller = TriggerIconController(
+            pasteboard: uniquePB,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { capConfig },
+            smartCapsuleConfigProvider: { smartCfg }
+        )
+        defer { controller.dismissSilently() }
+        controller.onStyledExplainRequested = { style, text in
+            received.append((style, text))
+        }
+        controller.show(text: "Explain Raft consensus", near: NSPoint(x: 300, y: 300), context: .selection)
+        if let kissAction = resolution.moreItems.first(where: { $0.id == "preset:explainKISS" }) {
+            controller.triggerSmartActionForTesting(kissAction)
+        }
+        #expect(received.count == 1)
+        #expect(received.first?.0 == .kiss)
+        #expect(received.first?.1 == "Explain Raft consensus")
+
+        // 4. Coordinator switches & preserves distinct prompt styles for ELI5 / KISS / standard
+        let registry = TranslationProviderRegistry(
+            providers: [Phase25MockProvider(id: "mock", displayName: "Mock", responseText: "OK")],
+            enabledProviderIDs: { ["mock"] },
+            providerOrder: { [] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase25MockPermissions(),
+            registry: registry
+        )
+        coordinator.triggerStyledExplain(text: "Zero-knowledge proof", style: .eli5)
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activePromptStyle == .eli5)
+        coordinator.switchExplainStyle(.kiss)
+        #expect(coordinator.activePromptStyle == .kiss)
+        #expect(ActionPromptTemplates.explainELI5SystemPrompt.contains("5-year-old"))
+        #expect(ActionPromptTemplates.explainKISSSystemPrompt.contains("KISS"))
+    }
+
     @Test func capsuleSearchActionOpensValidatedURLAndDismissesWithoutOpeningPopup() {
         let uniquePB = NSPasteboard.withUniqueName()
         defer { uniquePB.releaseGlobally() }

@@ -1021,7 +1021,7 @@ final class ACPIntegrationTests: XCTestCase {
         XCTAssertTrue(t4.systemPrompt.contains("The input is Markdown"))
 
         // 7. All 7 built-in action prompts honored via TranslationRequestContext
-        XCTAssertEqual(BuiltInActionPromptKind.allCases.count, 7)
+        XCTAssertEqual(BuiltInActionPromptKind.allCases.count, 9)
         for kind in BuiltInActionPromptKind.allCases {
             let expectedSystem = kind.defaultPrompt
             let composed = TranslationRequestContext.$systemPromptOverride.withValue(expectedSystem) {

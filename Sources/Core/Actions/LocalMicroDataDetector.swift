@@ -1545,6 +1545,8 @@ enum BuiltInSmartServicePreset: String, CaseIterable, Codable, Equatable, Hashab
     case fixGrammar
     case polishProfessional
     case summarizeBullets
+    case explainELI5
+    case explainKISS
     case translateToJapanese
     case explainCodeOrError
 
@@ -1565,6 +1567,8 @@ enum BuiltInSmartServicePreset: String, CaseIterable, Codable, Equatable, Hashab
         case .fixGrammar: String(localized: "语法纠错")
         case .polishProfessional: String(localized: "专业润色")
         case .summarizeBullets: String(localized: "提炼 3 条要点")
+        case .explainELI5: String(localized: "ELI5 解释（5岁听懂）")
+        case .explainKISS: String(localized: "KISS 极简核心")
         case .translateToJapanese: String(localized: "译为自然日文")
         case .explainCodeOrError: String(localized: "代码 / 报错诊断")
         }
@@ -1577,6 +1581,8 @@ enum BuiltInSmartServicePreset: String, CaseIterable, Codable, Equatable, Hashab
         case .fixGrammar: String(localized: "修正语法与拼写，方便替换原文")
         case .polishProfessional: String(localized: "保持原意，提升商务与专业表达")
         case .summarizeBullets: String(localized: "长文瞬间提炼核心结论")
+        case .explainELI5: String(localized: "用生活比喻讲懂，像给 5 岁小孩展示")
+        case .explainKISS: String(localized: "剥离废话，一句话直击最核心本质")
         case .translateToJapanese: String(localized: "锁定目标语种 → 日本語")
         case .explainCodeOrError: String(localized: "解释代码逻辑或定位异常原因")
         }
@@ -1589,6 +1595,8 @@ enum BuiltInSmartServicePreset: String, CaseIterable, Codable, Equatable, Hashab
         case .fixGrammar: "checkmark.bubble"
         case .polishProfessional: "wand.and.stars"
         case .summarizeBullets: "list.bullet.rectangle.portrait"
+        case .explainELI5: "face.smiling"
+        case .explainKISS: "bolt"
         case .translateToJapanese: "character.ja"
         case .explainCodeOrError: "chevron.left.forwardslash.chevron.right"
         }
@@ -1617,6 +1625,10 @@ enum BuiltInSmartServicePreset: String, CaseIterable, Codable, Equatable, Hashab
                 title: title,
                 instruction: "请用最简洁的 3 条要点提炼上面内容的核心结论。"
             )
+        case .explainELI5:
+            .explainWithStyle(.eli5)
+        case .explainKISS:
+            .explainWithStyle(.kiss)
         case .explainCodeOrError:
             .runCustomPrompt(
                 title: title,
@@ -1757,6 +1769,7 @@ enum SmartTrailingOperation: Equatable, Hashable, Sendable {
     case revealInFinder(path: String)
     case openInTerminal(path: String)
     case translateToLanguage(code: String, displayName: String)
+    case explainWithStyle(SmartPromptStyle)
     case runCustomPrompt(title: String, instruction: String)
 }
 
@@ -2453,7 +2466,7 @@ enum SmartMenuContextClassifier: Sendable {
                 return profile.language != .japanese
             case .summarizeBullets:
                 return !profile.isShortPhrase
-            case .fixGrammar, .polishProfessional, .explainCodeOrError:
+            case .fixGrammar, .polishProfessional, .explainELI5, .explainKISS, .explainCodeOrError:
                 return true
             }
         }
@@ -2468,8 +2481,9 @@ enum SmartMenuContextClassifier: Sendable {
                 if preset == .polishProfessional { s -= 15 }
                 if preset == .fixGrammar { s -= 10 }
             }
-            if profile.isLongText && preset == .summarizeBullets {
-                s += 30
+            if profile.isLongText {
+                if preset == .summarizeBullets { s += 30 }
+                if preset == .explainKISS { s += 20 }
             }
             switch profile.language {
             case .english, .japanese:

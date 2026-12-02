@@ -102,6 +102,7 @@ struct TriggerCapsuleView: View {
     var isPreview: Bool = false
     let onPrimaryClick: () -> Void
     let onSelectAction: (PopupActionSlot) -> Void
+    var onSelectStyledExplain: (SmartPromptStyle) -> Void = { _ in }
     var onCopyAndDismiss: () -> Void = {}
     var onSearchInBrowser: () -> Void = {}
     var onSmartAction: (SmartTrailingAction) -> Void = { _ in }
@@ -117,6 +118,7 @@ struct TriggerCapsuleView: View {
         isPreview: Bool = false,
         onPrimaryClick: @escaping () -> Void = {},
         onSelectAction: @escaping (PopupActionSlot) -> Void = { _ in },
+        onSelectStyledExplain: @escaping (SmartPromptStyle) -> Void = { _ in },
         onCopyAndDismiss: @escaping () -> Void = {},
         onSearchInBrowser: @escaping () -> Void = {},
         onSmartAction: @escaping (SmartTrailingAction) -> Void = { _ in },
@@ -127,6 +129,7 @@ struct TriggerCapsuleView: View {
         self.isPreview = isPreview
         self.onPrimaryClick = onPrimaryClick
         self.onSelectAction = onSelectAction
+        self.onSelectStyledExplain = onSelectStyledExplain
         self.onCopyAndDismiss = onCopyAndDismiss
         self.onSearchInBrowser = onSearchInBrowser
         self.onSmartAction = onSmartAction
@@ -273,6 +276,8 @@ struct TriggerCapsuleView: View {
             switch action {
             case let .slot(slot):
                 onSelectAction(slot)
+            case let .explainWithStyle(style):
+                onSelectStyledExplain(style)
             case .copyAndDismiss:
                 onCopyAndDismiss()
             case .searchInBrowser:

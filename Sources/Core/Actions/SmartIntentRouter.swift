@@ -6,12 +6,52 @@ enum SmartTriggerSource: String, Sendable, Equatable, Codable {
     case selection
 }
 
-/// Prompt specialization selected by `SmartIntentRouter` without any extra LLM call.
+/// Prompt specialization selected by `SmartIntentRouter` or explicitly chosen by the user.
 enum SmartPromptStyle: String, Sendable, Equatable, Codable {
     case standard
     case explainError
     case conciseDictionary
     case keyPointsSummary
+    /// Explain Like I'm 5 — everyday analogy + jargon-free plain talk.
+    case eli5
+    /// Keep It Simple, Stupid — one-sentence essence + ultra-short core bullets.
+    case kiss
+
+    /// Interactive explanation styles surfaced in the Explain popup switcher.
+    static let explainPickerStyles: [SmartPromptStyle] = [.standard, .eli5, .kiss]
+
+    var explainPickerTitle: String {
+        switch self {
+        case .eli5: String(localized: "ELI5 · 5岁听懂")
+        case .kiss: String(localized: "KISS · 极简")
+        default: String(localized: "标准")
+        }
+    }
+
+    var explainPickerShortTitle: String {
+        switch self {
+        case .eli5: "ELI5"
+        case .kiss: "KISS"
+        default: String(localized: "标准")
+        }
+    }
+
+    var explainPickerTooltip: String {
+        switch self {
+        case .eli5: String(localized: "像给 5 岁小孩讲故事一样，用生活比喻讲懂核心原理")
+        case .kiss: String(localized: "KISS 极简解释：去掉一切废话，一句话直击本质")
+        default: String(localized: "常规简明解释（核心含义 + 要点拆解）")
+        }
+    }
+
+    /// Maps any prompt style to the highlighted tab in the 3-way Explain style bar.
+    var normalizedExplainPickerStyle: SmartPromptStyle {
+        switch self {
+        case .eli5: .eli5
+        case .kiss: .kiss
+        default: .standard
+        }
+    }
 }
 
 /// High-level category of the frontmost app used for optional context fine-tuning.

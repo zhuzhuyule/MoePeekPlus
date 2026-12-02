@@ -109,12 +109,14 @@ enum TriggerCapsuleContext: Equatable, Sendable {
 /// Concrete action displayed inside the expanded floating capsule.
 enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
     case slot(PopupActionSlot)
+    case explainWithStyle(SmartPromptStyle)
     case copyAndDismiss
     case searchInBrowser
 
     var id: String {
         switch self {
         case let .slot(slot): "slot:\(slot.rawValue)"
+        case let .explainWithStyle(style): "explainStyle:\(style.rawValue)"
         case .copyAndDismiss: "copyAndDismiss"
         case .searchInBrowser: "searchInBrowser"
         }
@@ -123,6 +125,7 @@ enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
     var title: String {
         switch self {
         case let .slot(slot): slot.title
+        case let .explainWithStyle(style): style.explainPickerShortTitle
         case .copyAndDismiss: String(localized: "复制")
         case .searchInBrowser: String(localized: "搜索")
         }
@@ -131,6 +134,9 @@ enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
     var iconSystemName: String {
         switch self {
         case let .slot(slot): slot.iconSystemName
+        case .explainWithStyle(.eli5): "face.smiling"
+        case .explainWithStyle(.kiss): "bolt"
+        case .explainWithStyle: "lightbulb"
         case .copyAndDismiss: "doc.on.doc"
         case .searchInBrowser: "magnifyingglass"
         }
@@ -139,6 +145,7 @@ enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
     var helpText: String {
         switch self {
         case let .slot(slot): "\(slot.title) (\(slot.shortcutLabel))"
+        case let .explainWithStyle(style): style.explainPickerTooltip
         case .copyAndDismiss: String(localized: "复制选中文本并结束")
         case .searchInBrowser: String(localized: "使用默认浏览器搜索并结束")
         }
@@ -148,6 +155,8 @@ enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
         switch kind {
         case .translate: .slot(.translate)
         case .explain: .slot(.explain)
+        case .explainELI5: .explainWithStyle(.eli5)
+        case .explainKISS: .explainWithStyle(.kiss)
         case .ask: .slot(.ask)
         case .copy: .copyAndDismiss
         case .search: .searchInBrowser
@@ -182,6 +191,7 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
         case autoDismissFired
         case primaryCircleClicked
         case actionClicked(PopupActionSlot)
+        case styledExplainClicked(SmartPromptStyle)
         case copyAndDismissClicked
         case searchClicked
         case dismiss
@@ -198,6 +208,7 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
         case collapseWindow
         case dismissWindow
         case triggerAction(PopupActionSlot)
+        case triggerStyledExplain(SmartPromptStyle)
         case copyAndDismiss
         case searchInBrowser
     }
@@ -269,6 +280,16 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
                 .cancelLeaveGraceTimer,
                 .cancelAutoDismissTimer,
                 .triggerAction(slot),
+            ]
+
+        case let .styledExplainClicked(style):
+            guard state != .hidden else { return [] }
+            state = .hidden
+            return [
+                .cancelHoverExpandTimer,
+                .cancelLeaveGraceTimer,
+                .cancelAutoDismissTimer,
+                .triggerStyledExplain(style),
             ]
 
         case .copyAndDismissClicked:

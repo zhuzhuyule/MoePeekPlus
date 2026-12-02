@@ -574,6 +574,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        triggerIconController.onStyledExplainRequested = { [weak self] style, text in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.cancelSmartTranslationAndWait()
+                self.coordinator.triggerStyledExplain(text: text, style: style)
+                if case .idle = self.coordinator.phase { return }
+                self.panelController.showAtCursor()
+            }
+        }
+
         triggerIconController.onCustomPromptRequested = { [weak self] title, instruction, text in
             guard let self else { return }
             Task { @MainActor in

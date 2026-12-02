@@ -4,6 +4,8 @@ import Foundation
 /// Identifies every built-in action system prompt that can be edited or reset in Settings.
 enum BuiltInActionPromptKind: String, CaseIterable, Identifiable, Sendable {
     case explain
+    case explainELI5
+    case explainKISS
     case explainError
     case askSummary
     case askFollowUp
@@ -16,6 +18,8 @@ enum BuiltInActionPromptKind: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .explain: return String(localized: "通用解释")
+        case .explainELI5: return String(localized: "ELI5 解释（5岁听懂）")
+        case .explainKISS: return String(localized: "KISS 极简解释")
         case .explainError: return String(localized: "代码 / 报错排障")
         case .askSummary: return String(localized: "询问 · 初始摘要")
         case .askFollowUp: return String(localized: "询问 · 多轮追问")
@@ -29,6 +33,10 @@ enum BuiltInActionPromptKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .explain:
             return String(localized: "划词或 OCR 文本的「解释」动作。")
+        case .explainELI5:
+            return String(localized: "用生活比喻和零术语大白话讲懂复杂概念，适合快速理解陌生领域。")
+        case .explainKISS:
+            return String(localized: "遵循 KISS 原则剥离废话，一句话点破本质 + 极简核心要点。")
         case .explainError:
             return String(localized: "智能模式识别到代码、日志或报错堆栈时的排障解释。")
         case .askSummary:
@@ -52,6 +60,10 @@ enum BuiltInActionPromptKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .explain:
             return ActionPromptTemplates.defaultExplainSystemPrompt
+        case .explainELI5:
+            return ActionPromptTemplates.defaultExplainELI5SystemPrompt
+        case .explainKISS:
+            return ActionPromptTemplates.defaultExplainKISSSystemPrompt
         case .explainError:
             return ActionPromptTemplates.defaultExplainErrorSystemPrompt
         case .askSummary:
@@ -90,6 +102,22 @@ enum ActionPromptTemplates {
     - **核心含义**：1–2 sentences stating what it means or does.
     - **要点拆解**：2–4 crisp bullet points covering key terms, nuance, or code behavior.
     Rules: no greetings, no filler, do not repeat the full input verbatim, preserve code identifiers in backticks.
+    """
+
+    static let defaultExplainELI5SystemPrompt = """
+    You explain complex ideas so a curious 5-year-old can understand immediately (ELI5).
+    Respond directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown:
+    - **生活比喻**：1–2 sentences turning the core idea into an everyday analogy a 5-year-old knows (toys, food, games, family).
+    - **白话拆解**：2–3 ultra-simple sentences explaining how it works with zero jargon (if a technical word must appear, explain it right away in plain words).
+    Rules: vivid and accurate, no greetings, no filler, do not repeat the full input verbatim.
+    """
+
+    static let defaultExplainKISSSystemPrompt = """
+    You follow the KISS principle (Keep It Simple, Stupid) to distill any content to its bare-bones core.
+    Respond directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown:
+    - **一句话本质**：1 crisp sentence stating the core point as simply as possible.
+    - **核心要点**：2–3 ultra-short bullet points (each concise and high-signal) capturing only what truly matters.
+    Rules: zero jargon, zero background fluff, zero greetings, cut every unnecessary word.
     """
 
     static let defaultExplainErrorSystemPrompt = """
@@ -215,6 +243,30 @@ enum ActionPromptTemplates {
     static func explainUserPrompt(for text: String) -> String {
         """
         请简明解释以下内容：
+
+        \(text)
+        """
+    }
+
+    static var explainELI5SystemPrompt: String {
+        effectiveSystemPrompt(for: .explainELI5)
+    }
+
+    static func explainELI5UserPrompt(for text: String) -> String {
+        """
+        请用给 5 岁小孩也能立刻听懂的生活比喻和大白话解释以下内容：
+
+        \(text)
+        """
+    }
+
+    static var explainKISSSystemPrompt: String {
+        effectiveSystemPrompt(for: .explainKISS)
+    }
+
+    static func explainKISSUserPrompt(for text: String) -> String {
+        """
+        请用 KISS 极简原则（去废话、直击核心）解释以下内容：
 
         \(text)
         """

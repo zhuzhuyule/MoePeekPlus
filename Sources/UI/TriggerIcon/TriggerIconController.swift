@@ -75,6 +75,8 @@ final class TriggerIconController: NSObject {
     var onSmartToast: ((String) -> Void)?
     /// Invoked when a built-in targeted translation preset is selected (e.g. `en`, `zh-Hans`, `ja`).
     var onTargetedTranslationRequested: ((_ targetLanguageCode: String, _ selectedText: String) -> Void)?
+    /// Invoked when ELI5 or KISS styled explanation is triggered from the capsule or「更多 ▾」menu.
+    var onStyledExplainRequested: ((_ style: SmartPromptStyle, _ selectedText: String) -> Void)?
     /// Invoked when a built-in or user custom AI Prompt action is selected from「更多」.
     var onCustomPromptRequested: ((_ title: String, _ instruction: String, _ selectedText: String) -> Void)?
     /// Optional testing/override hook for QR code presentation.
@@ -200,6 +202,10 @@ final class TriggerIconController: NSObject {
             onSelectAction: { [weak self] slot in
                 self?.lastTriggerWasPrimaryBall = false
                 self?.send(.actionClicked(slot))
+            },
+            onSelectStyledExplain: { [weak self] style in
+                self?.lastTriggerWasPrimaryBall = false
+                self?.send(.styledExplainClicked(style))
             },
             onCopyAndDismiss: { [weak self] in
                 self?.lastTriggerWasPrimaryBall = false
@@ -762,6 +768,9 @@ final class TriggerIconController: NSObject {
         case let .translateToLanguage(code, _):
             onTargetedTranslationRequested?(code, text)
 
+        case let .explainWithStyle(style):
+            onStyledExplainRequested?(style, text)
+
         case let .runCustomPrompt(title, instruction):
             onCustomPromptRequested?(title, instruction, text)
         }
@@ -800,6 +809,8 @@ final class TriggerIconController: NSObject {
             fadeOutAndDismiss()
         case let .triggerAction(slot):
             triggerAction(slot)
+        case let .triggerStyledExplain(style):
+            triggerStyledExplain(style)
         case .copyAndDismiss:
             performCopyAndDismiss(optionPressed: NSEvent.modifierFlags.contains(.option))
         case .searchInBrowser:
@@ -937,6 +948,21 @@ final class TriggerIconController: NSObject {
         } else if slot == .translate {
             onTranslateRequested?(text)
         }
+    }
+
+    private func triggerStyledExplain(_ style: SmartPromptStyle) {
+        let text = currentText
+        cancelAllTimers()
+        closeMoreMenu(notifyExitIfOutside: false)
+
+        if let panel {
+            panel.contentView = nil
+            panel.orderOut(nil)
+        }
+        cleanup()
+
+        onStyledExplainRequested?(style, text)
+        onDismissed?()
     }
 
     private func cleanup() {
