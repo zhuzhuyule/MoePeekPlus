@@ -6,9 +6,12 @@
 
 [English](README.md) · [下载 Releases](https://github.com/zhuzhuyule/MoePeekPlus/releases) · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/zhuzhuyule/MoePeekPlus/issues)
 
+[![GitHub Stars](https://img.shields.io/github/stars/zhuzhuyule/MoePeekPlus?style=flat-square&logo=github&color=F59E0B)](https://github.com/zhuzhuyule/MoePeekPlus/stargazers)
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-0F172A?style=flat-square&logo=apple)](https://github.com/zhuzhuyule/MoePeekPlus/releases)
 [![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-2563EB?style=flat-square)](LICENSE)
+
+> ⭐ **觉得好用？** 欢迎点一颗 **[Star](https://github.com/zhuzhuyule/MoePeekPlus)**，这是对开源项目持续迭代最大的鼓励！
 
 </div>
 
@@ -63,7 +66,6 @@ MoePeekPlus 客户端本体**永久免费开源（AGPL-3.0），没有任何功�
 
 1. **自带 Key / 本地白嫖（默认）**：内置 Apple Vision OCR、本地 Ollama / LM Studio、已登录 ACP CLI 工具及任意自带 API Key，所有密钥严格保存在本机 macOS Keychain。
 2. **可选「⚡ 一键官方配置」**：不想折腾 API Key、OCR 网关与 TTS 服务的用户，可在 **设置 → 关于与支持** 粘贴兑换码、一键配置链接（`moepeekplus://configure?...`）或配置 JSON，预览确认后 1 秒配齐；原有自带配置自动备份，随时可一键无损还原。
-3. **自愿打赏支持**：如果这款工具提升了你的效率，欢迎点个 Star 或在 **设置 → 关于与支持** 中自愿赞助支持持续维护。
 
 ## 从源码编译
 
@@ -80,3 +82,21 @@ xcodebuild test -workspace MoePeekPlus.xcworkspace -scheme MoePeekPlus -destinat
 MoePeekPlus 基于开源项目 [cosZone/MoePeek](https://github.com/cosZone/MoePeek)（**GNU AGPL-3.0**）深度重构与演进，诚挚感谢原作者提供的优秀 Swift 6 原生基础。
 
 本客户端全部源码继续遵循 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源，完整条款见 [LICENSE](LICENSE)。
+
+## 支持项目
+
+如果 MoePeekPlus 每天帮你省下了一点时间，顺手点一颗 **⭐ Star**、分享给身边的 macOS 用户，或在 Issues 里提一条建议，就已经是非常大的支持！
+
+<details>
+<summary>☕ 想请作者喝杯咖啡？点击展开自愿打赏方式（100% 自愿，非必需）</summary>
+
+<br>
+
+MoePeekPlus 客户端永久开源免费，无功能付费墙。如果你愿意自愿赞助支持持续维护与新系统适配：
+
+- **GitHub Sponsors**：https://github.com/sponsors/zhuzhuyule
+- **客户端内入口**：打开 App `设置 → 关于与支持 → 自愿打赏 / 赞助`
+
+感谢你的支持与陪伴！
+
+</details>

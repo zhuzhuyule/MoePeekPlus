@@ -6,9 +6,12 @@
 
 [简体中文](README_zh.md) · [Releases](https://github.com/zhuzhuyule/MoePeekPlus/releases) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/zhuzhuyule/MoePeekPlus/issues)
 
+[![GitHub Stars](https://img.shields.io/github/stars/zhuzhuyule/MoePeekPlus?style=flat-square&logo=github&color=F59E0B)](https://github.com/zhuzhuyule/MoePeekPlus/stargazers)
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-0F172A?style=flat-square&logo=apple)](https://github.com/zhuzhuyule/MoePeekPlus/releases)
 [![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-2563EB?style=flat-square)](LICENSE)
+
+> ⭐ **Like MoePeekPlus?** Leaving a **[Star](https://github.com/zhuzhuyule/MoePeekPlus)** is the easiest way to support the project and help more macOS users discover it.
 
 </div>
 
@@ -63,7 +66,6 @@ MoePeekPlus is **100% free and open-source (AGPL-3.0)** with **zero feature payw
 
 1. **BYOK / Local Free (Default)**: Use Apple Vision OCR, Apple Translation, Ollama/LM Studio, local ACP CLI tools, or your own OpenAI/Anthropic/DeepSeek API keys directly — everything is stored locally in macOS Keychain.
 2. **Optional Official One-Click Config**: For users who prefer not to manage API keys, OCR servers, or TTS gateways themselves, **Settings → About → One-Click Official Config** supports pasting a redemption code, `moepeekplus://configure?...` link, or config JSON (with explicit preview confirmation and **1-click rollback to BYOK**).
-3. **Voluntary Sponsorship**: If MoePeekPlus saves you time, you can support ongoing maintenance via GitHub Sponsors or the support links in **Settings → About**.
 
 ## Build from Source
 
@@ -80,3 +82,21 @@ xcodebuild test -workspace MoePeekPlus.xcworkspace -scheme MoePeekPlus -destinat
 MoePeekPlus is derived from and deeply evolved upon [cosZone/MoePeek](https://github.com/cosZone/MoePeek) (licensed under **GNU AGPL-3.0**). We gratefully acknowledge the original author's clean Swift 6 foundation.
 
 The MoePeekPlus desktop client source code is released under the **GNU Affero General Public License v3.0** — see [LICENSE](LICENSE) for full terms.
+
+## Support the Project
+
+If MoePeekPlus saves you time every day, giving this repository a **⭐ Star** or opening an issue with feedback already means a lot!
+
+<details>
+<summary>☕ Want to buy the author a coffee? (100% voluntary)</summary>
+
+<br>
+
+MoePeekPlus will always stay free and open-source with zero feature paywalls. If you'd like to voluntarily support ongoing maintenance and macOS compatibility updates:
+
+- **GitHub Sponsors**: https://github.com/sponsors/zhuzhuyule
+- **In-App Support Entry**: `Settings → About → Voluntary Sponsorship`
+
+Thank you for using MoePeekPlus!
+
+</details>
