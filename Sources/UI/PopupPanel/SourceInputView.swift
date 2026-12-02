@@ -352,7 +352,7 @@ private final class SubmitAwareTextView: NSTextView {
     }
 
     private func handleSwapLanguagesShortcut(_ event: NSEvent) -> Bool {
-        guard !hasMarkedText(), SwapLanguagesShortcut.matches(event) else { return false }
+        guard !isHiddenOrHasHiddenAncestor, !hasMarkedText(), SwapLanguagesShortcut.matches(event) else { return false }
         if !event.isARepeat {
             onSwapLanguages?()
         }

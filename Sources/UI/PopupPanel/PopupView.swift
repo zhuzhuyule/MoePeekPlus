@@ -12,6 +12,8 @@ struct PopupView: View {
     @State private var editableText: String = ""
     @State private var expandedProviders: Set<String> = []
     @State private var autoPlayedGeneration: Int = -1
+    @State private var mountedActionSlots: Set<PopupActionSlot> = []
+    @Environment(\.popupPanel) private var popupPanel
     @Environment(\.ttsCoordinator) private var ttsCoordinator
     @State private var sourceLang: String = Defaults[.sourceLanguage]
     @State private var targetLang: String = SupportedLanguages.resolvedTarget(
@@ -21,6 +23,7 @@ struct PopupView: View {
     @State private var inputHeight: CGFloat = CGFloat(Defaults[.popupInputHeight])
     @State private var resultLayout = PopupResultLayout()
     @State private var containerWidth: CGFloat = CGFloat(Defaults[.popupDefaultWidth])
+    @State private var layoutBox = PopupLayoutBox(containerWidth: CGFloat(Defaults[.popupDefaultWidth]))
     var onResultLayoutChange: ((PopupResultLayout) -> Void)?
     @Default(.popupFontSize) private var fontSize
     @Default(.popupFontName) private var fontName
@@ -92,14 +95,25 @@ struct PopupView: View {
                     .onChange(of: geo.size.width, initial: true) { _, newWidth in
                         if abs(newWidth - containerWidth) > 0.5 {
                             containerWidth = newWidth
+                            layoutBox.containerWidth = newWidth
                         }
                     }
             }
         )
         .onPreferenceChange(PopupResultLayoutPreferenceKey.self) { layout in
-            resultLayout = layout
+            var merged = resultLayout
+            if let height = layout.containerHeight { merged.containerHeight = height }
+            if let height = layout.contentHeight { merged.contentHeight = height }
+            if let height = layout.viewportHeight { merged.viewportHeight = height }
+            guard merged != resultLayout else { return }
+            resultLayout = merged
+            if let h = merged.containerHeight,
+               abs((layoutBox.containerHeight ?? -1) - h) > 0.5
+            {
+                layoutBox.containerHeight = h
+            }
             clampInputHeightToAllowedRange()
-            onResultLayoutChange?(layout)
+            onResultLayoutChange?(merged)
         }
         .overlay(alignment: .top) {
             if coordinator.isPinned {
@@ -629,22 +643,78 @@ struct PopupView: View {
                 .padding(.vertical, contentHorizontalPadding)
                 Spacer(minLength: 0)
             } else {
-                switch coordinator.activeAction {
-                case .translate:
-                    translateSlotContent
-
-                case .explain:
-                    explainSlotContent
-
-                case .ask:
-                    askSlotContent
-
-                case .pureOCR:
-                    pureOCRSlotContent
+                ZStack {
+                    ForEach(PopupActionSlot.allCases) { slot in
+                        if mountedActionSlots.contains(slot) || coordinator.activeAction == slot {
+                            let isActive = coordinator.activeAction == slot
+                            KeepAliveVisibilityHost(isActive: isActive, updatesRootView: false) {
+                                activeSlotContainer(for: slot)
+                                    .preferredColorScheme(.light)
+                                    .environment(\.popupPanel, popupPanel)
+                                    .environment(\.ttsCoordinator, ttsCoordinator)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .allowsHitTesting(isActive)
+                            .accessibilityHidden(!isActive)
+                            .zIndex(isActive ? 1 : 0)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChange(of: coordinator.activeAction, initial: true) { oldSlot, newSlot in
+                    mountedActionSlots.insert(newSlot)
+                    if oldSlot == .pureOCR && newSlot != .pureOCR {
+                        popupPanel?.dismissActivePopoverIfOpen()
+                    }
+                    if newSlot == .translate {
+                        onResultLayoutChange?(resultLayout)
+                    }
                 }
             }
         }
         .padding(.bottom, (coordinator.activeAction == .ask || coordinator.activeAction == .pureOCR) ? 0 : 8)
+    }
+
+    @ViewBuilder
+    private func activeSlotContainer(for slot: PopupActionSlot) -> some View {
+        switch slot {
+        case .translate:
+            TranslateSlotHostView(
+                coordinator: coordinator,
+                layoutBox: layoutBox,
+                onDismiss: onDismiss,
+                onLayoutChange: { contentHeight, viewportHeight in
+                    guard coordinator.activeAction == .translate else { return }
+                    var merged = resultLayout
+                    if let contentHeight { merged.contentHeight = contentHeight }
+                    if let viewportHeight { merged.viewportHeight = viewportHeight }
+                    guard merged != resultLayout else { return }
+                    resultLayout = merged
+                    onResultLayoutChange?(merged)
+                }
+            )
+
+        case .explain:
+            ExplainSlotHostView(
+                coordinator: coordinator,
+                onShowCopyToast: onShowCopyToast,
+                onOpenSettings: onOpenSettings
+            )
+
+        case .ask:
+            AskSlotHostView(
+                coordinator: coordinator,
+                onShowCopyToast: onShowCopyToast,
+                onOpenSettings: onOpenSettings
+            )
+
+        case .pureOCR:
+            PureOCRSlotHostView(
+                coordinator: coordinator,
+                layoutBox: layoutBox,
+                onShowCopyToast: onShowCopyToast
+            )
+        }
     }
 
     // MARK: - Translate Slot
@@ -1175,5 +1245,373 @@ struct InteractiveMarker: NSViewRepresentable {
         if let identifier {
             nsView.identifier = NSUserInterfaceItemIdentifier(identifier)
         }
+    }
+}
+
+// MARK: - Keep-Alive Slot Hosts (Zero RootView Reassignment Across Popup Tab Switches)
+
+@MainActor @Observable
+private final class PopupLayoutBox {
+    var containerWidth: CGFloat
+    var containerHeight: CGFloat?
+
+    init(containerWidth: CGFloat, containerHeight: CGFloat? = nil) {
+        self.containerWidth = containerWidth
+        self.containerHeight = containerHeight
+    }
+}
+
+private struct PopupCompactSourceStrip: View {
+    let coordinator: TranslationCoordinator
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(coordinator.sourceText)
+                .font(.system(size: 11.5))
+                .foregroundStyle(LightThemeTokens.textSecondary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                coordinator.toggleSourceCollapsed()
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.textTertiary)
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .help(String(localized: "折叠原文 (⌘E)"))
+            .background { InteractiveMarker() }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+}
+
+private struct TranslateSlotHostView: View {
+    let coordinator: TranslationCoordinator
+    let layoutBox: PopupLayoutBox
+    var onDismiss: (() -> Void)?
+    let onLayoutChange: (CGFloat?, CGFloat?) -> Void
+
+    @State private var editableText: String = ""
+    @State private var expandedProviders: Set<String> = []
+    @State private var sourceLang: String = Defaults[.sourceLanguage]
+    @State private var targetLang: String = SupportedLanguages.resolvedTarget(
+        Defaults[.targetLanguage],
+        favoriteCodes: Defaults[.favoriteTargetLanguages]
+    )
+    @State private var inputHeight: CGFloat = CGFloat(Defaults[.popupInputHeight])
+    @Default(.popupFontSize) private var fontSize
+    @Default(.popupFontName) private var fontName
+
+    private let inputMinHeight: CGFloat = 36
+    private let contentHorizontalPadding: CGFloat = 14
+
+    private var inputSixLineHeight: CGFloat {
+        let editorLineHeight = NSFont.popup(name: fontName, size: CGFloat(fontSize)).lineHeight
+        let hintLineHeight = NSFont.popup(name: fontName, size: max(CGFloat(fontSize - 4), 8)).lineHeight
+        return ceil(editorLineHeight * 6 + hintLineHeight + 8)
+    }
+
+    private var maxInputHeight: CGFloat {
+        let containerHeight = layoutBox.containerHeight ?? CGFloat(Defaults[.popupDefaultHeight])
+        let availableHeight = max(containerHeight - 150, inputMinHeight)
+        return max(inputMinHeight, min(inputSixLineHeight, availableHeight))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !coordinator.isSourceCollapsed {
+                SourceInputView(
+                    text: $editableText,
+                    sourceLanguage: coordinator.detectedLanguage ?? sourceLang,
+                    onSubmit: {
+                        coordinator.translate(editableText)
+                    },
+                    onCopyAndClose: {
+                        copySourceAndClose()
+                    },
+                    onSwapLanguages: {
+                        swapLanguages()
+                    },
+                    onContentHeightChange: { preferredHeight in
+                        expandInputHeightIfNeeded(for: preferredHeight)
+                    },
+                    attachments: coordinator.sourceAttachments
+                )
+                .frame(height: inputHeight)
+                .padding(.horizontal, contentHorizontalPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+
+                DraggableDividerView(
+                    inputHeight: $inputHeight,
+                    minHeight: inputMinHeight,
+                    maxHeight: maxInputHeight,
+                    horizontalPadding: contentHorizontalPadding,
+                    onDragEnd: { Defaults[.popupInputHeight] = Int(inputHeight) }
+                )
+            }
+
+            HStack(spacing: 4) {
+                LanguageBarView(
+                    sourceLanguage: $sourceLang,
+                    detectedLanguage: coordinator.detectedLanguage,
+                    detectionConfidence: coordinator.detectionResult?.confidence,
+                    targetLanguage: $targetLang,
+                    onSwap: {
+                        swapLanguages()
+                    }
+                )
+            }
+            .frame(height: 28)
+            .padding(.horizontal, contentHorizontalPadding)
+            .onChange(of: targetLang) { _, newValue in
+                Defaults[.targetLanguage] = newValue
+                guard newValue != coordinator.targetLanguage else { return }
+                if !editableText.isEmpty {
+                    coordinator.translate(editableText)
+                }
+            }
+            .onChange(of: sourceLang) { _, newValue in
+                Defaults[.sourceLanguage] = newValue
+                if !editableText.isEmpty {
+                    coordinator.translate(editableText)
+                }
+            }
+
+            Divider()
+                .padding(.horizontal, contentHorizontalPadding)
+
+            ScrollView {
+                VStack(spacing: 6) {
+                    if let notice = coordinator.tierFallbackNotice, !notice.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 10))
+                            Text(notice)
+                                .font(.system(size: 10.5))
+                        }
+                        .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(LightThemeTokens.fallbackBannerBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(LightThemeTokens.fallbackBannerBorder, lineWidth: 1)
+                        )
+                    }
+
+                    ForEach(coordinator.activeSlots, id: \.id) { provider in
+                        if let state = coordinator.providerStates[provider.id] {
+                            ProviderResultCard(
+                                provider: provider,
+                                state: state,
+                                targetLanguage: targetLang,
+                                isExpanded: expandedBinding(for: provider.id),
+                                isCopyFeedbackActive: coordinator.copiedProviderID == provider.id,
+                                copyFeedbackGeneration: coordinator.copyFeedbackGeneration,
+                                onCopy: {
+                                    coordinator.copyResult(forProviderID: provider.id)
+                                },
+                                onTranslate: {
+                                    coordinator.translateProvider(provider)
+                                },
+                                onRetry: {
+                                    coordinator.retryProvider(provider)
+                                },
+                                attachments: coordinator.sourceAttachments
+                            )
+                        }
+                    }
+
+                    if !coordinator.comparisonCandidates.isEmpty {
+                        ComparisonTranslateBarView(
+                            candidates: coordinator.comparisonCandidates,
+                            activeComparisonIDs: coordinator.comparisonProviderIDs,
+                            onToggleProvider: { provider in
+                                expandedProviders.insert(provider.id)
+                                coordinator.toggleComparisonProvider(provider)
+                            }
+                        )
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, contentHorizontalPadding)
+                .padding(.vertical, 6)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear
+                            .preference(
+                                key: PopupResultLayoutPreferenceKey.self,
+                                value: PopupResultLayout(contentHeight: geometry.size.height)
+                            )
+                    }
+                }
+            }
+            .background {
+                GeometryReader { geometry in
+                    Color.clear
+                        .preference(
+                            key: PopupResultLayoutPreferenceKey.self,
+                            value: PopupResultLayout(viewportHeight: geometry.size.height)
+                        )
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onPreferenceChange(PopupResultLayoutPreferenceKey.self) { slotLayout in
+            onLayoutChange(slotLayout.contentHeight, slotLayout.viewportHeight)
+        }
+        .onAppear {
+            editableText = coordinator.sourceText
+            sourceLang = Defaults[.sourceLanguage]
+            targetLang = coordinator.targetLanguage
+            expandedProviders = Set(coordinator.activeSlots.map(\.id))
+            clampInputHeightToAllowedRange()
+        }
+        .onChange(of: coordinator.sourceText) { _, newValue in
+            editableText = newValue
+        }
+        .onChange(of: coordinator.targetLanguage) { _, newValue in
+            targetLang = newValue
+        }
+        .onChange(of: coordinator.translationGeneration) { _, _ in
+            expandedProviders = Set(coordinator.activeSlots.map(\.id))
+        }
+        .onChange(of: coordinator.copiedProviderID) { _, providerID in
+            guard let providerID else { return }
+            expandedProviders.insert(providerID)
+        }
+        .onChange(of: layoutBox.containerHeight) { _, _ in
+            clampInputHeightToAllowedRange()
+        }
+    }
+
+    private func expandedBinding(for id: String) -> Binding<Bool> {
+        Binding(
+            get: { expandedProviders.contains(id) },
+            set: { isExpanded in
+                if isExpanded {
+                    expandedProviders.insert(id)
+                } else {
+                    expandedProviders.remove(id)
+                }
+            }
+        )
+    }
+
+    private func clampInputHeightToAllowedRange() {
+        let clamped = min(max(inputHeight, inputMinHeight), maxInputHeight)
+        guard clamped != inputHeight else { return }
+        inputHeight = clamped
+    }
+
+    private func expandInputHeightIfNeeded(for preferredHeight: CGFloat) {
+        let baseline = min(max(CGFloat(Defaults[.popupInputHeight]), inputMinHeight), maxInputHeight)
+        let targetHeight = min(max(preferredHeight, baseline), maxInputHeight)
+        guard abs(targetHeight - inputHeight) > 0.5 else { return }
+        inputHeight = targetHeight
+    }
+
+    private func swapLanguages() {
+        let effectiveSource = sourceLang == "auto"
+            ? (coordinator.detectedLanguage ?? targetLang)
+            : sourceLang
+        guard effectiveSource != targetLang else { return }
+        sourceLang = targetLang
+        targetLang = effectiveSource
+    }
+
+    private func copySourceAndClose() {
+        let source = MarkdownSupport.removingAttachmentPlaceholders(editableText)
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        ClipboardWriteCoordinator.suppressNextChange(matching: source)
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(source, forType: .string) else { return }
+        onDismiss?()
+    }
+}
+
+private struct ExplainSlotHostView: View {
+    let coordinator: TranslationCoordinator
+    var onShowCopyToast: ((String) -> Void)?
+    var onOpenSettings: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !coordinator.isSourceCollapsed, !coordinator.sourceText.isEmpty {
+                PopupCompactSourceStrip(coordinator: coordinator)
+                Divider()
+                    .padding(.horizontal, 12)
+            }
+
+            ExplainResultView(
+                coordinator: coordinator,
+                onCopy: {
+                    if coordinator.copyActiveResult() != nil {
+                        onShowCopyToast?(String(localized: "已复制解释"))
+                    }
+                },
+                onOpenSettings: {
+                    onOpenSettings?()
+                }
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct AskSlotHostView: View {
+    let coordinator: TranslationCoordinator
+    var onShowCopyToast: ((String) -> Void)?
+    var onOpenSettings: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !coordinator.isSourceCollapsed,
+               coordinator.askInputMode == .ocrToLLM,
+               !coordinator.sourceText.isEmpty
+            {
+                PopupCompactSourceStrip(coordinator: coordinator)
+                Divider()
+                    .padding(.horizontal, 12)
+            }
+
+            AskResultView(
+                coordinator: coordinator,
+                onCopy: {
+                    if coordinator.copyActiveResult() != nil {
+                        onShowCopyToast?(String(localized: "已复制回答"))
+                    }
+                },
+                onOpenSettings: {
+                    onOpenSettings?()
+                }
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct PureOCRSlotHostView: View {
+    let coordinator: TranslationCoordinator
+    let layoutBox: PopupLayoutBox
+    var onShowCopyToast: ((String) -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            PureOCRView(
+                coordinator: coordinator,
+                containerWidth: layoutBox.containerWidth,
+                onShowCopyToast: { message in
+                    onShowCopyToast?(message)
+                }
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }

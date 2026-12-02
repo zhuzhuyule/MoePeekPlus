@@ -125,11 +125,13 @@ final class TranslationCoordinator {
 
     private(set) var explainState: ActionStreamState = .idle
     private(set) var explainModelName: String = ""
+    private(set) var explainPrivacyBadgeKind: PrivacyBadgeKind = .cloudLLM
 
     private(set) var askInputMode: AskInputMode = .ocrToLLM
     private(set) var askSummaryState: ActionStreamState = .idle
     private(set) var askTurns: [AskTurn] = []
     private(set) var askModelName: String = ""
+    private(set) var askPrivacyBadgeKind: PrivacyBadgeKind = .cloudLLM
     private(set) var askProviderOverrideID: String?
     private(set) var visionGuardState: VisionGuardState?
 
@@ -1019,12 +1021,14 @@ final class TranslationCoordinator {
             cancelExplainTask()
             lastExplainKey = nil
             explainModelName = ""
+            explainPrivacyBadgeKind = .cloudLLM
             explainState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
             return
         }
 
         let modelID = VisionCapabilityChecker.modelID(for: provider)
         explainModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
+        explainPrivacyBadgeKind = PrivacyBadgeKind.forProvider(provider, isVLMDirect: false)
         let style = activePromptStyle
         let cacheKey = SessionResultCache.Key(
             contentHash: SessionResultCache.contentHash(for: trimmed),
@@ -1115,6 +1119,7 @@ final class TranslationCoordinator {
 
             let modelID = VisionCapabilityChecker.modelID(for: provider)
             askModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
+            askPrivacyBadgeKind = PrivacyBadgeKind.forProvider(provider, isVLMDirect: true)
 
             // Pre-flight non-vision guard: 0 network requests / 0 subprocess spawns when provider or model lacks vision support!
             if !VisionCapabilityChecker.supportsVision(provider: provider, modelID: modelID, metadataService: metadataService) {
@@ -1200,6 +1205,7 @@ final class TranslationCoordinator {
             cancelAskTask()
             lastAskSummaryKey = nil
             askModelName = ""
+            askPrivacyBadgeKind = .cloudLLM
             visionGuardState = nil
             askSummaryState = .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务（如 OpenAI / Anthropic / DeepSeek / Ollama）。"))
             return
@@ -1207,6 +1213,7 @@ final class TranslationCoordinator {
 
         let modelID = VisionCapabilityChecker.modelID(for: provider)
         askModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
+        askPrivacyBadgeKind = PrivacyBadgeKind.forProvider(provider, isVLMDirect: false)
 
         visionGuardState = nil
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1285,6 +1292,8 @@ final class TranslationCoordinator {
                 startAskSummary()
                 return
             }
+            askModelName = ""
+            askPrivacyBadgeKind = .cloudLLM
             askTurns.append(AskTurn(
                 question: question,
                 answer: .error(message: String(localized: "请先在设置中配置至少一个 LLM 服务。"))
@@ -1294,6 +1303,7 @@ final class TranslationCoordinator {
 
         let modelID = VisionCapabilityChecker.modelID(for: provider)
         askModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
+        askPrivacyBadgeKind = PrivacyBadgeKind.forProvider(provider, isVLMDirect: isVLMDirect)
 
         let imagePayload: Data?
         let systemPrompt: String
@@ -1914,6 +1924,8 @@ final class TranslationCoordinator {
         translateFallbackNotice = nil
         explainFallbackNotice = nil
         askFallbackNotice = nil
+        explainPrivacyBadgeKind = .cloudLLM
+        askPrivacyBadgeKind = .cloudLLM
     }
 
     private func settleInterruptedExplainState() {
@@ -2200,6 +2212,8 @@ final class TranslationCoordinator {
                let provider = resolveActionLLMResolution(tier: explainTier, allowAskOverride: false).provider
             {
                 let modelID = VisionCapabilityChecker.modelID(for: provider)
+                explainModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
+                explainPrivacyBadgeKind = PrivacyBadgeKind.forProvider(provider, isVLMDirect: false)
                 lastExplainKey = SessionResultCache.Key(
                     contentHash: SessionResultCache.contentHash(for: trimmedSource),
                     action: .explain,
@@ -2214,6 +2228,8 @@ final class TranslationCoordinator {
                let provider = resolveActionLLMResolution(tier: askTier, allowAskOverride: true).provider
             {
                 let modelID = VisionCapabilityChecker.modelID(for: provider)
+                askModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
+                askPrivacyBadgeKind = PrivacyBadgeKind.forProvider(provider, isVLMDirect: false)
                 lastAskSummaryKey = SessionResultCache.Key(
                     contentHash: SessionResultCache.contentHash(for: trimmedSource),
                     action: .ask,

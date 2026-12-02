@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Standard light-theme scrollable canvas matching the「快捷交互」tab:
@@ -20,7 +21,7 @@ struct SettingsLightCanvas<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: spacing) {
+            LazyVStack(alignment: .leading, spacing: spacing) {
                 content
             }
             .padding(padding)
@@ -28,6 +29,54 @@ struct SettingsLightCanvas<Content: View>: View {
         }
         .background(LightThemeTokens.subtleSurface)
         .preferredColorScheme(.light)
+    }
+}
+
+/// Hosts a SwiftUI tab view inside a dedicated `NSHostingView` whose AppKit `isHidden`
+/// toggles visibility without tearing down the SwiftUI/AppKit hierarchy.
+/// Keeping visited tabs hidden via `NSView.isHidden = true` eliminates:
+/// - full view/NSTextView/Markdown teardown & rebuild on every tab switch;
+/// - hit-testing, cursor-rect, tracking-area, and focus leakage from inactive tabs.
+struct KeepAliveVisibilityHost<Content: View>: NSViewRepresentable {
+    let isActive: Bool
+    let updatesRootView: Bool
+    private let makeContent: () -> Content
+
+    init(
+        isActive: Bool,
+        updatesRootView: Bool = true,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.isActive = isActive
+        self.updatesRootView = updatesRootView
+        self.makeContent = content
+    }
+
+    func makeNSView(context: Context) -> NSHostingView<Content> {
+        let hostingView = NSHostingView(rootView: makeContent())
+        hostingView.sizingOptions = []
+        hostingView.isHidden = !isActive
+        return hostingView
+    }
+
+    func updateNSView(_ nsView: NSHostingView<Content>, context: Context) {
+        let wasVisible = !nsView.isHidden
+        if wasVisible && !isActive {
+            // Resign firstResponder when hiding a tab/slot so hidden text fields or field editors
+            // never intercept keystrokes or skip focus-loss secret persistence.
+            if let window = nsView.window,
+               let responderView = window.firstResponder as? NSView,
+               responderView === nsView || responderView.isDescendant(of: nsView)
+            {
+                window.makeFirstResponder(nil)
+            }
+        }
+        if nsView.isHidden == isActive {
+            nsView.isHidden = !isActive
+        }
+        if isActive && updatesRootView {
+            nsView.rootView = makeContent()
+        }
     }
 }
 

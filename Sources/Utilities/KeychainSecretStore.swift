@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 
 /// Pluggable backend for secret storage so unit tests run with `InMemorySecretBackend`
@@ -146,6 +147,10 @@ final class KeychainSecretStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let defaultsSuiteName: String?
     private let treatEmptyLegacyAsDelete: Bool
+    /// Serializes backend I/O + cache mutations so concurrent misses/writes can never poison `memoryCache`.
+    private let ioLock = NSLock()
+    /// Thread-safe read-through cache avoiding repeated synchronous `SecItemCopyMatching` IPCs on `@MainActor`.
+    private let memoryCache = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
     init(
         service: String = AppIdentity.keychainService,
@@ -161,6 +166,12 @@ final class KeychainSecretStore: @unchecked Sendable {
         self.treatEmptyLegacyAsDelete = treatEmptyLegacyAsDelete
     }
 
+    func invalidateCache() {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        memoryCache.withLock { $0.removeAll() }
+    }
+
     private func persistentLegacyValue(forKey key: String) -> String? {
         if let domainName = defaultsSuiteName ?? Bundle.main.bundleIdentifier,
            let domain = defaults.persistentDomain(forName: domainName)
@@ -173,50 +184,113 @@ final class KeychainSecretStore: @unchecked Sendable {
         return nil
     }
 
+    /// Fast pre-check before reading `UserDefaults.persistentDomain(forName:)` (which copies the entire plist).
+    /// Returns `true` only when a legacy plaintext key may exist in persistent storage.
+    private func mayHavePersistentLegacyValue(forKey key: String) -> Bool {
+        guard let raw = defaults.object(forKey: key) as? String else {
+            return false
+        }
+        if !raw.isEmpty {
+            return true
+        }
+        // Volatile `Defaults.Key` registrations default to "". Only probe persistent domain for empty strings
+        // when `treatEmptyLegacyAsDelete` is active (unit test isolation).
+        return treatEmptyLegacyAsDelete
+    }
+
     /// Reads a secret by account name. If a legacy plaintext `UserDefaults` key is present
     /// in persistent storage, migrates non-empty values into Keychain and removes the plaintext entry
     /// ONLY when `backend.save(...)` succeeds (or when the legacy value is blank).
     func secret(forKey account: String, legacyDefaultsKey: String? = nil) -> String {
+        let needsLegacyCheck = legacyDefaultsKey.map { mayHavePersistentLegacyValue(forKey: $0) } ?? false
+        if !needsLegacyCheck, let cached = memoryCache.withLock({ $0[account] }) {
+            return cached
+        }
+
+        ioLock.lock()
+        defer { ioLock.unlock() }
+
         if let legacyKey = legacyDefaultsKey,
+           mayHavePersistentLegacyValue(forKey: legacyKey),
            let legacyValue = persistentLegacyValue(forKey: legacyKey)
         {
             let trimmed = legacyValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 if backend.save(service: service, account: account, value: legacyValue) {
                     defaults.removeObject(forKey: legacyKey)
+                    memoryCache.withLock { $0[account] = legacyValue }
+                } else {
+                    memoryCache.withLock { $0.removeValue(forKey: account) }
                 }
                 return legacyValue
             }
             defaults.removeObject(forKey: legacyKey)
             if treatEmptyLegacyAsDelete {
-                _ = backend.delete(service: service, account: account)
+                let deleted = backend.delete(service: service, account: account)
+                memoryCache.withLock {
+                    if deleted {
+                        $0[account] = ""
+                    } else {
+                        $0.removeValue(forKey: account)
+                    }
+                }
                 return ""
             }
         }
-        return backend.load(service: service, account: account) ?? ""
+        if let cached = memoryCache.withLock({ $0[account] }) {
+            return cached
+        }
+        let loaded = backend.load(service: service, account: account) ?? ""
+        memoryCache.withLock { $0[account] = loaded }
+        return loaded
     }
 
     /// Persists a secret in Keychain and clears any legacy plaintext `UserDefaults` key
     /// once the backend write succeeds (or when explicitly clearing with an empty value).
     func setSecret(_ value: String, forKey account: String, legacyDefaultsKey: String? = nil) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+
         if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            _ = backend.delete(service: service, account: account)
+            let deleted = backend.delete(service: service, account: account)
             if let legacyKey = legacyDefaultsKey {
                 defaults.removeObject(forKey: legacyKey)
             }
+            memoryCache.withLock {
+                if deleted {
+                    $0[account] = ""
+                } else {
+                    $0.removeValue(forKey: account)
+                }
+            }
         } else {
             let saved = backend.save(service: service, account: account, value: value)
-            if saved, let legacyKey = legacyDefaultsKey {
-                defaults.removeObject(forKey: legacyKey)
+            if saved {
+                if let legacyKey = legacyDefaultsKey {
+                    defaults.removeObject(forKey: legacyKey)
+                }
+                memoryCache.withLock { $0[account] = value }
+            } else {
+                memoryCache.withLock { $0.removeValue(forKey: account) }
             }
         }
     }
 
     func deleteSecret(forKey account: String, legacyDefaultsKey: String? = nil) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+
         if let legacyKey = legacyDefaultsKey {
             defaults.removeObject(forKey: legacyKey)
         }
-        _ = backend.delete(service: service, account: account)
+        let deleted = backend.delete(service: service, account: account)
+        memoryCache.withLock {
+            if deleted {
+                $0[account] = ""
+            } else {
+                $0.removeValue(forKey: account)
+            }
+        }
     }
 
     /// Losslessly migrates a single plaintext `UserDefaults` secret into Keychain and removes it
@@ -224,6 +298,9 @@ final class KeychainSecretStore: @unchecked Sendable {
     /// Returns `true` if a non-empty secret was migrated.
     @discardableResult
     func migrateLegacySecret(account: String, legacyDefaultsKey: String) -> Bool {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+
         guard let legacyValue = persistentLegacyValue(forKey: legacyDefaultsKey) else {
             return false
         }
@@ -234,6 +311,9 @@ final class KeychainSecretStore: @unchecked Sendable {
         let saved = backend.save(service: service, account: account, value: legacyValue)
         if saved {
             defaults.removeObject(forKey: legacyDefaultsKey)
+            memoryCache.withLock { $0[account] = legacyValue }
+        } else {
+            memoryCache.withLock { $0.removeValue(forKey: account) }
         }
         return saved
     }

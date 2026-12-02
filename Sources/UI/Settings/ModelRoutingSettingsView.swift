@@ -95,6 +95,7 @@ struct ModelRoutingSettingsView: View {
     }
 
     var body: some View {
+        let currentLLMProviders = llmProviders
         SettingsLightCanvas {
             SettingsLightSection("模型路由说明") {
                 Text("各档模型路由均为可选项：留空「自动跟随默认」或保持「继承主配置模型」开启时，MoePeekPlus 优先使用你在「Services / Order」中已配置的自定义/API/本地模型；「👁 视觉识图档」与文本解释/询问彻底解耦，专用于截图 VLM 识图与 VLM 模型 OCR。")
@@ -106,7 +107,7 @@ struct ModelRoutingSettingsView: View {
             tierSection(
                 title: "快速档（Fast）",
                 subtitle: "用于日常「解释」与默认「询问」摘要，建议绑定延迟低、性价比高的模型（如 gpt-4o-mini / deepseek-chat / 本地 Ollama）。",
-                providers: llmProviders,
+                providers: currentLLMProviders,
                 binding: $fastTarget,
                 allowModelOverride: true
             )
@@ -114,7 +115,7 @@ struct ModelRoutingSettingsView: View {
             tierSection(
                 title: "高级档（Advanced）",
                 subtitle: "用于复杂代码/报错深度解释或点击「高级」切档后的强推理问答（如 claude-sonnet / gpt-4o / deepseek-reasoner）。",
-                providers: llmProviders,
+                providers: currentLLMProviders,
                 binding: $advancedTarget,
                 allowModelOverride: true
             )

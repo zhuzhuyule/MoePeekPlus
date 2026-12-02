@@ -2528,6 +2528,108 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
         XCTAssertFalse(panel.isUserResizing)
         XCTAssertEqual(panel.suppressNextMoveSave, 0)
     }
+
+    // MARK: - Phase 4.3 Tab Switch Performance & Keychain Read-Through Cache
+
+    func testKeychainSecretStoreCachesReadsInMemoryAndInvalidatesOnWriteAndDelete() {
+        let suiteName = "com.zac.MoePeekPlus.tests.cache.\(UUID().uuidString)"
+        let isolatedDefaults = UserDefaults(suiteName: suiteName)!
+        isolatedDefaults.removePersistentDomain(forName: suiteName)
+        defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+
+        let countingBackend = CountingSecretBackend()
+        countingBackend.seed(service: "com.zac.test.cache", account: "provider_openai_apiKey", value: "sk-cached-123")
+        let store = KeychainSecretStore(
+            service: "com.zac.test.cache",
+            backend: countingBackend,
+            defaults: isolatedDefaults,
+            defaultsSuiteName: suiteName
+        )
+
+        // 50 repeated reads (simulating SwiftUI body re-evaluations across tabs) must hit backend.load ONLY ONCE
+        for _ in 0..<50 {
+            XCTAssertEqual(
+                store.secret(forKey: "provider_openai_apiKey", legacyDefaultsKey: "provider_openai_apiKey"),
+                "sk-cached-123"
+            )
+        }
+        XCTAssertEqual(countingBackend.loadCount, 1, "Repeated secret() reads must be served from in-memory cache")
+
+        // Missing key also caches empty string so unconfigured providers don't hammer Keychain IPC
+        for _ in 0..<25 {
+            XCTAssertEqual(
+                store.secret(forKey: "provider_deepseek_apiKey", legacyDefaultsKey: "provider_deepseek_apiKey"),
+                ""
+            )
+        }
+        XCTAssertEqual(countingBackend.loadCount, 2, "Unconfigured empty keys must also cache without repeated IPC")
+
+        // setSecret updates cache immediately without extra load
+        store.setSecret("sk-rotated-456", forKey: "provider_openai_apiKey", legacyDefaultsKey: "provider_openai_apiKey")
+        XCTAssertEqual(store.secret(forKey: "provider_openai_apiKey", legacyDefaultsKey: "provider_openai_apiKey"), "sk-rotated-456")
+        XCTAssertEqual(countingBackend.loadCount, 2)
+
+        // deleteSecret clears cache immediately without extra load
+        store.deleteSecret(forKey: "provider_openai_apiKey", legacyDefaultsKey: "provider_openai_apiKey")
+        XCTAssertEqual(store.secret(forKey: "provider_openai_apiKey", legacyDefaultsKey: "provider_openai_apiKey"), "")
+        XCTAssertEqual(countingBackend.loadCount, 2)
+    }
+
+    @MainActor
+    func testPopupPanelIgnoresHiddenKeepAliveSlotSubviewsForDragAndFocus() {
+        let panel = PopupPanel(contentRect: NSRect(x: 100, y: 100, width: 420, height: 320))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+
+        let hiddenSlot = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+        hiddenSlot.isHidden = true
+        let hiddenTextView = NSTextView(frame: NSRect(x: 10, y: 10, width: 200, height: 80))
+        hiddenTextView.identifier = NSUserInterfaceItemIdentifier(PopupPanelViewIdentifier.sourceInputTextView)
+        hiddenSlot.addSubview(hiddenTextView)
+
+        let visibleSlot = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+        let visibleTextView = NSTextView(frame: NSRect(x: 10, y: 10, width: 200, height: 80))
+        visibleTextView.identifier = NSUserInterfaceItemIdentifier(PopupPanelViewIdentifier.sourceInputTextView)
+        visibleSlot.addSubview(visibleTextView)
+
+        container.addSubview(hiddenSlot)
+        container.addSubview(visibleSlot)
+        panel.contentView = container
+
+        panel.focusSourceInput()
+        XCTAssertTrue(
+            panel.firstResponder === visibleTextView,
+            "focusSourceInput() must ignore hidden keep-alive slot text views and focus the visible one"
+        )
+    }
+}
+
+private final class CountingSecretBackend: SecretStorageBackend, @unchecked Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (storage: [String: String](), loads: 0))
+
+    var loadCount: Int { state.withLock { $0.loads } }
+
+    func seed(service: String, account: String, value: String) {
+        state.withLock { $0.storage["\(service)::\(account)"] = value }
+    }
+
+    func load(service: String, account: String) -> String? {
+        state.withLock {
+            $0.loads += 1
+            return $0.storage["\(service)::\(account)"]
+        }
+    }
+
+    @discardableResult
+    func save(service: String, account: String, value: String) -> Bool {
+        state.withLock { $0.storage["\(service)::\(account)"] = value }
+        return true
+    }
+
+    @discardableResult
+    func delete(service: String, account: String) -> Bool {
+        _ = state.withLock { $0.storage.removeValue(forKey: "\(service)::\(account)") }
+        return true
+    }
 }
 
 private final class Phase4FlakyOnceProvider: ParallelModelProvider, @unchecked Sendable {

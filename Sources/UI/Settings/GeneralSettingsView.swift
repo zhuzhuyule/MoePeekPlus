@@ -28,14 +28,9 @@ struct GeneralSettingsView: View {
     @Default(.ocrGatewayCustomURL) private var ocrGatewayCustomURL
     @Default(.modelRouteVision) private var modelRouteVision
     @Default(.customProviders) private var customProviders
-    @State private var ocrGatewayToken: String = KeychainSecretStore.shared.secret(
-        forKey: KeychainSecretStore.ocrGatewayTokenAccount,
-        legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
-    )
-    @State private var lastPersistedOCRToken: String = KeychainSecretStore.shared.secret(
-        forKey: KeychainSecretStore.ocrGatewayTokenAccount,
-        legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
-    )
+    @State private var ocrGatewayToken: String = ""
+    @State private var lastPersistedOCRToken: String = ""
+    @State private var didLoadOCRToken = false
     @State private var ocrTokenPersistTask: Task<Void, Never>?
     @FocusState private var isOCRTokenFocused: Bool
     static let defaultOCRAdvancedExpanded = false
@@ -124,9 +119,23 @@ struct GeneralSettingsView: View {
         }
     }
 
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLogin = false
     @State private var showRestartAlert = false
-    @State private var availableFonts = NSFontManager.shared.availableFontFamilies
+    @State private var availableFonts: [String] = []
+
+    /// One-time cached system font family list so `NSFontManager.shared.availableFontFamilies`
+    /// never blocks `@MainActor` repeatedly on Settings mounts.
+    @MainActor
+    private enum SystemFontFamilyCache {
+        static var cached: [String]?
+
+        static func loadIfNeeded() -> [String] {
+            if let cached { return cached }
+            let list = NSFontManager.shared.availableFontFamilies.sorted()
+            cached = list
+            return list
+        }
+    }
 
     var body: some View {
         SettingsLightCanvas {
@@ -175,6 +184,8 @@ struct GeneralSettingsView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .onChange(of: launchAtLogin) { _, newValue in
+                        let currentStatus = SMAppService.mainApp.status == .enabled
+                        guard newValue != currentStatus else { return }
                         do {
                             if newValue {
                                 try SMAppService.mainApp.register()
@@ -543,11 +554,16 @@ struct GeneralSettingsView: View {
                     Picker("Font:", selection: $popupFontName) {
                         Text("System Default")
                             .tag("")
-                        Divider()
-                        ForEach(availableFonts, id: \.self) { family in
-                            Text(family)
-                                .font(.custom(family, size: 13))
-                                .tag(family)
+                        if !popupFontName.isEmpty, !availableFonts.contains(popupFontName) {
+                            Text(popupFontName)
+                                .tag(popupFontName)
+                        }
+                        if !availableFonts.isEmpty {
+                            Divider()
+                            ForEach(availableFonts, id: \.self) { family in
+                                Text(family)
+                                    .tag(family)
+                            }
                         }
                     }
                     .labelsHidden()
@@ -585,6 +601,28 @@ struct GeneralSettingsView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("The uploaded image will be deleted. You can choose another image any time.")
+        }
+        .onAppear {
+            if !didLoadOCRToken {
+                let stored = KeychainSecretStore.shared.secret(
+                    forKey: KeychainSecretStore.ocrGatewayTokenAccount,
+                    legacyDefaultsKey: KeychainSecretStore.ocrGatewayTokenAccount
+                )
+                ocrGatewayToken = stored
+                lastPersistedOCRToken = stored
+                didLoadOCRToken = true
+            }
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+            if availableFonts.isEmpty {
+                if let cached = SystemFontFamilyCache.cached {
+                    availableFonts = cached
+                } else {
+                    Task { @MainActor in
+                        await Task.yield()
+                        availableFonts = SystemFontFamilyCache.loadIfNeeded()
+                    }
+                }
+            }
         }
         .onDisappear {
             flushOCRTokenPersist()
@@ -652,7 +690,7 @@ struct GeneralSettingsView: View {
 
     private func scheduleOCRTokenPersist() {
         ocrTokenPersistTask?.cancel()
-        guard ocrGatewayToken != lastPersistedOCRToken else { return }
+        guard didLoadOCRToken, ocrGatewayToken != lastPersistedOCRToken else { return }
         let pending = ocrGatewayToken
         ocrTokenPersistTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
@@ -669,7 +707,7 @@ struct GeneralSettingsView: View {
     private func flushOCRTokenPersist() {
         ocrTokenPersistTask?.cancel()
         ocrTokenPersistTask = nil
-        guard ocrGatewayToken != lastPersistedOCRToken else { return }
+        guard didLoadOCRToken, ocrGatewayToken != lastPersistedOCRToken else { return }
         lastPersistedOCRToken = ocrGatewayToken
         KeychainSecretStore.shared.setSecret(
             ocrGatewayToken,

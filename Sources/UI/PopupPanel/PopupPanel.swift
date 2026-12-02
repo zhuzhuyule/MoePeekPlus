@@ -374,6 +374,7 @@ final class PopupPanel: NSPanel {
     }
 
     private func hasInteractiveMarker(in view: NSView, containing point: NSPoint) -> Bool {
+        guard !view.isHidden else { return false }
         if let marker = view as? InteractiveMarkerView {
             let rect = marker.convert(marker.bounds, to: nil)
             if rect.contains(point) { return true }
@@ -385,6 +386,7 @@ final class PopupPanel: NSPanel {
     }
 
     private func findSourceInputTextView(in view: NSView) -> NSTextView? {
+        guard !view.isHidden else { return nil }
         if view.identifier?.rawValue == PopupPanelViewIdentifier.sourceInputTextView,
            let textView = view as? NSTextView {
             return textView

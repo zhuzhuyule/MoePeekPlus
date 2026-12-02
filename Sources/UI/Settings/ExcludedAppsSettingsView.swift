@@ -97,11 +97,19 @@ struct ExcludedAppsSettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(LightThemeTokens.subtleSurface)
         .preferredColorScheme(.light)
-        .onChange(of: excludedAppBundleIDs, initial: true) { _, newValue in
-            resolvedExcludedApps = newValue.sorted().map { AppInfo.resolve($0) }
-            if let id = selectedBundleID, !newValue.contains(id) {
+        .task(id: excludedAppBundleIDs) {
+            let sortedIDs = excludedAppBundleIDs.sorted()
+            if let id = selectedBundleID, !excludedAppBundleIDs.contains(id) {
                 selectedBundleID = nil
             }
+            // Instant display for already-cached apps; resolve uncached icons/names without stalling tab switch.
+            if sortedIDs.allSatisfy({ AppInfo.cached($0) != nil }) {
+                resolvedExcludedApps = sortedIDs.compactMap { AppInfo.cached($0) }
+                return
+            }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            resolvedExcludedApps = sortedIDs.map { AppInfo.resolve($0) }
         }
     }
 
@@ -132,19 +140,33 @@ struct ExcludedAppsSettingsView: View {
 
 // MARK: - App Info Resolution
 
+@MainActor
 private struct AppInfo {
     let bundleID: String
     let name: String
     let icon: NSImage
 
+    private static var cache: [String: AppInfo] = [:]
+
+    static func cached(_ bundleID: String) -> AppInfo? {
+        cache[bundleID]
+    }
+
     static func resolve(_ bundleID: String) -> AppInfo {
+        if let hit = cache[bundleID] {
+            return hit
+        }
+        let info: AppInfo
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
             let name = FileManager.default.displayName(atPath: url.path)
             let icon = NSWorkspace.shared.icon(forFile: url.path)
-            return AppInfo(bundleID: bundleID, name: name, icon: icon)
+            info = AppInfo(bundleID: bundleID, name: name, icon: icon)
+        } else {
+            let fallbackIcon = NSImage(systemSymbolName: "app", accessibilityDescription: nil)
+                ?? NSImage(size: NSSize(width: 20, height: 20))
+            info = AppInfo(bundleID: bundleID, name: bundleID, icon: fallbackIcon)
         }
-        let fallbackIcon = NSImage(systemSymbolName: "app", accessibilityDescription: nil)
-            ?? NSImage(size: NSSize(width: 20, height: 20))
-        return AppInfo(bundleID: bundleID, name: bundleID, icon: fallbackIcon)
+        cache[bundleID] = info
+        return info
     }
 }

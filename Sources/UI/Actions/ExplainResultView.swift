@@ -16,12 +16,7 @@ struct ExplainResultView: View {
             VStack(alignment: .leading, spacing: 0) {
                 // Header
                 HStack(spacing: 6) {
-                    PrivacyBadgeView(
-                        kind: PrivacyBadgeKind.forProvider(
-                            coordinator.resolveActionLLMProvider(allowAskOverride: false),
-                            isVLMDirect: false
-                        )
-                    )
+                    PrivacyBadgeView(kind: coordinator.explainPrivacyBadgeKind)
 
                     if !coordinator.explainModelName.isEmpty {
                         Text(coordinator.explainModelName)
