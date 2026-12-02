@@ -234,6 +234,22 @@ enum PopupPanelSizing {
     static let lookupMinWidth: CGFloat = 360
     static let lookupEmptyHeight: CGFloat = 132
     static let lookupActiveBaselineHeight: CGFloat = 280
+    /// Caps automatic content-driven growth to 72% of visible screen height and at most 680pt
+    /// so long translations/explanations scroll comfortably even on tall 4K/5K displays.
+    /// Manual edge/corner resizing still allows growing up to `panel.maxSize.height`.
+    static let autoResizeScreenHeightRatio: CGFloat = 0.72
+    static let autoResizeDefaultCeiling: CGFloat = 680
+
+    static func autoResizeMaximumHeight(
+        visibleFrame: NSRect,
+        baselineHeight: CGFloat,
+        panelMaximumHeight: CGFloat
+    ) -> CGFloat {
+        let padding: CGFloat = 8
+        let screenLimit = max(visibleFrame.height - 2 * padding, 0)
+        let ratioCap = min(floor(visibleFrame.height * autoResizeScreenHeightRatio), autoResizeDefaultCeiling)
+        return min(panelMaximumHeight, screenLimit, max(baselineHeight, ratioCap))
+    }
 
     static func lookupInitialSize(hasQuery: Bool) -> CGSize {
         CGSize(

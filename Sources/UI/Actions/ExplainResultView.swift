@@ -154,6 +154,24 @@ struct ExplainResultView: View {
             .lightCardSurface(cornerRadius: 8)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear
+                        .preference(
+                            key: PopupResultLayoutPreferenceKey.self,
+                            value: PopupResultLayout(contentHeight: geometry.size.height)
+                        )
+                }
+            }
+        }
+        .background {
+            GeometryReader { geometry in
+                Color.clear
+                    .preference(
+                        key: PopupResultLayoutPreferenceKey.self,
+                        value: PopupResultLayout(viewportHeight: geometry.size.height)
+                    )
+            }
         }
     }
 

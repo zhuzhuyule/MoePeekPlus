@@ -22,6 +22,8 @@ struct PopupView: View {
     )
     @State private var inputHeight: CGFloat = CGFloat(Defaults[.popupInputHeight])
     @State private var resultLayout = PopupResultLayout()
+    @State private var slotAreaHeight: CGFloat?
+    @State private var slotLayouts: [PopupActionSlot: SlotMeasuredLayout] = [:]
     @State private var containerWidth: CGFloat = CGFloat(Defaults[.popupDefaultWidth])
     @State private var layoutBox = PopupLayoutBox(containerWidth: CGFloat(Defaults[.popupDefaultWidth]))
     var onResultLayoutChange: ((PopupResultLayout) -> Void)?
@@ -114,7 +116,11 @@ struct PopupView: View {
                 layoutBox.containerHeight = h
             }
             clampInputHeightToAllowedRange()
-            onResultLayoutChange?(merged)
+            if coordinator.isLookupMode {
+                onResultLayoutChange?(merged)
+            } else {
+                emitSlotLayoutIfReady(for: coordinator.activeAction)
+            }
         }
         .overlay(alignment: .top) {
             if coordinator.isPinned {
@@ -163,6 +169,7 @@ struct PopupView: View {
         }
         .onChange(of: coordinator.translationGeneration) { _, _ in
             expandedProviders = Set(coordinator.activeSlots.map(\.id))
+            slotLayouts.removeAll()
         }
         .onChange(of: coordinator.copiedProviderID) { _, providerID in
             guard let providerID else { return }
@@ -697,18 +704,74 @@ struct PopupView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    GeometryReader { geo in
+                        Color.clear
+                            .onChange(of: geo.size.height, initial: true) { _, newHeight in
+                                guard abs((slotAreaHeight ?? -1) - newHeight) > 0.5 else { return }
+                                slotAreaHeight = newHeight
+                                emitSlotLayoutIfReady(for: coordinator.activeAction)
+                            }
+                    }
+                }
                 .onChange(of: coordinator.activeAction, initial: true) { oldSlot, newSlot in
                     mountedActionSlots.insert(newSlot)
                     if oldSlot == .pureOCR && newSlot != .pureOCR {
                         popupPanel?.dismissActivePopoverIfOpen()
                     }
-                    if newSlot == .translate {
-                        onResultLayoutChange?(resultLayout)
-                    }
+                    emitSlotLayoutIfReady(for: newSlot)
                 }
             }
         }
         .padding(.bottom, (coordinator.activeAction == .ask || coordinator.activeAction == .pureOCR) ? 0 : 8)
+    }
+
+    private struct SlotMeasuredLayout: Equatable {
+        var contentHeight: CGFloat
+        var innerChromeHeight: CGFloat
+    }
+
+    private func recordSlotLayout(
+        for slot: PopupActionSlot,
+        contentHeight: CGFloat?,
+        viewportHeight: CGFloat?,
+        slotHeight: CGFloat?
+    ) {
+        guard let contentHeight, let viewportHeight, let slotHeight,
+              viewportHeight > 0, slotHeight > 0
+        else { return }
+        let measured = SlotMeasuredLayout(
+            contentHeight: contentHeight,
+            innerChromeHeight: max(slotHeight - viewportHeight, 0)
+        )
+        if let existing = slotLayouts[slot],
+           abs(existing.contentHeight - measured.contentHeight) <= 0.5,
+           abs(existing.innerChromeHeight - measured.innerChromeHeight) <= 0.5
+        {
+            return
+        }
+        slotLayouts[slot] = measured
+        guard coordinator.activeAction == slot else { return }
+        emitSlotLayoutIfReady(for: slot)
+    }
+
+    private func emitSlotLayoutIfReady(for slot: PopupActionSlot) {
+        guard !coordinator.isLookupMode,
+              let measured = slotLayouts[slot],
+              let containerHeight = layoutBox.containerHeight ?? resultLayout.containerHeight,
+              let slotAreaHeight,
+              containerHeight > 0, slotAreaHeight > 0
+        else { return }
+        let outerChromeHeight = max(containerHeight - slotAreaHeight, 0)
+        let totalChromeHeight = outerChromeHeight + measured.innerChromeHeight
+        let referenceContainer = max(containerHeight, totalChromeHeight + 1)
+        let syntheticViewport = max(referenceContainer - totalChromeHeight, 1)
+        let layout = PopupResultLayout(
+            contentHeight: measured.contentHeight,
+            viewportHeight: syntheticViewport,
+            containerHeight: referenceContainer
+        )
+        onResultLayoutChange?(layout)
     }
 
     @ViewBuilder
@@ -720,14 +783,13 @@ struct PopupView: View {
                 layoutBox: layoutBox,
                 onDismiss: onDismiss,
                 onShowCopyToast: onShowCopyToast,
-                onLayoutChange: { contentHeight, viewportHeight in
-                    guard coordinator.activeAction == .translate else { return }
-                    var merged = resultLayout
-                    if let contentHeight { merged.contentHeight = contentHeight }
-                    if let viewportHeight { merged.viewportHeight = viewportHeight }
-                    guard merged != resultLayout else { return }
-                    resultLayout = merged
-                    onResultLayoutChange?(merged)
+                onLayoutChange: { contentHeight, viewportHeight, slotHeight in
+                    recordSlotLayout(
+                        for: .translate,
+                        contentHeight: contentHeight,
+                        viewportHeight: viewportHeight,
+                        slotHeight: slotHeight
+                    )
                 }
             )
 
@@ -735,14 +797,30 @@ struct PopupView: View {
             ExplainSlotHostView(
                 coordinator: coordinator,
                 onShowCopyToast: onShowCopyToast,
-                onOpenSettings: onOpenSettings
+                onOpenSettings: onOpenSettings,
+                onLayoutChange: { contentHeight, viewportHeight, slotHeight in
+                    recordSlotLayout(
+                        for: .explain,
+                        contentHeight: contentHeight,
+                        viewportHeight: viewportHeight,
+                        slotHeight: slotHeight
+                    )
+                }
             )
 
         case .ask:
             AskSlotHostView(
                 coordinator: coordinator,
                 onShowCopyToast: onShowCopyToast,
-                onOpenSettings: onOpenSettings
+                onOpenSettings: onOpenSettings,
+                onLayoutChange: { contentHeight, viewportHeight, slotHeight in
+                    recordSlotLayout(
+                        for: .ask,
+                        contentHeight: contentHeight,
+                        viewportHeight: viewportHeight,
+                        slotHeight: slotHeight
+                    )
+                }
             )
 
         case .pureOCR:
@@ -1105,7 +1183,7 @@ struct PopupView: View {
     }
 }
 
-private struct PopupResultLayoutPreferenceKey: PreferenceKey {
+struct PopupResultLayoutPreferenceKey: PreferenceKey {
     static var defaultValue: PopupResultLayout { PopupResultLayout() }
 
     static func reduce(value: inout PopupResultLayout, nextValue: () -> PopupResultLayout) {
@@ -1360,7 +1438,7 @@ private struct TranslateSlotHostView: View {
     let layoutBox: PopupLayoutBox
     var onDismiss: (() -> Void)?
     var onShowCopyToast: ((String) -> Void)?
-    let onLayoutChange: (CGFloat?, CGFloat?) -> Void
+    let onLayoutChange: (CGFloat?, CGFloat?, CGFloat?) -> Void
 
     @State private var editableText: String = ""
     @State private var expandedProviders: Set<String> = []
@@ -1560,8 +1638,17 @@ private struct TranslateSlotHostView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            GeometryReader { geometry in
+                Color.clear
+                    .preference(
+                        key: PopupResultLayoutPreferenceKey.self,
+                        value: PopupResultLayout(containerHeight: geometry.size.height)
+                    )
+            }
+        }
         .onPreferenceChange(PopupResultLayoutPreferenceKey.self) { slotLayout in
-            onLayoutChange(slotLayout.contentHeight, slotLayout.viewportHeight)
+            onLayoutChange(slotLayout.contentHeight, slotLayout.viewportHeight, slotLayout.containerHeight)
         }
         .onAppear {
             editableText = coordinator.sourceText
@@ -1637,6 +1724,7 @@ private struct ExplainSlotHostView: View {
     let coordinator: TranslationCoordinator
     var onShowCopyToast: ((String) -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onLayoutChange: ((_ contentHeight: CGFloat?, _ viewportHeight: CGFloat?, _ slotHeight: CGFloat?) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1659,6 +1747,18 @@ private struct ExplainSlotHostView: View {
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            GeometryReader { geometry in
+                Color.clear
+                    .preference(
+                        key: PopupResultLayoutPreferenceKey.self,
+                        value: PopupResultLayout(containerHeight: geometry.size.height)
+                    )
+            }
+        }
+        .onPreferenceChange(PopupResultLayoutPreferenceKey.self) { slotLayout in
+            onLayoutChange?(slotLayout.contentHeight, slotLayout.viewportHeight, slotLayout.containerHeight)
+        }
     }
 }
 
@@ -1666,6 +1766,7 @@ private struct AskSlotHostView: View {
     let coordinator: TranslationCoordinator
     var onShowCopyToast: ((String) -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onLayoutChange: ((_ contentHeight: CGFloat?, _ viewportHeight: CGFloat?, _ slotHeight: CGFloat?) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1691,6 +1792,18 @@ private struct AskSlotHostView: View {
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            GeometryReader { geometry in
+                Color.clear
+                    .preference(
+                        key: PopupResultLayoutPreferenceKey.self,
+                        value: PopupResultLayout(containerHeight: geometry.size.height)
+                    )
+            }
+        }
+        .onPreferenceChange(PopupResultLayoutPreferenceKey.self) { slotLayout in
+            onLayoutChange?(slotLayout.contentHeight, slotLayout.viewportHeight, slotLayout.containerHeight)
+        }
     }
 }
 

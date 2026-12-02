@@ -319,4 +319,89 @@ import Testing
         #expect(panel.frame.height == 510)
         #expect(panel.frame.width == 640)
     }
+
+    @Test func autoResizeMaximumHeightCapsLongContentAtScreenRatioWhilePreservingBaseline() {
+        let standardScreen = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+        let capped = PopupPanelSizing.autoResizeMaximumHeight(
+            visibleFrame: standardScreen,
+            baselineHeight: 350,
+            panelMaximumHeight: 960
+        )
+        #expect(capped == 648) // floor(900 * 0.72)
+
+        // Tall 4K/5K display still caps auto-growth at 680pt ceiling (leaving 960pt for manual drag).
+        let tallDisplay = NSRect(x: 0, y: 0, width: 2_560, height: 1_440)
+        let tallCapped = PopupPanelSizing.autoResizeMaximumHeight(
+            visibleFrame: tallDisplay,
+            baselineHeight: 350,
+            panelMaximumHeight: 960
+        )
+        #expect(tallCapped == 680)
+
+        // When user explicitly chose a taller baseline (e.g. 720pt), never cap below baseline.
+        let respectsBaseline = PopupPanelSizing.autoResizeMaximumHeight(
+            visibleFrame: standardScreen,
+            baselineHeight: 720,
+            panelMaximumHeight: 960
+        )
+        #expect(respectsBaseline == 720)
+
+        // Small screen still respects visibleFrame - 16pt padding.
+        let smallScreen = NSRect(x: 0, y: 0, width: 800, height: 400)
+        let smallCapped = PopupPanelSizing.autoResizeMaximumHeight(
+            visibleFrame: smallScreen,
+            baselineHeight: 350,
+            panelMaximumHeight: 960
+        )
+        #expect(smallCapped == 350)
+    }
+
+    @Test @MainActor func switchingFromLongTranslateToShortExplainShrinksPopupBackToBaseline() async {
+        let savedWidth = Defaults[.popupDefaultWidth]
+        let savedHeight = Defaults[.popupDefaultHeight]
+        Defaults[.popupDefaultWidth] = 520
+        Defaults[.popupDefaultHeight] = 350
+        defer {
+            Defaults[.popupDefaultWidth] = savedWidth
+            Defaults[.popupDefaultHeight] = savedHeight
+        }
+
+        let registry = TranslationProviderRegistry(
+            providers: [],
+            enabledProviderIDs: { [] },
+            providerOrder: { [] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: PermissionManager(),
+            registry: registry
+        )
+        let controller = PopupPanelController(coordinator: coordinator, suppressWindowOrdering: true)
+        controller.showAtScreenCenter()
+        defer { controller.dismiss() }
+
+        guard let panel = controller.testingPanel else {
+            Issue.record("Expected headless PopupPanel to be initialized")
+            return
+        }
+
+        // 1. Long translation content grows the popup (capped comfortably by autoResizeMaximumHeight, not full screen).
+        controller.applyResultLayoutForTesting(
+            PopupResultLayout(contentHeight: 1_200, viewportHeight: 220, containerHeight: 350)
+        )
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(40))
+        let grownHeight = panel.frame.height
+        #expect(grownHeight > 350)
+        #expect(grownHeight < 960)
+
+        // 2. Switching to short Explain (KISS) reports compact content height and shrinks cleanly back to baseline.
+        let explainViewport = max(grownHeight - 120, 100)
+        controller.applyResultLayoutForTesting(
+            PopupResultLayout(contentHeight: 155, viewportHeight: explainViewport, containerHeight: grownHeight)
+        )
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(panel.frame.height == 350)
+    }
 }

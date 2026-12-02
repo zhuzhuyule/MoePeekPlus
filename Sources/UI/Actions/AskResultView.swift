@@ -46,6 +46,24 @@ struct AskResultView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear
+                                .preference(
+                                    key: PopupResultLayoutPreferenceKey.self,
+                                    value: PopupResultLayout(contentHeight: geometry.size.height)
+                                )
+                        }
+                    }
+                }
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear
+                            .preference(
+                                key: PopupResultLayoutPreferenceKey.self,
+                                value: PopupResultLayout(viewportHeight: geometry.size.height)
+                            )
+                    }
                 }
                 .onChange(of: coordinator.askTurns.count) { _, _ in
                     if let lastID = coordinator.askTurns.last?.id {

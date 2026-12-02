@@ -360,13 +360,18 @@ final class PopupPanelController {
             let y = maxY >= minY ? min(max(top - height, minY), maxY) : minY
             frame = NSRect(x: panel.frame.minX, y: y, width: panel.frame.width, height: height)
         } else {
+            let autoMaxHeight = PopupPanelSizing.autoResizeMaximumHeight(
+                visibleFrame: screen.visibleFrame,
+                baselineHeight: baselineHeight,
+                panelMaximumHeight: panel.maxSize.height
+            )
             frame = PopupPanelSizing.frameToFit(
                 currentFrame: panel.frame,
                 contentHeight: resultContentHeight,
                 viewportHeight: resultViewportHeight,
                 measuredContainerHeight: measuredContainerHeight,
                 baselineHeight: baselineHeight,
-                maximumHeight: panel.maxSize.height,
+                maximumHeight: autoMaxHeight,
                 visibleFrame: screen.visibleFrame
             )
         }
