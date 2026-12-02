@@ -142,6 +142,10 @@ final class TranslationCoordinator {
     private(set) var smartDecision: SmartIntentDecision?
     private(set) var activePromptStyle: SmartPromptStyle = .standard
     private(set) var microDataItems: [LocalMicroDataItem] = []
+    private(set) var detectedBarcodes: [DetectedBarcodeItem] = []
+    /// True ONLY when the active session originated from a live text selection in another app,
+    /// gating the「替换原文」button so screenshot OCR / clipboard / lookup / history never fire blind `⌘V`.
+    private(set) var canReplaceSelection: Bool = false
     private(set) var explainTier: ModelTier = .fast
     private(set) var askTier: ModelTier = .fast
     private(set) var isLookupMode: Bool = false
@@ -244,13 +248,22 @@ final class TranslationCoordinator {
 
         releaseScreenshotContext()
         switch result {
-        case let .selection(document), let .clipboard(document):
+        case let .selection(document):
+            canReplaceSelection = true
+            if applySmartRouting {
+                applySmartSelection(document: document)
+            } else {
+                translate(document: document)
+            }
+        case let .clipboard(document):
+            canReplaceSelection = false
             if applySmartRouting {
                 applySmartSelection(document: document)
             } else {
                 translate(document: document)
             }
         case .manualInput:
+            canReplaceSelection = false
             prepareInputMode()
         case .cancelled:
             break
@@ -262,6 +275,7 @@ final class TranslationCoordinator {
     /// otherwise preserves legacy translate behavior.
     func triggerSmartSelection(_ text: String, applySmartRouting: Bool = Defaults[.smartModeEnabled]) async {
         releaseScreenshotContext()
+        canReplaceSelection = true
         let document: RichSourceDocument
         if TextSelectionManager.isRichCaptureEnabled,
            let rich = await ClipboardGrabber.grabRichViaClipboard()
@@ -337,9 +351,11 @@ final class TranslationCoordinator {
         permissionManager.refresh()
         guard permissionManager.isAccessibilityGranted else {
             releaseScreenshotContext()
+            canReplaceSelection = false
             activeAction = .translate
             phase = .active
             sourceText = ""
+            microDataItems = []
             globalError = String(localized: "Accessibility permission not granted. Open Settings to enable it.")
             return .present
         }
@@ -353,6 +369,7 @@ final class TranslationCoordinator {
         }
 
         releaseScreenshotContext()
+        canReplaceSelection = true
         translate(document: document)
         return .present
     }
@@ -360,6 +377,7 @@ final class TranslationCoordinator {
     /// Triggered by the floating trigger ball / capsule.
     func translateTriggeredSelection(_ text: String) async {
         releaseScreenshotContext()
+        canReplaceSelection = true
         if TextSelectionManager.isRichCaptureEnabled,
            let document = await ClipboardGrabber.grabRichViaClipboard() {
             translate(document: document)
@@ -376,15 +394,18 @@ final class TranslationCoordinator {
             return nil
         case .explain:
             releaseScreenshotContext()
+            canReplaceSelection = true
             prepareActionSession(with: text, slot: .explain)
             startExplain()
             return nil
         case .ask:
             releaseScreenshotContext()
+            canReplaceSelection = true
             prepareActionSession(with: text, slot: .ask)
             startAskSummary()
             return nil
         case .pureOCR:
+            canReplaceSelection = false
             return await performPureOCR()
         }
     }
@@ -392,18 +413,37 @@ final class TranslationCoordinator {
     /// Triggered by a user-defined custom AI prompt inside the floating capsule「更多」menu.
     func triggerCustomPromptAction(title _: String, instruction: String, text: String) {
         releaseScreenshotContext()
+        canReplaceSelection = true
         isLookupMode = false
         prepareActionSession(with: text, slot: .ask)
         submitAskFollowUp(instruction)
     }
 
+    /// Triggered by a built-in targeted translation preset inside the floating capsule「更多」menu
+    /// (e.g.「译为地道英文」「译为简体中文」「译为自然日文」), overriding the target language for this session only.
+    func triggerTargetedTranslation(text: String, targetLanguageCode: String) {
+        releaseScreenshotContext()
+        canReplaceSelection = true
+        isLookupMode = false
+        startTranslation(
+            text,
+            attachments: [:],
+            preserveScreenshot: false,
+            promptStyle: .standard,
+            cancelOtherActionTasks: false,
+            overrideTargetLanguage: targetLanguageCode
+        )
+    }
+
     /// Replaces the currently selected text in the previously active app with `text`
     /// by snapshotting full pasteboard fidelity under `ClipboardGrabber.withStableAccess`,
     /// writing clean text, sending `⌘V`, and restoring the prior pasteboard only if unmodified.
-    func replaceSelectionInFrontmostApp(with text: String, dismissPopup: () -> Void) {
+    /// Returns `true` when Accessibility permission allowed posting `⌘V`, or `false` when it fell back to copying only.
+    @discardableResult
+    func replaceSelectionInFrontmostApp(with text: String, dismissPopup: () -> Void) -> Bool {
         let cleaned = MarkdownSupport.removingAttachmentPlaceholders(text)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return }
+        guard !cleaned.isEmpty else { return false }
 
         permissionManager.refresh()
         guard permissionManager.isAccessibilityGranted else {
@@ -411,7 +451,7 @@ final class TranslationCoordinator {
             ClipboardWriteCoordinator.suppressNextChange(matching: cleaned)
             pb.clearContents()
             pb.setString(cleaned, forType: .string)
-            return
+            return false
         }
 
         dismissPopup()
@@ -454,6 +494,7 @@ final class TranslationCoordinator {
                 return true
             }
         }
+        return true
     }
 
     private static func postCommandVKeystroke() {
@@ -467,15 +508,27 @@ final class TranslationCoordinator {
         keyUp.post(tap: .cghidEventTap)
     }
 
+    private static func hasInteractiveSecretBarcode(_ barcodes: [DetectedBarcodeItem]) -> Bool {
+        barcodes.contains { item in
+            switch item {
+            case .wifi, .totp: true
+            case .url, .text: false
+            }
+        }
+    }
+
     /// Legacy OCR shortcut helper (kept for existing tests and explicit translate-after-OCR callers).
     @discardableResult
     func ocrAndTranslate() async -> ActionOutcome {
         let requestToken = beginAction()
         permissionManager.refresh()
         guard permissionManager.isScreenRecordingGranted else {
+            releaseScreenshotContext()
+            canReplaceSelection = false
             activeAction = .translate
             phase = .active
             sourceText = ""
+            microDataItems = []
             globalError = String(localized: "Screen recording permission not granted. Open Settings to enable it.")
             return .present
         }
@@ -485,6 +538,7 @@ final class TranslationCoordinator {
             guard !Task.isCancelled, requestToken == actionToken else {
                 return .preserve
             }
+            canReplaceSelection = false
             translate(text)
             return .present
         } catch OCRError.captureCancelled {
@@ -493,9 +547,12 @@ final class TranslationCoordinator {
             return .preserve
         } catch {
             guard requestToken == actionToken else { return .preserve }
+            releaseScreenshotContext()
+            canReplaceSelection = false
             activeAction = .translate
             phase = .active
             sourceText = ""
+            microDataItems = []
             globalError = String(localized: "OCR failed: \(error.localizedDescription)")
             return .present
         }
@@ -523,6 +580,7 @@ final class TranslationCoordinator {
         permissionManager.refresh()
         guard permissionManager.isScreenRecordingGranted else {
             releaseScreenshotContext()
+            canReplaceSelection = false
             activeAction = .pureOCR
             phase = .active
             sourceText = ""
@@ -544,9 +602,12 @@ final class TranslationCoordinator {
                 config: effectiveConfig,
                 frontmostBundleID: frontmostBundleIDProvider()
             )
+            let hasSecretBarcode = Self.hasInteractiveSecretBarcode(result.barcodes)
+            let effectiveSlot: PopupActionSlot = hasSecretBarcode ? .pureOCR : decision.recommendedSlot
 
             // If routed to Pure OCR and user opted into silent copy with non-empty text
-            if decision.recommendedSlot == .pureOCR, silentCopyPreferred, !result.isEmpty {
+            // (never bypass interactive popup when Wi-Fi/TOTP QR action strip is present)
+            if effectiveSlot == .pureOCR, silentCopyPreferred, !result.trimmedText.isEmpty, !hasSecretBarcode {
                 let trimmed = result.trimmedText
                 let copied = await ClipboardGrabber.withStableAccess(to: ocrPasteboard) { pasteboard -> Bool? in
                     guard !Task.isCancelled, requestToken == self.actionToken else { return false }
@@ -564,6 +625,7 @@ final class TranslationCoordinator {
                     )
                 }
                 releaseScreenshotContext()
+                canReplaceSelection = false
                 return copied ? .silentCopied(characterCount: trimmed.count) : .cancelled
             }
 
@@ -578,24 +640,26 @@ final class TranslationCoordinator {
             resetActionSlotStates()
             pureOCRSelectedText = ""
             isSourceCollapsed = false
+            canReplaceSelection = false
 
             currentSourceKind = .screenshot
             capturedScreenshot = screenshot
             ocrResult = result
             sourceText = result.text
             microDataItems = LocalMicroDataDetector.detect(in: result.text)
+            detectedBarcodes = result.barcodes
             smartDecision = decision
             activePromptStyle = decision.promptStyle
             phase = .active
 
-            if decision.suggestVLMDirect {
+            if decision.suggestVLMDirect && !hasSecretBarcode {
                 // Chart / image-only screenshot: route to Ask slot and display VLM direct confirmation banner
                 askInputMode = .ocrToLLM
                 activeAction = .ask
                 return .presentEmptyImageGuide
             }
 
-            switch decision.recommendedSlot {
+            switch effectiveSlot {
             case .translate:
                 startTranslation(
                     result.text,
@@ -630,6 +694,7 @@ final class TranslationCoordinator {
         } catch {
             guard requestToken == actionToken else { return .cancelled }
             releaseScreenshotContext()
+            canReplaceSelection = false
             activeAction = .pureOCR
             phase = .active
             sourceText = ""
@@ -645,9 +710,11 @@ final class TranslationCoordinator {
         permissionManager.refresh()
         guard permissionManager.isScreenRecordingGranted else {
             releaseScreenshotContext()
+            canReplaceSelection = false
             activeAction = .pureOCR
             phase = .active
             sourceText = ""
+            microDataItems = []
             globalError = String(localized: "Screen recording permission not granted. Open Settings to enable it.")
             return .failed
         }
@@ -663,7 +730,8 @@ final class TranslationCoordinator {
             }
 
             let trimmed = result.trimmedText
-            if silentCopyPreferred && !trimmed.isEmpty {
+            let hasSecretBarcode = Self.hasInteractiveSecretBarcode(result.barcodes)
+            if silentCopyPreferred && !trimmed.isEmpty && !hasSecretBarcode {
                 let copied = await ClipboardGrabber.withStableAccess(to: ocrPasteboard) { pasteboard -> Bool? in
                     guard !Task.isCancelled, requestToken == self.actionToken else { return false }
                     ClipboardWriteCoordinator.suppressNextChange(matching: trimmed)
@@ -671,6 +739,7 @@ final class TranslationCoordinator {
                     return pasteboard.setString(trimmed, forType: .string)
                 } ?? false
                 releaseScreenshotContext()
+                canReplaceSelection = false
                 return copied ? .silentCopied(characterCount: trimmed.count) : .cancelled
             }
 
@@ -685,12 +754,14 @@ final class TranslationCoordinator {
             resetActionSlotStates()
             pureOCRSelectedText = ""
             isSourceCollapsed = false
+            canReplaceSelection = false
 
             currentSourceKind = .screenshot
             capturedScreenshot = screenshot
             ocrResult = result
             sourceText = result.text
             microDataItems = LocalMicroDataDetector.detect(in: result.text)
+            detectedBarcodes = result.barcodes
             smartDecision = nil
             activePromptStyle = .standard
             askInputMode = result.isEmpty ? .vlmDirect : .ocrToLLM
@@ -713,9 +784,11 @@ final class TranslationCoordinator {
         } catch {
             guard requestToken == actionToken else { return .cancelled }
             releaseScreenshotContext()
+            canReplaceSelection = false
             activeAction = .pureOCR
             phase = .active
             sourceText = ""
+            microDataItems = []
             globalError = String(localized: "OCR failed: \(error.localizedDescription)")
             return .failed
         }
@@ -770,6 +843,7 @@ final class TranslationCoordinator {
     /// Read clipboard text and translate directly.
     func translateClipboard() async {
         releaseScreenshotContext()
+        canReplaceSelection = false
         if Defaults[.captureRichText],
            let payload = RichTextImporter.payload(from: NSPasteboard.general),
            let document = await RichTextImporter.document(from: payload) {
@@ -781,6 +855,7 @@ final class TranslationCoordinator {
             activeAction = .translate
             phase = .active
             sourceText = ""
+            microDataItems = []
             globalError = String(localized: "Clipboard is empty. Copy some text first.")
             return
         }
@@ -794,10 +869,12 @@ final class TranslationCoordinator {
         cancelActionTasks()
         clearCopyFeedback()
         releaseScreenshotContext()
+        canReplaceSelection = false
         sessionCache.removeAll()
         globalError = nil
         sourceText = ""
         microDataItems = []
+        detectedBarcodes = []
         smartDecision = nil
         activePromptStyle = .standard
         sourceAttachments = [:]
@@ -890,6 +967,7 @@ final class TranslationCoordinator {
         resetActionSlotStates()
         globalError = nil
         microDataItems = []
+        detectedBarcodes = []
         isLookupMode = true
         phase = .active
     }
@@ -1479,6 +1557,7 @@ final class TranslationCoordinator {
             sourceText = trimmed
         }
         microDataItems = LocalMicroDataDetector.detect(in: trimmed)
+        detectedBarcodes = []
         sourceAttachments = [:]
         activeAction = slot
         isSourceCollapsed = false
@@ -1490,14 +1569,19 @@ final class TranslationCoordinator {
         attachments: [String: SourceImageAttachment],
         preserveScreenshot: Bool,
         promptStyle: SmartPromptStyle = .standard,
-        cancelOtherActionTasks: Bool = false
+        cancelOtherActionTasks: Bool = false,
+        overrideTargetLanguage: String? = nil
     ) {
         invalidatePendingAction()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            if !preserveScreenshot {
+                releaseScreenshotContext()
+            }
             activeAction = .translate
             phase = .active
             sourceText = ""
+            microDataItems = []
             globalError = String(localized: "Empty text")
             return
         }
@@ -1531,6 +1615,9 @@ final class TranslationCoordinator {
         }
 
         microDataItems = LocalMicroDataDetector.detect(in: trimmed)
+        if !preserveScreenshot {
+            detectedBarcodes = []
+        }
         activePromptStyle = promptStyle
         sourceAttachments = attachments
         activeAction = .translate
@@ -1549,7 +1636,11 @@ final class TranslationCoordinator {
             detectedLanguage = result.language
         }
 
-        targetLanguage = resolveTargetLanguage(detected: detectedLanguage)
+        if let overrideTargetLanguage, !overrideTargetLanguage.isEmpty {
+            targetLanguage = overrideTargetLanguage
+        } else {
+            targetLanguage = resolveTargetLanguage(detected: detectedLanguage)
+        }
         phase = .active
 
         comparisonProviderIDs = []
@@ -1700,6 +1791,7 @@ final class TranslationCoordinator {
         smartDecision = nil
         activePromptStyle = .standard
         microDataItems = []
+        detectedBarcodes = []
         isLookupMode = false
         isPinned = false
     }
@@ -1983,6 +2075,7 @@ final class TranslationCoordinator {
     private func releaseScreenshotContext() {
         capturedScreenshot = nil
         ocrResult = nil
+        detectedBarcodes = []
         currentSourceKind = .selection
         pureOCRSelectedText = ""
         askInputMode = .ocrToLLM
@@ -2261,12 +2354,14 @@ final class TranslationCoordinator {
         askModelName = ""
         askProviderOverrideID = nil
         isLookupMode = false
+        canReplaceSelection = false
         pureOCRSelectedText = ""
         isSourceCollapsed = false
 
         currentSourceKind = record.sourceKind
         sourceText = record.sourceText
         microDataItems = LocalMicroDataDetector.detect(in: record.sourceText)
+        detectedBarcodes = []
         if let src = record.sourceLang {
             detectedLanguage = src
         }

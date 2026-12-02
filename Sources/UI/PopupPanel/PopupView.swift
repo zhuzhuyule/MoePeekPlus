@@ -172,6 +172,27 @@ struct PopupView: View {
         }
     }
 
+    /// Deduplicates URL micro-data pills that are already surfaced in `DetectedBarcodeStripView`
+    /// so QR-code screenshots never show duplicate link rows.
+    private var visibleMicroDataItems: [LocalMicroDataItem] {
+        guard !coordinator.detectedBarcodes.isEmpty else { return coordinator.microDataItems }
+        var barcodeURLKeys = Set<String>()
+        for barcode in coordinator.detectedBarcodes {
+            if case let .url(url, decoded) = barcode {
+                barcodeURLKeys.insert(url.absoluteString.lowercased())
+                barcodeURLKeys.insert(decoded.lowercased())
+            }
+        }
+        guard !barcodeURLKeys.isEmpty else { return coordinator.microDataItems }
+        return coordinator.microDataItems.filter { item in
+            if case let .url(raw, normalized) = item {
+                return !barcodeURLKeys.contains(normalized.lowercased())
+                    && !barcodeURLKeys.contains(raw.lowercased())
+            }
+            return true
+        }
+    }
+
     // MARK: - Phase 2.5 Lightweight Lookup Mode (`输入查词`)
 
     private static let lookupModes: [PopupActionSlot] = [.translate, .explain, .ask]
@@ -627,8 +648,15 @@ struct PopupView: View {
 
             Divider()
 
-            if !coordinator.microDataItems.isEmpty {
-                MicroDataCardView(items: coordinator.microDataItems) { _ in
+            if !coordinator.detectedBarcodes.isEmpty {
+                DetectedBarcodeStripView(items: coordinator.detectedBarcodes) { toastMsg in
+                    onShowCopyToast?(toastMsg)
+                }
+                Divider()
+            }
+
+            if !visibleMicroDataItems.isEmpty {
+                MicroDataCardView(items: visibleMicroDataItems) { _ in
                     onShowCopyToast?(String(localized: "已复制"))
                 }
                 Divider()
@@ -683,6 +711,7 @@ struct PopupView: View {
                 coordinator: coordinator,
                 layoutBox: layoutBox,
                 onDismiss: onDismiss,
+                onShowCopyToast: onShowCopyToast,
                 onLayoutChange: { contentHeight, viewportHeight in
                     guard coordinator.activeAction == .translate else { return }
                     var merged = resultLayout
@@ -768,8 +797,8 @@ struct PopupView: View {
         .frame(height: 28)
         .padding(.horizontal, contentHorizontalPadding)
         .onChange(of: targetLang) { _, newValue in
-            Defaults[.targetLanguage] = newValue
             guard newValue != coordinator.targetLanguage else { return }
+            Defaults[.targetLanguage] = newValue
             if !editableText.isEmpty {
                 coordinator.translate(editableText)
             }
@@ -817,13 +846,16 @@ struct PopupView: View {
                             onCopy: {
                                 coordinator.copyResult(forProviderID: provider.id)
                             },
-                            onReplaceSelection: {
+                            onReplaceSelection: (coordinator.canReplaceSelection && !coordinator.isLookupMode) ? {
                                 if case let .completed(translated) = state {
-                                    coordinator.replaceSelectionInFrontmostApp(with: translated) {
+                                    let pasted = coordinator.replaceSelectionInFrontmostApp(with: translated) {
                                         onDismiss?()
                                     }
+                                    if !pasted {
+                                        onShowCopyToast?(String(localized: "已复制（授予辅助功能权限后可自动替换原文）"))
+                                    }
                                 }
-                            },
+                            } : nil,
                             onTranslate: {
                                 coordinator.translateProvider(provider)
                             },
@@ -1300,6 +1332,7 @@ private struct TranslateSlotHostView: View {
     let coordinator: TranslationCoordinator
     let layoutBox: PopupLayoutBox
     var onDismiss: (() -> Void)?
+    var onShowCopyToast: ((String) -> Void)?
     let onLayoutChange: (CGFloat?, CGFloat?) -> Void
 
     @State private var editableText: String = ""
@@ -1376,8 +1409,8 @@ private struct TranslateSlotHostView: View {
             .frame(height: 28)
             .padding(.horizontal, contentHorizontalPadding)
             .onChange(of: targetLang) { _, newValue in
-                Defaults[.targetLanguage] = newValue
                 guard newValue != coordinator.targetLanguage else { return }
+                Defaults[.targetLanguage] = newValue
                 if !editableText.isEmpty {
                     coordinator.translate(editableText)
                 }
@@ -1424,13 +1457,16 @@ private struct TranslateSlotHostView: View {
                                 onCopy: {
                                     coordinator.copyResult(forProviderID: provider.id)
                                 },
-                                onReplaceSelection: {
+                                onReplaceSelection: (coordinator.canReplaceSelection && !coordinator.isLookupMode) ? {
                                     if case let .completed(translated) = state {
-                                        coordinator.replaceSelectionInFrontmostApp(with: translated) {
+                                        let pasted = coordinator.replaceSelectionInFrontmostApp(with: translated) {
                                             onDismiss?()
                                         }
+                                        if !pasted {
+                                            onShowCopyToast?(String(localized: "已复制（授予辅助功能权限后可自动替换原文）"))
+                                        }
                                     }
-                                },
+                                } : nil,
                                 onTranslate: {
                                     coordinator.translateProvider(provider)
                                 },

@@ -19,28 +19,35 @@ struct AppleVisionOCRProvider: OCRProvider {
             return cg
         }
 
-        let text = try await recognizeText(in: cgImage)
+        let (text, barcodes) = try await recognizeTextAndBarcodes(in: cgImage)
         let elapsed = ContinuousClock.now - start
         let durationMs = max(
             1,
             Int(elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
         )
-        return OCRResult(text: text, engine: .appleVision, durationMs: durationMs)
+        let finalText = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !barcodes.isEmpty
+            ? barcodes.map(\.safeFallbackOCRText).joined(separator: "\n")
+            : text
+        return OCRResult(text: finalText, engine: .appleVision, durationMs: durationMs, barcodes: barcodes)
     }
 
     func recognizeText(in image: CGImage) async throws -> String {
+        let (text, barcodes) = try await recognizeTextAndBarcodes(in: image)
+        let rawPayloads = barcodes.compactMap { item -> String? in
+            switch item {
+            case let .url(url, _): url.absoluteString
+            case let .text(payload): payload
+            case .wifi, .totp: nil
+            }
+        }
+        return Self.mergeTextAndQRPayloads(text: text, qrPayloads: rawPayloads)
+    }
+
+    private func recognizeTextAndBarcodes(in image: CGImage) async throws -> (String, [DetectedBarcodeItem]) {
         try await Task.detached(priority: .userInitiated) {
+            let barcodes = LocalBarcodeScanner.scanSync(cgImage: image)
+
             let handler = VNImageRequestHandler(cgImage: image, options: [:])
-
-            // 1. Run QR barcode detection synchronously first (errors never block OCR text recognition).
-            let barcodeRequest = VNDetectBarcodesRequest()
-            barcodeRequest.symbologies = [.qr]
-            try? handler.perform([barcodeRequest])
-            let qrPayloads = (barcodeRequest.results ?? [])
-                .compactMap { $0.payloadStringValue?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-
-            // 2. Run accurate text recognition synchronously in the same Vision task.
             let textRequest = VNRecognizeTextRequest()
             textRequest.recognitionLevel = .accurate
             textRequest.automaticallyDetectsLanguage = true
@@ -52,7 +59,7 @@ struct AppleVisionOCRProvider: OCRProvider {
                 .compactMap { $0.topCandidates(1).first?.string }
                 .joined(separator: "\n")
 
-            return Self.mergeTextAndQRPayloads(text: recognizedText, qrPayloads: qrPayloads)
+            return (recognizedText, barcodes)
         }.value
     }
 

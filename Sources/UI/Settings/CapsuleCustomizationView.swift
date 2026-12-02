@@ -247,7 +247,7 @@ struct CapsuleCustomizationView: View {
 
                         if showsMoreCard {
                             SmartMoreMenuView(
-                                items: resolution.moreItems,
+                                resolution: resolution,
                                 isPreview: true
                             )
                             .padding(.trailing, TriggerCapsuleMetrics.shadowPadding)
@@ -258,7 +258,7 @@ struct CapsuleCustomizationView: View {
                     .frame(minWidth: 560)
                 }
             }
-            .frame(minHeight: showsMoreCard ? 260 : 116)
+            .frame(minHeight: showsMoreCard ? 360 : 116)
             .frame(maxWidth: .infinity)
             .background(LightThemeTokens.subtleSurface)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -463,6 +463,32 @@ struct CapsuleCustomizationView: View {
                         smartFeatureToggle("HEX 色值预览与转换", icon: "paintpalette", isOn: $smartConfig.enableColor)
                         smartFeatureToggle("数学算式即时求值", icon: "equal.circle", isOn: $smartConfig.enableMath)
                         smartFeatureToggle("JSON 格式化 / Base64", icon: "curlybraces", isOn: $smartConfig.enableJSONAndBase64)
+                    }
+
+                    SettingsLightDivider()
+
+                    // Built-in quick translation & AI writing presets
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(String(localized: "内置快捷翻译与 AI 指令（勾选即加入「更多 ▾」）"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                            ForEach(BuiltInSmartServicePreset.allCases) { preset in
+                                smartFeatureToggle(
+                                    preset.title,
+                                    icon: preset.iconSystemName,
+                                    isOn: Binding(
+                                        get: { smartConfig.isBuiltInServiceEnabled(preset) },
+                                        set: { enabled in
+                                            var updated = smartConfig
+                                            updated.setBuiltInService(preset, enabled: enabled)
+                                            smartConfig = updated
+                                        }
+                                    )
+                                )
+                            }
+                        }
                     }
 
                     SettingsLightDivider()

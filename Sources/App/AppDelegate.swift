@@ -564,6 +564,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.copyToastController.show(message: message)
         }
 
+        triggerIconController.onTargetedTranslationRequested = { [weak self] targetCode, text in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.cancelSmartTranslationAndWait()
+                self.coordinator.triggerTargetedTranslation(text: text, targetLanguageCode: targetCode)
+                if case .idle = self.coordinator.phase { return }
+                self.panelController.showAtCursor()
+            }
+        }
+
         triggerIconController.onCustomPromptRequested = { [weak self] title, instruction, text in
             guard let self else { return }
             Task { @MainActor in

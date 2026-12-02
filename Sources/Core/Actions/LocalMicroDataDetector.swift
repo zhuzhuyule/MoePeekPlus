@@ -773,6 +773,109 @@ struct CustomCapsuleAction: Codable, Equatable, Hashable, Identifiable, Sendable
     }
 }
 
+/// Categorized visual sections inside the borderless「更多 ▾」floating menu.
+enum SmartMoreSection: String, CaseIterable, Equatable, Hashable, Sendable {
+    case context
+    case aiAndTranslate
+    case utilities
+
+    var title: String {
+        switch self {
+        case .context: String(localized: "智能识别")
+        case .aiAndTranslate: String(localized: "快捷翻译与 AI")
+        case .utilities: String(localized: "实用工具")
+        }
+    }
+}
+
+/// Built-in high-frequency mouse selection services users can toggle into「更多 ▾」with one click.
+enum BuiltInSmartServicePreset: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Sendable {
+    case translateToEnglish
+    case translateToChinese
+    case fixGrammar
+    case polishProfessional
+    case summarizeBullets
+    case translateToJapanese
+    case explainCodeOrError
+
+    var id: String { rawValue }
+
+    static let defaultEnabled: [BuiltInSmartServicePreset] = [
+        .translateToEnglish,
+        .translateToChinese,
+        .fixGrammar,
+        .polishProfessional,
+        .summarizeBullets,
+    ]
+
+    var title: String {
+        switch self {
+        case .translateToEnglish: String(localized: "译为地道英文")
+        case .translateToChinese: String(localized: "译为简体中文")
+        case .fixGrammar: String(localized: "语法纠错")
+        case .polishProfessional: String(localized: "专业润色")
+        case .summarizeBullets: String(localized: "提炼 3 条要点")
+        case .translateToJapanese: String(localized: "译为自然日文")
+        case .explainCodeOrError: String(localized: "代码 / 报错诊断")
+        }
+    }
+
+    var shortHint: String {
+        switch self {
+        case .translateToEnglish: String(localized: "锁定目标语种 → English")
+        case .translateToChinese: String(localized: "锁定目标语种 → 简体中文")
+        case .fixGrammar: String(localized: "修正语法与拼写，方便替换原文")
+        case .polishProfessional: String(localized: "保持原意，提升商务与专业表达")
+        case .summarizeBullets: String(localized: "长文瞬间提炼核心结论")
+        case .translateToJapanese: String(localized: "锁定目标语种 → 日本語")
+        case .explainCodeOrError: String(localized: "解释代码逻辑或定位异常原因")
+        }
+    }
+
+    var iconSystemName: String {
+        switch self {
+        case .translateToEnglish: "a.magnify"
+        case .translateToChinese: "character.zh"
+        case .fixGrammar: "checkmark.bubble"
+        case .polishProfessional: "wand.and.stars"
+        case .summarizeBullets: "list.bullet.rectangle.portrait"
+        case .translateToJapanese: "character.ja"
+        case .explainCodeOrError: "chevron.left.forwardslash.chevron.right"
+        }
+    }
+
+    var operation: SmartTrailingOperation {
+        switch self {
+        case .translateToEnglish:
+            .translateToLanguage(code: "en", displayName: "English")
+        case .translateToChinese:
+            .translateToLanguage(code: "zh-Hans", displayName: "简体中文")
+        case .translateToJapanese:
+            .translateToLanguage(code: "ja", displayName: "日本語")
+        case .fixGrammar:
+            .runCustomPrompt(
+                title: title,
+                instruction: "请修正上面文本的语法、拼写和语病，保持原意与原语种，直接输出修正后的最终文本（如原文本身无误请简要说明）。"
+            )
+        case .polishProfessional:
+            .runCustomPrompt(
+                title: title,
+                instruction: "请将上面文本润色得更自然、简洁、专业，保持原意与原语种，直接给出可直接使用的改写版本。"
+            )
+        case .summarizeBullets:
+            .runCustomPrompt(
+                title: title,
+                instruction: "请用最简洁的 3 条要点提炼上面内容的核心结论。"
+            )
+        case .explainCodeOrError:
+            .runCustomPrompt(
+                title: title,
+                instruction: "请用清晰简洁的中文解释上面代码或报错信息的核心含义，并给出直接可执行的排查/修复建议。"
+            )
+        }
+    }
+}
+
 /// Persistent settings for the dynamic trailing smart slot & "More ▾" dropdown menu.
 struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Serializable {
     static let `default` = SmartCapsuleConfig()
@@ -790,7 +893,76 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
     var enableColor: Bool = true
     var enableMath: Bool = true
     var enableJSONAndBase64: Bool = true
+    var enabledBuiltInServices: [BuiltInSmartServicePreset] = BuiltInSmartServicePreset.defaultEnabled
     var customActions: [CustomCapsuleAction] = []
+
+    init(
+        isEnabled: Bool = true,
+        showMoreOnPlainText: Bool = true,
+        enableOpenURL: Bool = true,
+        enableQRCode: Bool = true,
+        enableCleanURL: Bool = true,
+        enableURLCodec: Bool = true,
+        enableFilePath: Bool = true,
+        enableTimestamp: Bool = true,
+        enableColor: Bool = true,
+        enableMath: Bool = true,
+        enableJSONAndBase64: Bool = true,
+        enabledBuiltInServices: [BuiltInSmartServicePreset] = BuiltInSmartServicePreset.defaultEnabled,
+        customActions: [CustomCapsuleAction] = []
+    ) {
+        self.isEnabled = isEnabled
+        self.showMoreOnPlainText = showMoreOnPlainText
+        self.enableOpenURL = enableOpenURL
+        self.enableQRCode = enableQRCode
+        self.enableCleanURL = enableCleanURL
+        self.enableURLCodec = enableURLCodec
+        self.enableFilePath = enableFilePath
+        self.enableTimestamp = enableTimestamp
+        self.enableColor = enableColor
+        self.enableMath = enableMath
+        self.enableJSONAndBase64 = enableJSONAndBase64
+        self.enabledBuiltInServices = enabledBuiltInServices
+        self.customActions = customActions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled, showMoreOnPlainText, enableOpenURL, enableQRCode, enableCleanURL
+        case enableURLCodec, enableFilePath, enableTimestamp, enableColor, enableMath
+        case enableJSONAndBase64, enabledBuiltInServices, customActions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        showMoreOnPlainText = try c.decodeIfPresent(Bool.self, forKey: .showMoreOnPlainText) ?? true
+        enableOpenURL = try c.decodeIfPresent(Bool.self, forKey: .enableOpenURL) ?? true
+        enableQRCode = try c.decodeIfPresent(Bool.self, forKey: .enableQRCode) ?? true
+        enableCleanURL = try c.decodeIfPresent(Bool.self, forKey: .enableCleanURL) ?? true
+        enableURLCodec = try c.decodeIfPresent(Bool.self, forKey: .enableURLCodec) ?? true
+        enableFilePath = try c.decodeIfPresent(Bool.self, forKey: .enableFilePath) ?? true
+        enableTimestamp = try c.decodeIfPresent(Bool.self, forKey: .enableTimestamp) ?? true
+        enableColor = try c.decodeIfPresent(Bool.self, forKey: .enableColor) ?? true
+        enableMath = try c.decodeIfPresent(Bool.self, forKey: .enableMath) ?? true
+        enableJSONAndBase64 = try c.decodeIfPresent(Bool.self, forKey: .enableJSONAndBase64) ?? true
+        enabledBuiltInServices = try c.decodeIfPresent([BuiltInSmartServicePreset].self, forKey: .enabledBuiltInServices)
+            ?? BuiltInSmartServicePreset.defaultEnabled
+        customActions = try c.decodeIfPresent([CustomCapsuleAction].self, forKey: .customActions) ?? []
+    }
+
+    func isBuiltInServiceEnabled(_ preset: BuiltInSmartServicePreset) -> Bool {
+        enabledBuiltInServices.contains(preset)
+    }
+
+    mutating func setBuiltInService(_ preset: BuiltInSmartServicePreset, enabled: Bool) {
+        if enabled {
+            if !enabledBuiltInServices.contains(preset) {
+                enabledBuiltInServices.append(preset)
+            }
+        } else {
+            enabledBuiltInServices.removeAll { $0 == preset }
+        }
+    }
 }
 
 // MARK: - Smart Trailing Slot Action Model & Resolver
@@ -808,6 +980,7 @@ enum SmartTrailingOperation: Equatable, Hashable, Sendable {
     case copyText(value: String, toastMessage: String)
     case revealInFinder(path: String)
     case openInTerminal(path: String)
+    case translateToLanguage(code: String, displayName: String)
     case runCustomPrompt(title: String, instruction: String)
 }
 
@@ -817,6 +990,7 @@ struct SmartTrailingAction: Identifiable, Equatable, Hashable, Sendable {
     let subtitle: String?
     let iconSystemName: String
     let swatch: SmartColorSwatch?
+    let section: SmartMoreSection
     let operation: SmartTrailingOperation
 
     init(
@@ -825,6 +999,7 @@ struct SmartTrailingAction: Identifiable, Equatable, Hashable, Sendable {
         subtitle: String? = nil,
         iconSystemName: String,
         swatch: SmartColorSwatch? = nil,
+        section: SmartMoreSection = .context,
         operation: SmartTrailingOperation
     ) {
         self.id = id
@@ -832,6 +1007,7 @@ struct SmartTrailingAction: Identifiable, Equatable, Hashable, Sendable {
         self.subtitle = subtitle
         self.iconSystemName = iconSystemName
         self.swatch = swatch
+        self.section = section
         self.operation = operation
     }
 }
@@ -840,6 +1016,8 @@ struct SmartTrailingResolution: Equatable, Sendable {
     static let empty = SmartTrailingResolution(primary: nil, moreItems: [])
 
     let primary: SmartTrailingAction?
+    /// Items ordered strictly by section (`.context` → `.aiAndTranslate` → `.utilities`)
+    /// so visual top-to-bottom order matches `1...9` keyboard shortcuts 1:1.
     let moreItems: [SmartTrailingAction]
 
     var hasAnySlot: Bool {
@@ -848,6 +1026,20 @@ struct SmartTrailingResolution: Equatable, Sendable {
 
     var hasContextualPrimary: Bool {
         primary != nil
+    }
+
+    /// Groups `moreItems` by section preserving exact `1...N` global indices for keyboard badges.
+    var sectionedMoreItems: [(section: SmartMoreSection, entries: [(index: Int, action: SmartTrailingAction)])] {
+        var result: [(SmartMoreSection, [(Int, SmartTrailingAction)])] = []
+        for section in SmartMoreSection.allCases {
+            let entries = moreItems.enumerated()
+                .filter { $0.element.section == section }
+                .map { ($0.offset, $0.element) }
+            if !entries.isEmpty {
+                result.append((section, entries))
+            }
+        }
+        return result
     }
 }
 
@@ -1114,9 +1306,57 @@ enum SmartTrailingResolver {
             )
         }
 
-        // 7. Universal "More ▾" utilities (QR Code, clean copy, codecs, custom actions)
+        // 7. Universal "More ▾" utilities, built-in AI/translation presets & custom actions
         let shouldPopulateUniversalMore = (primary != nil) || config.showMoreOnPlainText
         if shouldPopulateUniversalMore {
+            // 7a. Built-in quick translation & AI writing presets (section: .aiAndTranslate)
+            for preset in BuiltInSmartServicePreset.allCases where config.isBuiltInServiceEnabled(preset) {
+                appendMore(
+                    SmartTrailingAction(
+                        id: "preset:\(preset.rawValue)",
+                        title: preset.title,
+                        subtitle: preset.shortHint,
+                        iconSystemName: preset.iconSystemName,
+                        section: .aiAndTranslate,
+                        operation: preset.operation
+                    )
+                )
+            }
+
+            // 7b. User custom actions (AI prompts in .aiAndTranslate, URL templates in .utilities)
+            for custom in config.customActions.prefix(SmartCapsuleConfig.maxCustomActions) where custom.isEnabled {
+                let cleanTitle = custom.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanPayload = custom.payload.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanTitle.isEmpty, !cleanPayload.isEmpty else { continue }
+                switch custom.kind {
+                case .openURL:
+                    if let targetURL = custom.resolvedURL(for: trimmed) {
+                        appendMore(
+                            SmartTrailingAction(
+                                id: "custom:\(custom.id)",
+                                title: cleanTitle,
+                                subtitle: targetURL.host ?? cleanPayload,
+                                iconSystemName: custom.iconSystemName,
+                                section: .utilities,
+                                operation: .openURL(targetURL)
+                            )
+                        )
+                    }
+                case .aiPrompt:
+                    appendMore(
+                        SmartTrailingAction(
+                            id: "custom:\(custom.id)",
+                            title: cleanTitle,
+                            subtitle: String(cleanPayload.prefix(44)),
+                            iconSystemName: custom.iconSystemName,
+                            section: .aiAndTranslate,
+                            operation: .runCustomPrompt(title: cleanTitle, instruction: cleanPayload)
+                        )
+                    )
+                }
+            }
+
+            // 7c. Practical utilities (section: .utilities)
             if config.enableQRCode && trimmed.utf8.count <= 1_800 {
                 let previewSub = String(trimmed.prefix(48))
                 appendMore(
@@ -1125,6 +1365,7 @@ enum SmartTrailingResolver {
                         title: String(localized: "生成二维码"),
                         subtitle: previewSub,
                         iconSystemName: "qrcode",
+                        section: .utilities,
                         operation: .showQRCode(payload: trimmed, displaySubtitle: trimmed)
                     )
                 )
@@ -1139,6 +1380,7 @@ enum SmartTrailingResolver {
                             title: String(localized: "去换行纯文本复制"),
                             subtitle: String(unwrapped.prefix(44)),
                             iconSystemName: "text.alignleft",
+                            section: .utilities,
                             operation: .copyText(value: unwrapped, toastMessage: String(localized: "已去换行复制"))
                         )
                     )
@@ -1153,6 +1395,7 @@ enum SmartTrailingResolver {
                             title: String(localized: "URL 解码为中文"),
                             subtitle: String(decoded.prefix(48)),
                             iconSystemName: "character.textbox",
+                            section: .utilities,
                             operation: .copyText(value: decoded, toastMessage: String(localized: "已复制解码文本"))
                         )
                     )
@@ -1166,6 +1409,7 @@ enum SmartTrailingResolver {
                             title: String(localized: "URL 编码"),
                             subtitle: String(encoded.prefix(48)),
                             iconSystemName: "percent",
+                            section: .utilities,
                             operation: .copyText(value: encoded, toastMessage: String(localized: "已复制 URL 编码"))
                         )
                     )
@@ -1181,43 +1425,19 @@ enum SmartTrailingResolver {
                         title: String(localized: "Base64 编码"),
                         subtitle: String(b64.prefix(40)),
                         iconSystemName: "lock",
+                        section: .utilities,
                         operation: .copyText(value: b64, toastMessage: String(localized: "已复制 Base64 编码"))
                     )
                 )
             }
-
-            // Append enabled user custom actions (up to 3)
-            for custom in config.customActions.prefix(SmartCapsuleConfig.maxCustomActions) where custom.isEnabled {
-                let cleanTitle = custom.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanPayload = custom.payload.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !cleanTitle.isEmpty, !cleanPayload.isEmpty else { continue }
-                switch custom.kind {
-                case .openURL:
-                    if let targetURL = custom.resolvedURL(for: trimmed) {
-                        appendMore(
-                            SmartTrailingAction(
-                                id: "custom:\(custom.id)",
-                                title: cleanTitle,
-                                subtitle: targetURL.host ?? cleanPayload,
-                                iconSystemName: custom.iconSystemName,
-                                operation: .openURL(targetURL)
-                            )
-                        )
-                    }
-                case .aiPrompt:
-                    appendMore(
-                        SmartTrailingAction(
-                            id: "custom:\(custom.id)",
-                            title: cleanTitle,
-                            subtitle: String(cleanPayload.prefix(44)),
-                            iconSystemName: custom.iconSystemName,
-                            operation: .runCustomPrompt(title: cleanTitle, instruction: cleanPayload)
-                        )
-                    )
-                }
-            }
         }
 
-        return SmartTrailingResolution(primary: primary, moreItems: moreItems)
+        // Normalize ordering strictly by section (.context -> .aiAndTranslate -> .utilities)
+        // so visual sections align 1:1 with keyboard shortcuts 1...9.
+        let orderedMore = SmartMoreSection.allCases.flatMap { section in
+            moreItems.filter { $0.section == section }
+        }
+
+        return SmartTrailingResolution(primary: primary, moreItems: orderedMore)
     }
 }

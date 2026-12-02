@@ -51,7 +51,40 @@ struct OCRServiceRouter: OCRProvider {
     }
 
     func recognize(screenshot: CapturedScreenshot) async throws -> OCRResult {
-        switch strategyProvider() {
+        let strategy = strategyProvider()
+        let rawResult = try await recognizeTextOnly(screenshot: screenshot, strategy: strategy)
+        try Task.checkCancellation()
+
+        // Avoid redundant JPEG decode + Vision scan when AppleVisionOCRProvider already scanned synchronously
+        let alreadyScannedByAppleVision = rawResult.engine == .appleVision && (localProvider is AppleVisionOCRProvider)
+        let barcodes: [DetectedBarcodeItem]
+        if !rawResult.barcodes.isEmpty || alreadyScannedByAppleVision {
+            barcodes = rawResult.barcodes
+        } else {
+            barcodes = await LocalBarcodeScanner.scan(jpegData: screenshot.jpegData)
+            try Task.checkCancellation()
+        }
+
+        let finalText: String
+        if rawResult.trimmedText.isEmpty, !barcodes.isEmpty {
+            finalText = barcodes.map(\.safeFallbackOCRText).joined(separator: "\n")
+        } else {
+            finalText = rawResult.text
+        }
+
+        return OCRResult(
+            text: finalText,
+            engine: rawResult.engine,
+            durationMs: rawResult.durationMs,
+            fallbackNotice: rawResult.fallbackNotice,
+            endpointURL: rawResult.endpointURL,
+            modelLabel: rawResult.modelLabel,
+            barcodes: barcodes
+        )
+    }
+
+    private func recognizeTextOnly(screenshot: CapturedScreenshot, strategy: OCRRoutingStrategy) async throws -> OCRResult {
+        switch strategy {
         case .appleVisionOnly:
             return try await localProvider.recognize(screenshot: screenshot)
 
@@ -83,7 +116,8 @@ struct OCRServiceRouter: OCRProvider {
                     text: localResult.text,
                     engine: localResult.engine,
                     durationMs: localResult.durationMs,
-                    fallbackNotice: notice
+                    fallbackNotice: notice,
+                    barcodes: localResult.barcodes
                 )
             }
 
@@ -97,7 +131,8 @@ struct OCRServiceRouter: OCRProvider {
                     text: localResult.text,
                     engine: localResult.engine,
                     durationMs: localResult.durationMs,
-                    fallbackNotice: notice
+                    fallbackNotice: notice,
+                    barcodes: localResult.barcodes
                 )
             }
 
@@ -116,7 +151,8 @@ struct OCRServiceRouter: OCRProvider {
                     text: localResult.text,
                     engine: localResult.engine,
                     durationMs: localResult.durationMs,
-                    fallbackNotice: notice
+                    fallbackNotice: notice,
+                    barcodes: localResult.barcodes
                 )
             }
         }

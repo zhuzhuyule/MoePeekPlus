@@ -4,8 +4,8 @@ import SwiftUI
 
 // MARK: - Container View with .inVisibleRect Tracking
 
-/// Hosts the SwiftUI capsule (`sizingOptions = []`) with a single `.inVisibleRect` tracking area
-/// so resizing between collapsed ball and dynamic-width expanded capsule never leaves stale tracking rects.
+/// Hosts a SwiftUI overlay (`sizingOptions = []`) with a single `.inVisibleRect` tracking area
+/// so resizing never leaves stale tracking rects.
 private final class TriggerCapsuleContainerView: NSView {
     var onMouseEntered: (() -> Void)?
     var onMouseExited: (() -> Void)?
@@ -47,12 +47,20 @@ private final class TriggerCapsuleContainerView: NSView {
     }
 }
 
+/// Borderless non-activating panel that can become key ONLY when explicitly clicked open,
+/// allowing local key monitors to swallow `1–9` / `↑↓` / `Enter` / `Esc` without leaking keystrokes
+/// into the frontmost application.
+private final class MoreMenuKeyablePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 // MARK: - TriggerIconController
 
 /// Manages the lifecycle of the floating trigger ball / hover-expand dynamic-width light capsule,
-/// including its trailing contextual smart slot, "More ▾" popover, and QR code preview panel.
+/// its trailing contextual smart slot, borderless "More ▾" floating panel (hover corridor + 1–9 keys),
+/// and offline QR code preview panel.
 @MainActor
-final class TriggerIconController: NSObject, NSPopoverDelegate {
+final class TriggerIconController: NSObject {
     /// Unified slot action callback. Takes precedence when set; falls back to `onTranslateRequested` for `.translate`.
     var onActionRequested: ((PopupActionSlot, String) -> Void)?
     /// Invoked when the user clicks the collapsed trigger ball directly (Smart Mode entry).
@@ -64,7 +72,9 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
     /// Invoked when a smart trailing action opens a URL or displays a custom toast message.
     var onSmartURLOpened: ((URL) -> Void)?
     var onSmartToast: ((String) -> Void)?
-    /// Invoked when a user custom AI Prompt action is selected from「更多」.
+    /// Invoked when a built-in targeted translation preset is selected (e.g. `en`, `zh-Hans`, `ja`).
+    var onTargetedTranslationRequested: ((_ targetLanguageCode: String, _ selectedText: String) -> Void)?
+    /// Invoked when a built-in or user custom AI Prompt action is selected from「更多」.
     var onCustomPromptRequested: ((_ title: String, _ instruction: String, _ selectedText: String) -> Void)?
     /// Optional testing/override hook for QR code presentation.
     var onQRCodeRequested: ((_ payload: String, _ subtitle: String) -> Void)?
@@ -88,7 +98,18 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
     private var panel: TriggerIconPanel?
     private var containerView: TriggerCapsuleContainerView?
     private var hostingView: NSHostingView<TriggerCapsuleView>?
-    private var morePopover: NSPopover?
+
+    // Borderless floating "More ▾" panel state (replaces double-bordered NSPopover)
+    private var moreMenuPanel: NSPanel?
+    private var moreMenuContainer: TriggerCapsuleContainerView?
+    private var moreMenuViewModel: SmartMoreMenuViewModel?
+    private var isMouseInsideMoreMenu = false
+    private var isMoreMenuClickLocked = false
+    nonisolated(unsafe) private var moreLocalKeyMonitor: Any?
+    nonisolated(unsafe) private var moreGlobalKeyMonitor: Any?
+    nonisolated(unsafe) private var moreLocalClickMonitor: Any?
+    nonisolated(unsafe) private var moreGlobalClickMonitor: Any?
+
     private(set) var viewModel = TriggerCapsuleViewModel()
     private var stateMachine = TriggerCapsuleStateMachine(mode: .clickTranslateHoverExpand)
 
@@ -100,6 +121,11 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
     private var hoverExpandTimer: Timer?
     private var leaveGraceTimer: Timer?
     private var autoDismissTimer: Timer?
+    private var moreHoverOpenTimer: Timer?
+    private var moreBridgeCloseTimer: Timer?
+
+    private static let moreHoverOpenDelay: TimeInterval = 0.15
+    private static let moreBridgeCloseDelay: TimeInterval = 0.32
 
     init(
         pasteboard: NSPasteboard = .general,
@@ -130,6 +156,13 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
         qrCodeController.onToast = { [weak self] msg in
             self?.onSmartToast?(msg)
         }
+    }
+
+    deinit {
+        if let moreLocalKeyMonitor { NSEvent.removeMonitor(moreLocalKeyMonitor) }
+        if let moreGlobalKeyMonitor { NSEvent.removeMonitor(moreGlobalKeyMonitor) }
+        if let moreLocalClickMonitor { NSEvent.removeMonitor(moreLocalClickMonitor) }
+        if let moreGlobalClickMonitor { NSEvent.removeMonitor(moreGlobalClickMonitor) }
     }
 
     /// Show the floating trigger near `point` with the captured selected text.
@@ -179,7 +212,10 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
                 self?.executeSmartAction(smartAction)
             },
             onToggleMoreMenu: { [weak self] in
-                self?.toggleMoreMenuPopover()
+                self?.handleMoreButtonClick()
+            },
+            onHoverMoreButton: { [weak self] hovering in
+                self?.handleMoreButtonHover(hovering)
             }
         )
         let hosting = NSHostingView(rootView: rootView)
@@ -189,14 +225,21 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
         container.addSubview(hosting)
 
         container.onMouseEntered = { [weak self] in
-            self?.viewModel.isBallHovered = true
-            self?.send(.mouseEntered)
+            guard let self else { return }
+            self.viewModel.isBallHovered = true
+            self.cancelMoreBridgeCloseTimer()
+            self.send(.mouseEntered)
         }
         container.onMouseExited = { [weak self] in
             guard let self else { return }
             self.viewModel.isBallHovered = false
-            // Never start leave-grace collapse while the "More ▾" popover is open
-            guard !self.viewModel.isMoreMenuOpen else { return }
+            self.cancelMoreHoverOpenTimer()
+            if self.viewModel.isMoreMenuOpen {
+                if !self.isMoreMenuClickLocked {
+                    self.scheduleMoreBridgeClose()
+                }
+                return
+            }
             self.send(.mouseExited)
         }
 
@@ -223,7 +266,7 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
 
     /// Dismiss the capsule with fade-out and notify via `onDismissed`.
     func dismiss() {
-        closeMorePopover()
+        closeMoreMenu(notifyExitIfOutside: false)
         guard panel != nil else { return }
         send(.dismiss)
     }
@@ -231,7 +274,7 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
     /// Dismiss silently — used when replacing with a new trigger or clicking elsewhere. Does NOT trigger `onDismissed`.
     func dismissSilently() {
         cancelAllTimers()
-        closeMorePopover()
+        closeMoreMenu(notifyExitIfOutside: false)
         if let panel {
             panel.contentView = nil
             panel.orderOut(nil)
@@ -247,10 +290,34 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
         panel?.frame
     }
 
+    var testingMoreMenuVisible: Bool {
+        viewModel.isMoreMenuOpen && (moreMenuViewModel != nil)
+    }
+
+    var testingMoreMenuHighlightedIndex: Int? {
+        moreMenuViewModel?.highlightedIndex
+    }
+
     /// Testing hook to expand the capsule headlessly.
     func triggerExpandForTesting() {
         send(.mouseEntered)
         send(.hoverDelayFired)
+    }
+
+    /// Testing hook to open the borderless "More ▾" menu headlessly.
+    func triggerOpenMoreMenuForTesting() {
+        triggerExpandForTesting()
+        openMoreMenu(clickLocked: true)
+    }
+
+    /// Testing hook to dispatch `1–9`, `↑/↓`, `Enter`, `Esc` keys into the open "More ▾" menu.
+    @discardableResult
+    func triggerMoreMenuKeyForTesting(
+        keyCode: UInt16,
+        characters: String? = nil,
+        modifierFlags: NSEvent.ModifierFlags = []
+    ) -> Bool {
+        handleMoreMenuKey(keyCode: keyCode, characters: characters, modifierFlags: modifierFlags)
     }
 
     /// Testing hook to trigger the selection-mode Copy & Dismiss action headlessly.
@@ -278,73 +345,313 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
         executeSmartAction(action)
     }
 
-    // MARK: - "More ▾" Popover
+    // MARK: - Borderless "More ▾" Floating Panel (Hover Corridor + Keyboard 1–9)
 
-    private func toggleMoreMenuPopover() {
-        if morePopover?.isShown == true {
-            closeMorePopover()
-            return
+    private func handleMoreButtonHover(_ hovering: Bool) {
+        if hovering {
+            cancelMoreBridgeCloseTimer()
+            guard !viewModel.isMoreMenuOpen, !viewModel.smartResolution.moreItems.isEmpty else { return }
+            startMoreHoverOpenTimer()
+        } else {
+            cancelMoreHoverOpenTimer()
         }
-        closeMorePopover()
-        guard !suppressWindowOrdering,
-              let containerView,
-              !viewModel.smartResolution.moreItems.isEmpty
-        else { return }
+    }
+
+    private func handleMoreButtonClick() {
+        cancelMoreHoverOpenTimer()
+        cancelMoreBridgeCloseTimer()
+        if viewModel.isMoreMenuOpen {
+            if isMoreMenuClickLocked {
+                closeMoreMenu()
+            } else {
+                isMoreMenuClickLocked = true
+                moreMenuPanel?.makeKey()
+            }
+        } else {
+            openMoreMenu(clickLocked: true)
+        }
+    }
+
+    private func openMoreMenu(clickLocked: Bool) {
+        guard !viewModel.smartResolution.moreItems.isEmpty else { return }
+        closeMoreMenu(notifyExitIfOutside: false)
 
         cancelLeaveGraceTimer()
         cancelAutoDismissTimer()
+        cancelMoreBridgeCloseTimer()
 
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-        LightThemeTokens.applyLightAppearance(to: popover)
+        let menuVM = SmartMoreMenuViewModel(resolution: viewModel.smartResolution, highlightedIndex: nil)
+        moreMenuViewModel = menuVM
+        isMoreMenuClickLocked = clickLocked
+        viewModel.isMoreMenuOpen = true
+
+        guard !suppressWindowOrdering, let capsulePanel = panel else {
+            return
+        }
 
         let menuView = SmartMoreMenuView(
-            items: viewModel.smartResolution.moreItems,
-            isPreview: false
+            viewModel: menuVM,
+            isPreview: false,
+            includesShadowPadding: true
         ) { [weak self] action in
             self?.executeSmartAction(action)
         }
-        let controller = NSViewController()
+
         let hosting = NSHostingView(rootView: menuView)
-        hosting.frame.size = hosting.fittingSize
-        controller.view = hosting
-        popover.contentViewController = controller
-        popover.contentSize = hosting.fittingSize
+        let fitting = hosting.fittingSize
+        let panelSize = NSSize(width: max(280, fitting.width), height: max(84, fitting.height))
 
-        // Anchor right below the trailing `▾` button inside the capsule
-        let pad = TriggerCapsuleMetrics.shadowPadding
-        let anchorRect = NSRect(
-            x: max(pad, containerView.bounds.width - pad - TriggerCapsuleMetrics.smartMoreButtonWidth),
-            y: pad,
-            width: TriggerCapsuleMetrics.smartMoreButtonWidth,
-            height: TriggerCapsuleMetrics.expandedHeight
-        )
-        viewModel.isMoreMenuOpen = true
-        morePopover = popover
-        popover.show(relativeTo: anchorRect, of: containerView, preferredEdge: .minY)
-    }
+        let container = TriggerCapsuleContainerView(frame: NSRect(origin: .zero, size: panelSize))
+        hosting.sizingOptions = []
+        hosting.autoresizingMask = [.width, .height]
+        hosting.frame = container.bounds
+        container.addSubview(hosting)
 
-    private func closeMorePopover() {
-        if let popover = morePopover {
-            popover.delegate = nil
-            popover.performClose(nil)
-            morePopover = nil
+        container.onMouseEntered = { [weak self] in
+            guard let self else { return }
+            self.isMouseInsideMoreMenu = true
+            self.cancelMoreBridgeCloseTimer()
+            self.cancelLeaveGraceTimer()
+            self.cancelAutoDismissTimer()
         }
-        viewModel.isMoreMenuOpen = false
-    }
-
-    nonisolated func popoverDidClose(_ notification: Notification) {
-        let closedPopover = notification.object as? NSPopover
-        MainActor.assumeIsolated {
-            guard closedPopover == nil || closedPopover === self.morePopover else { return }
-            self.morePopover = nil
-            self.viewModel.isMoreMenuOpen = false
-            if let panel = self.panel, !panel.frame.contains(NSEvent.mouseLocation) {
-                self.send(.mouseExited)
+        container.onMouseExited = { [weak self] in
+            guard let self else { return }
+            self.isMouseInsideMoreMenu = false
+            if !self.isMoreMenuClickLocked {
+                self.scheduleMoreBridgeClose()
             }
         }
+
+        let menuPanel = MoreMenuKeyablePanel(
+            contentRect: NSRect(origin: .zero, size: panelSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        menuPanel.isOpaque = false
+        menuPanel.backgroundColor = .clear
+        menuPanel.hasShadow = false
+        menuPanel.level = .floating
+        menuPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        LightThemeTokens.applyLightAppearance(to: menuPanel)
+        menuPanel.contentView = container
+
+        // Position tightly anchored below the trailing edge of the capsule with zero frame overlap
+        // (`shadowPad == gap == 6pt`), ordered behind the capsule so capsule clicks stay unobstructed.
+        let shadowPad: CGFloat = 6
+        let capsuleVisualRect = capsulePanel.frame.insetBy(
+            dx: TriggerCapsuleMetrics.shadowPadding,
+            dy: TriggerCapsuleMetrics.shadowPadding
+        )
+        let visualWidth = panelSize.width - shadowPad * 2
+        let visualHeight = panelSize.height - shadowPad * 2
+        let gap: CGFloat = 6
+        let margin = TriggerCapsuleMetrics.screenEdgeMargin
+
+        var visualX = capsuleVisualRect.maxX - visualWidth
+        var visualY = capsuleVisualRect.minY - gap - visualHeight
+        if visualY < activeVisibleFrame.minY + margin {
+            visualY = capsuleVisualRect.maxY + gap
+        }
+
+        let minX = activeVisibleFrame.minX + margin
+        let maxX = max(minX, activeVisibleFrame.maxX - margin - visualWidth)
+        let minY = activeVisibleFrame.minY + margin
+        let maxY = max(minY, activeVisibleFrame.maxY - margin - visualHeight)
+
+        visualX = min(max(visualX, minX), maxX)
+        visualY = min(max(visualY, minY), maxY)
+
+        menuPanel.setFrameOrigin(NSPoint(x: visualX - shadowPad, y: visualY - shadowPad))
+        menuPanel.alphaValue = 0
+        menuPanel.order(.below, relativeTo: capsulePanel.windowNumber)
+        if clickLocked {
+            menuPanel.makeKey()
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.12
+            menuPanel.animator().alphaValue = 1
+        }
+
+        moreMenuPanel = menuPanel
+        moreMenuContainer = container
+        installMoreMenuEventMonitors()
+    }
+
+    private func closeMoreMenu(notifyExitIfOutside: Bool = true) {
+        cancelMoreHoverOpenTimer()
+        cancelMoreBridgeCloseTimer()
+        removeMoreMenuEventMonitors()
+        if let moreMenuPanel {
+            moreMenuPanel.contentView = nil
+            moreMenuPanel.orderOut(nil)
+            self.moreMenuPanel = nil
+        }
+        moreMenuContainer = nil
+        moreMenuViewModel = nil
+        isMouseInsideMoreMenu = false
+        isMoreMenuClickLocked = false
+        viewModel.isMoreMenuOpen = false
+
+        if notifyExitIfOutside,
+           viewModel.isExpanded,
+           !suppressWindowOrdering,
+           let panel,
+           !panel.frame.contains(NSEvent.mouseLocation)
+        {
+            send(.mouseExited)
+        }
+    }
+
+    private func installMoreMenuEventMonitors() {
+        removeMoreMenuEventMonitors()
+
+        // Local monitor swallows `1–9`, `↑/↓`, `Enter`, `Esc` when the non-activating keyable menu panel
+        // is key (opened via click), guaranteeing zero keystroke leakage into the frontmost application.
+        moreLocalKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.viewModel.isMoreMenuOpen else { return event }
+            if self.handleMoreMenuKey(
+                keyCode: event.keyCode,
+                characters: event.charactersIgnoringModifiers,
+                modifierFlags: event.modifierFlags
+            ) {
+                return nil
+            }
+            return event
+        }
+
+        // Global monitor ONLY observes Escape to dismiss a hover-opened menu without stealing key focus.
+        // Never bind `1–9` / `↑↓` / `Enter` globally because global monitors are observe-only and would
+        // leak characters into the frontmost app's active selection!
+        moreGlobalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return }
+            let flags = event.modifierFlags
+            Task { @MainActor in
+                guard let self, self.viewModel.isMoreMenuOpen else { return }
+                let disallowed: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+                if flags.intersection(disallowed).isEmpty {
+                    self.closeMoreMenu()
+                }
+            }
+        }
+
+        moreLocalClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, self.viewModel.isMoreMenuOpen else { return event }
+            let loc = NSEvent.mouseLocation
+            let inCapsule = self.panel?.frame.contains(loc) ?? false
+            let inMenu = self.moreMenuPanel?.frame.contains(loc) ?? false
+            if !inCapsule && !inMenu {
+                self.closeMoreMenu()
+            }
+            return event
+        }
+
+        moreGlobalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.viewModel.isMoreMenuOpen else { return }
+                let loc = NSEvent.mouseLocation
+                let inCapsule = self.panel?.frame.contains(loc) ?? false
+                let inMenu = self.moreMenuPanel?.frame.contains(loc) ?? false
+                if !inCapsule && !inMenu {
+                    self.closeMoreMenu()
+                }
+            }
+        }
+    }
+
+    private func removeMoreMenuEventMonitors() {
+        if let moreLocalKeyMonitor {
+            NSEvent.removeMonitor(moreLocalKeyMonitor)
+            self.moreLocalKeyMonitor = nil
+        }
+        if let moreGlobalKeyMonitor {
+            NSEvent.removeMonitor(moreGlobalKeyMonitor)
+            self.moreGlobalKeyMonitor = nil
+        }
+        if let moreLocalClickMonitor {
+            NSEvent.removeMonitor(moreLocalClickMonitor)
+            self.moreLocalClickMonitor = nil
+        }
+        if let moreGlobalClickMonitor {
+            NSEvent.removeMonitor(moreGlobalClickMonitor)
+            self.moreGlobalClickMonitor = nil
+        }
+    }
+
+    @discardableResult
+    private func handleMoreMenuKey(
+        keyCode: UInt16,
+        characters: String?,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        guard viewModel.isMoreMenuOpen, let menuVM = moreMenuViewModel else { return false }
+        let disallowed: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        if !modifierFlags.intersection(disallowed).isEmpty {
+            return false
+        }
+
+        switch keyCode {
+        case 53: // Escape
+            closeMoreMenu()
+            return true
+        case 125: // Down arrow
+            menuVM.moveHighlight(delta: 1)
+            return true
+        case 126: // Up arrow
+            menuVM.moveHighlight(delta: -1)
+            return true
+        case 36, 76: // Return / Enter
+            if let action = menuVM.highlightedAction ?? menuVM.resolution.moreItems.first {
+                executeSmartAction(action)
+                return true
+            }
+            return false
+        default:
+            if let chars = characters, chars.count == 1, let digit = Int(chars), (1...9).contains(digit) {
+                let idx = digit - 1
+                if menuVM.resolution.moreItems.indices.contains(idx) {
+                    executeSmartAction(menuVM.resolution.moreItems[idx])
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    private func startMoreHoverOpenTimer() {
+        cancelMoreHoverOpenTimer()
+        moreHoverOpenTimer = Timer.scheduledTimer(withTimeInterval: Self.moreHoverOpenDelay, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.viewModel.isExpanded, !self.viewModel.isMoreMenuOpen else { return }
+                self.openMoreMenu(clickLocked: false)
+            }
+        }
+    }
+
+    private func cancelMoreHoverOpenTimer() {
+        moreHoverOpenTimer?.invalidate()
+        moreHoverOpenTimer = nil
+    }
+
+    private func scheduleMoreBridgeClose() {
+        cancelMoreBridgeCloseTimer()
+        moreBridgeCloseTimer = Timer.scheduledTimer(withTimeInterval: Self.moreBridgeCloseDelay, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.viewModel.isMoreMenuOpen, !self.isMoreMenuClickLocked else { return }
+                let loc = NSEvent.mouseLocation
+                let inCapsule = self.panel?.frame.contains(loc) ?? false
+                let inMenu = self.moreMenuPanel?.frame.contains(loc) ?? false
+                if !inCapsule && !inMenu && !self.isMouseInsideMoreMenu && !self.viewModel.isBallHovered {
+                    self.closeMoreMenu(notifyExitIfOutside: false)
+                    self.send(.mouseExited)
+                }
+            }
+        }
+    }
+
+    private func cancelMoreBridgeCloseTimer() {
+        moreBridgeCloseTimer?.invalidate()
+        moreBridgeCloseTimer = nil
     }
 
     // MARK: - Smart Trailing Action Execution
@@ -353,7 +660,7 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
         let text = currentText
         let anchor = panel.map { NSPoint(x: $0.frame.midX, y: $0.frame.minY) } ?? lastAnchorPoint
         cancelAllTimers()
-        closeMorePopover()
+        closeMoreMenu(notifyExitIfOutside: false)
 
         if let panel {
             panel.contentView = nil
@@ -417,6 +724,9 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
                 NSWorkspace.shared.open([dirURL], withApplicationAt: terminalURL, configuration: cfg)
             }
 
+        case let .translateToLanguage(code, _):
+            onTargetedTranslationRequested?(code, text)
+
         case let .runCustomPrompt(title, instruction):
             onCustomPromptRequested?(title, instruction, text)
         }
@@ -479,7 +789,7 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
 
     private func collapsePanel() {
         guard let panel else { return }
-        closeMorePopover()
+        closeMoreMenu()
         viewModel.isExpanded = false
         panel.setFrame(collapsedFrame, display: !suppressWindowOrdering)
         containerView?.frame = NSRect(origin: .zero, size: collapsedFrame.size)
@@ -489,7 +799,7 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
     private func fadeOutAndDismiss() {
         guard let panel else { return }
         cancelAllTimers()
-        closeMorePopover()
+        closeMoreMenu()
 
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.14
@@ -508,7 +818,7 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
     private func performCopyAndDismiss(optionPressed: Bool) {
         let rawText = currentText
         cancelAllTimers()
-        closeMorePopover()
+        closeMoreMenu(notifyExitIfOutside: false)
 
         if let panel {
             panel.contentView = nil
@@ -552,7 +862,7 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
     private func performSearchInBrowser(optionPressed: Bool) {
         let rawText = currentText
         cancelAllTimers()
-        closeMorePopover()
+        closeMoreMenu(notifyExitIfOutside: false)
 
         if let panel {
             panel.contentView = nil
@@ -577,7 +887,7 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
         let text = currentText
         let wasPrimaryBall = lastTriggerWasPrimaryBall
         cancelAllTimers()
-        closeMorePopover()
+        closeMoreMenu(notifyExitIfOutside: false)
 
         if let panel {
             panel.contentView = nil
@@ -654,5 +964,7 @@ final class TriggerIconController: NSObject, NSPopoverDelegate {
         cancelHoverExpandTimer()
         cancelLeaveGraceTimer()
         cancelAutoDismissTimer()
+        cancelMoreHoverOpenTimer()
+        cancelMoreBridgeCloseTimer()
     }
 }

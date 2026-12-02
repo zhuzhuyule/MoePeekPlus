@@ -394,6 +394,160 @@ struct Phase25DynamicCapsuleTests {
         #expect(blockedPackage == nil, "App bundle package must never be opened in Terminal")
     }
 
+    @Test func p0UniversalBarcodeScanPresetsAndMoreMenuKeyboardNavigation() async throws {
+        // 1. Typed barcode classification + secret masking (Wi-Fi escaped chars & TOTP seed protection)
+        let classified = LocalBarcodeScanner.classify(payloads: [
+            "https://zh.wikipedia.org/wiki/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD",
+            #"WIFI:T:WPA;S:Office\;5G;P:p\:ss\\123;;"#,
+            "otpauth://totp/GitHub:zac@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub",
+            "PLAIN-CODE-42",
+        ])
+        #expect(classified.count == 4)
+        if case let .url(_, decoded) = classified[0] {
+            #expect(decoded.contains("人工智能"))
+        } else {
+            Issue.record("Expected first barcode to be .url")
+        }
+        if case let .wifi(ssid, password, security) = classified[1] {
+            #expect(ssid == "Office;5G")
+            #expect(password == #"p:ss\123"#)
+            #expect(security == "WPA")
+            #expect(!classified[1].safeDisplayText.contains(#"p:ss\123"#))
+            #expect(!classified[1].safeFallbackOCRText.contains(#"p:ss\123"#))
+        } else {
+            Issue.record("Expected second barcode to be .wifi")
+        }
+        if case let .totp(issuer, account, _) = classified[2] {
+            #expect(issuer == "GitHub")
+            #expect(account == "zac@example.com")
+            #expect(!classified[2].safeDisplayText.contains("JBSWY3DPEHPK3PXP"))
+            #expect(!classified[2].safeFallbackOCRText.contains("JBSWY3DPEHPK3PXP"))
+        } else {
+            Issue.record("Expected third barcode to be .totp")
+        }
+
+        // 2. End-to-end real QR image -> OCRServiceRouter (even when underlying OCR engine returns empty text)
+        struct EmptyOCRStub: OCRProvider {
+            let engineKind: OCREngineKind = .appleVision
+            func recognize(screenshot _: CapturedScreenshot) async throws -> OCRResult {
+                OCRResult(text: "", engine: .appleVision, durationMs: 1)
+            }
+        }
+        let qrNSImage = try #require(QRCodeImageRenderer.renderQRCode(for: "https://github.com/zhuzhuyule/FxPeek", targetSize: 360))
+        let cgQR = try #require(qrNSImage.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let shot = try CapturedScreenshot.from(cgImage: cgQR)
+        let router = OCRServiceRouter(localProvider: EmptyOCRStub(), strategyProvider: { .appleVisionOnly })
+        let ocrResult = try await router.recognize(screenshot: shot)
+        #expect(!ocrResult.isEmpty)
+        #expect(ocrResult.barcodes.count == 1)
+        #expect(ocrResult.trimmedText == "https://github.com/zhuzhuyule/FxPeek")
+
+        // 3. Legacy SmartCapsuleConfig JSON migration preserves defaults for enabledBuiltInServices
+        let legacyJSON = Data(#"{"isEnabled":true,"showMoreOnPlainText":true}"#.utf8)
+        let migrated = try JSONDecoder().decode(SmartCapsuleConfig.self, from: legacyJSON)
+        #expect(migrated.enabledBuiltInServices == BuiltInSmartServicePreset.defaultEnabled)
+
+        // 4. Grouped section ordering & borderless More menu keyboard navigation (↓ / ↑ / Esc / 1-9)
+        let plainRes = SmartTrailingResolver.resolve(for: "今天天气真不错", config: .default)
+        #expect(plainRes.moreItems.first?.id == "preset:translateToEnglish")
+        let sectionOrder = plainRes.sectionedMoreItems.map(\.section)
+        #expect(sectionOrder == [.aiAndTranslate, .utilities])
+
+        let uniquePB = NSPasteboard.withUniqueName()
+        defer { uniquePB.releaseGlobally() }
+        var targetedLangs: [(String, String)] = []
+        let controller = TriggerIconController(
+            pasteboard: uniquePB,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            smartCapsuleConfigProvider: { .default },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+        controller.onTargetedTranslationRequested = { code, text in
+            targetedLangs.append((code, text))
+        }
+
+        controller.show(text: "今天天气真不错", near: NSPoint(x: 320, y: 320), context: .selection)
+        controller.triggerOpenMoreMenuForTesting()
+        #expect(controller.testingMoreMenuVisible)
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 125)) // ↓
+        #expect(controller.testingMoreMenuHighlightedIndex == 0)
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 125)) // ↓
+        #expect(controller.testingMoreMenuHighlightedIndex == 1)
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 126)) // ↑
+        #expect(controller.testingMoreMenuHighlightedIndex == 0)
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 53))  // Esc
+        #expect(!controller.testingMoreMenuVisible)
+
+        // Reopen and press '1' -> triggers 译为地道英文 ("en")
+        controller.triggerOpenMoreMenuForTesting()
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 18, characters: "1"))
+        #expect(targetedLangs.count == 1)
+        #expect(targetedLangs.first?.0 == "en")
+        #expect(targetedLangs.first?.1 == "今天天气真不错")
+    }
+
+    @Test func p0AuditHardeningSecretMaskingShiftGuardAndReplaceGate() async throws {
+        // 1. Malformed otpauth:// (spaces), otpauth-migration://, and Wi-Fi missing S: MUST NEVER leak secrets
+        let malformedOTP = "otpauth://totp/My Corp:alice@example.com?secret=SUPERSECRET999"
+        let migrationOTP = "otpauth-migration://offline?data=MIGRATIONSECRET888"
+        let malformedWiFi = "WIFI:T:WPA;P:TopSecretPass777;;"
+
+        let classified = LocalBarcodeScanner.classify(payloads: [malformedOTP, migrationOTP, malformedWiFi])
+        #expect(classified.count == 3)
+        for item in classified {
+            #expect(!item.safeDisplayText.contains("SUPERSECRET999"))
+            #expect(!item.safeDisplayText.contains("MIGRATIONSECRET888"))
+            #expect(!item.safeDisplayText.contains("TopSecretPass777"))
+            #expect(!item.safeFallbackOCRText.contains("SUPERSECRET999"))
+            #expect(!item.safeFallbackOCRText.contains("MIGRATIONSECRET888"))
+            #expect(!item.safeFallbackOCRText.contains("TopSecretPass777"))
+            switch item {
+            case .totp, .wifi:
+                break
+            default:
+                Issue.record("Sensitive QR payload fell through to non-masked kind: \(item)")
+            }
+        }
+
+        // 2. Shift+1 must be rejected by More menu key handler so shifted punctuation never fires shortcuts
+        let uniquePB = NSPasteboard.withUniqueName()
+        defer { uniquePB.releaseGlobally() }
+        var firedCount = 0
+        let controller = TriggerIconController(
+            pasteboard: uniquePB,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            smartCapsuleConfigProvider: { SmartCapsuleConfig.default }
+        )
+        defer { controller.dismissSilently() }
+        controller.onTargetedTranslationRequested = { _, _ in firedCount += 1 }
+        controller.show(text: "测试 Shift 守卫", near: NSPoint(x: 320, y: 320), context: .selection)
+        controller.triggerOpenMoreMenuForTesting()
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 18, characters: "1", modifierFlags: [.shift]) == false)
+        #expect(firedCount == 0)
+        #expect(controller.testingMoreMenuVisible)
+
+        // 3. `canReplaceSelection` is true for selection triggers and false for manual input / lookup / screenshot
+        let registry = TranslationProviderRegistry(
+            providers: [Phase25MockProvider(id: "mock", displayName: "Mock", responseText: "Hello")],
+            enabledProviderIDs: { ["mock"] },
+            providerOrder: { [] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase25MockPermissions(),
+            registry: registry
+        )
+        coordinator.triggerTargetedTranslation(text: "你好", targetLanguageCode: "en")
+        #expect(coordinator.canReplaceSelection == true)
+        #expect(coordinator.targetLanguage == "en")
+
+        coordinator.prepareInputMode()
+        #expect(coordinator.canReplaceSelection == false)
+    }
+
     @Test func capsuleSearchActionOpensValidatedURLAndDismissesWithoutOpeningPopup() {
         let uniquePB = NSPasteboard.withUniqueName()
         defer { uniquePB.releaseGlobally() }

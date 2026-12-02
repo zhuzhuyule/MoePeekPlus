@@ -106,6 +106,7 @@ struct TriggerCapsuleView: View {
     var onSearchInBrowser: () -> Void = {}
     var onSmartAction: (SmartTrailingAction) -> Void = { _ in }
     var onToggleMoreMenu: () -> Void = {}
+    var onHoverMoreButton: (Bool) -> Void = { _ in }
 
     @State private var hoveredAction: TriggerCapsuleAction?
     @State private var isSmartPrimaryHovered = false
@@ -119,7 +120,8 @@ struct TriggerCapsuleView: View {
         onCopyAndDismiss: @escaping () -> Void = {},
         onSearchInBrowser: @escaping () -> Void = {},
         onSmartAction: @escaping (SmartTrailingAction) -> Void = { _ in },
-        onToggleMoreMenu: @escaping () -> Void = {}
+        onToggleMoreMenu: @escaping () -> Void = {},
+        onHoverMoreButton: @escaping (Bool) -> Void = { _ in }
     ) {
         self.viewModel = viewModel
         self.isPreview = isPreview
@@ -129,6 +131,7 @@ struct TriggerCapsuleView: View {
         self.onSearchInBrowser = onSearchInBrowser
         self.onSmartAction = onSmartAction
         self.onToggleMoreMenu = onToggleMoreMenu
+        self.onHoverMoreButton = onHoverMoreButton
     }
 
     /// Convenience initializer for live preview mode in Settings.
@@ -371,22 +374,81 @@ struct TriggerCapsuleView: View {
                 .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { isMoreHovered = $0 }
-        .help(String(localized: "更多智能操作（\(count) 项）"))
+        .onHover { hovering in
+            isMoreHovered = hovering
+            if !isPreview {
+                onHoverMoreButton(hovering)
+            }
+        }
+        .help(String(localized: "更多智能操作（悬停或点击展开，支持数字键 1–9）"))
     }
 }
 
-// MARK: - Smart "More ▾" Floating Menu (Shared by Live Popover & Settings Preview)
+// MARK: - Smart "More ▾" Borderless Floating Menu (Shared by Live Panel & Settings Preview)
+
+@MainActor @Observable
+final class SmartMoreMenuViewModel {
+    var resolution: SmartTrailingResolution
+    var highlightedIndex: Int?
+
+    init(resolution: SmartTrailingResolution, highlightedIndex: Int? = nil) {
+        self.resolution = resolution
+        self.highlightedIndex = highlightedIndex
+    }
+
+    func moveHighlight(delta: Int) {
+        let count = resolution.moreItems.count
+        guard count > 0 else {
+            highlightedIndex = nil
+            return
+        }
+        if let current = highlightedIndex {
+            highlightedIndex = (current + delta + count) % count
+        } else {
+            highlightedIndex = delta >= 0 ? 0 : count - 1
+        }
+    }
+
+    var highlightedAction: SmartTrailingAction? {
+        guard let idx = highlightedIndex, resolution.moreItems.indices.contains(idx) else { return nil }
+        return resolution.moreItems[idx]
+    }
+}
 
 struct SmartMoreMenuView: View {
-    let items: [SmartTrailingAction]
+    let viewModel: SmartMoreMenuViewModel
     var isPreview: Bool = false
+    var includesShadowPadding: Bool = false
     var onSelect: (SmartTrailingAction) -> Void = { _ in }
 
-    @State private var hoveredID: String?
+    init(
+        viewModel: SmartMoreMenuViewModel,
+        isPreview: Bool = false,
+        includesShadowPadding: Bool = false,
+        onSelect: @escaping (SmartTrailingAction) -> Void = { _ in }
+    ) {
+        self.viewModel = viewModel
+        self.isPreview = isPreview
+        self.includesShadowPadding = includesShadowPadding
+        self.onSelect = onSelect
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+    init(
+        resolution: SmartTrailingResolution,
+        isPreview: Bool = false,
+        onSelect: @escaping (SmartTrailingAction) -> Void = { _ in }
+    ) {
+        self.init(
+            viewModel: SmartMoreMenuViewModel(resolution: resolution),
+            isPreview: isPreview,
+            includesShadowPadding: false,
+            onSelect: onSelect
+        )
+    }
+
+    private var menuCard: some View {
+        let sections = viewModel.resolution.sectionedMoreItems
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 10, weight: .semibold))
@@ -395,79 +457,136 @@ struct SmartMoreMenuView: View {
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(LightThemeTokens.textSecondary)
                 Spacer(minLength: 4)
-                Text("\(items.count)")
-                    .font(.system(size: 10, weight: .medium))
+                Text(String(localized: "1–9 快选 · Esc"))
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(LightThemeTokens.textTertiary)
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 4)
-            .padding(.bottom, 4)
+            .padding(.horizontal, 10)
+            .padding(.top, 7)
+            .padding(.bottom, 6)
 
             SettingsLightDivider()
                 .padding(.horizontal, 6)
 
-            ForEach(items) { item in
-                let isHovered = hoveredID == item.id
-                Button {
-                    guard !isPreview else { return }
-                    onSelect(item)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: item.iconSystemName)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(isHovered ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
-                            .frame(width: 16)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(sections.enumerated()), id: \.element.section) { secIdx, group in
+                            if secIdx > 0 {
+                                SettingsLightDivider()
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                            }
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(item.title)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(isHovered ? LightThemeTokens.activePillText : LightThemeTokens.textPrimary)
-                                .lineLimit(1)
-                            if let subtitle = item.subtitle, !subtitle.isEmpty {
-                                Text(subtitle)
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(LightThemeTokens.textTertiary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                            Text(group.section.title)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.textTertiary)
+                                .padding(.horizontal, 10)
+                                .padding(.top, secIdx == 0 ? 4 : 2)
+                                .padding(.bottom, 2)
+
+                            ForEach(group.entries, id: \.action.id) { entry in
+                                menuRow(action: entry.action, index: entry.index)
+                                    .id(entry.action.id)
                             }
                         }
-
-                        Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isHovered ? LightThemeTokens.activePillBackground : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 5)
                 }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    if hovering {
-                        hoveredID = item.id
-                    } else if hoveredID == item.id {
-                        hoveredID = nil
+                .onChange(of: viewModel.highlightedIndex) { _, _ in
+                    if let action = viewModel.highlightedAction {
+                        proxy.scrollTo(action.id, anchor: .center)
                     }
                 }
             }
+            .frame(maxHeight: isPreview ? 320 : 300)
         }
-        .padding(6)
-        .frame(width: 248)
-        .background(LightThemeTokens.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .frame(width: 268)
+        .background(Color.white.opacity(0.98))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(LightThemeTokens.toastBorder, lineWidth: 1)
         )
         .shadow(
-            color: Color(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0).opacity(0.14),
-            radius: 10,
+            color: Color(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0).opacity(0.16),
+            radius: 6,
             x: 0,
-            y: 4
+            y: 3
         )
         .preferredColorScheme(.light)
+    }
+
+    var body: some View {
+        if includesShadowPadding {
+            menuCard
+                .padding(6)
+        } else {
+            menuCard
+        }
+    }
+
+    private func menuRow(action: SmartTrailingAction, index: Int) -> some View {
+        let isHighlighted = viewModel.highlightedIndex == index
+        return Button {
+            guard !isPreview else { return }
+            onSelect(action)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: action.iconSystemName)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
+                    .frame(width: 16)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(action.title)
+                        .font(.system(size: 12, weight: isHighlighted ? .semibold : .medium))
+                        .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textPrimary)
+                        .lineLimit(1)
+                    if let subtitle = action.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(LightThemeTokens.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                if index < 9 {
+                    Text("\(index + 1)")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
+                        .frame(width: 16, height: 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(isHighlighted ? LightThemeTokens.activePillBorder.opacity(0.28) : LightThemeTokens.subtleSurface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(isHighlighted ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder, lineWidth: 0.75)
+                        )
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isHighlighted ? LightThemeTokens.activePillBackground : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                viewModel.highlightedIndex = index
+            } else if viewModel.highlightedIndex == index {
+                viewModel.highlightedIndex = nil
+            }
+        }
     }
 }
 
