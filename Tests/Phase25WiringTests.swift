@@ -548,6 +548,121 @@ struct Phase25DynamicCapsuleTests {
         #expect(coordinator.canReplaceSelection == false)
     }
 
+    @Test func p1FXUnitMetricsDevToolsRedactionOptionOnlyAndEightItemCap() {
+        // 1. Offline Currency / FX conversion + shell `$1` false-positive guard
+        let usd = LocalMicroDataDetector.detectCurrencyConversion(in: "$29.99")
+        #expect(usd?.sourceCurrency == "USD")
+        #expect(usd?.targetCurrency == "CNY")
+        #expect(usd?.convertedDisplay.hasPrefix("¥") == true)
+
+        let rmb = LocalMicroDataDetector.detectCurrencyConversion(in: "100 RMB")
+        #expect(rmb?.sourceCurrency == "CNY")
+        #expect(rmb?.targetCurrency == "USD")
+        #expect(rmb?.convertedDisplay.hasPrefix("$") == true)
+
+        #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "echo $1") == nil)
+        #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "0.0015 USD")?.sourceAmount == 0.0015)
+        #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "$1.2.3") == nil)
+
+        // 2. Unit conversion + prose false-positive & negative-zero guards
+        #expect(LocalMicroDataDetector.detectUnitConversion(in: "72°F")?.convertedDisplay == "22.2°C")
+        #expect(LocalMicroDataDetector.detectUnitConversion(in: "31.999°F")?.convertedDisplay == "0°C")
+        #expect(LocalMicroDataDetector.detectUnitConversion(in: "37°C")?.convertedDisplay == "98.6°F")
+        #expect(LocalMicroDataDetector.detectUnitConversion(in: "6.1 inches")?.convertedDisplay == "15.49 cm")
+        #expect(LocalMicroDataDetector.detectUnitConversion(in: "2.5 lbs")?.convertedDisplay == "1.13 kg")
+        #expect(LocalMicroDataDetector.detectUnitConversion(in: "3 in 1 coffee") == nil)
+
+        // 3. Word / Character / Token metrics
+        let metrics = LocalTextMetrics.analyze("Hello world 你好世界\n第二行")
+        #expect(metrics.cjkCount == 7)
+        #expect(metrics.latinWordCount == 2)
+        #expect(metrics.lineCount == 2)
+        #expect(metrics.estimatedTokens >= 9)
+        #expect(metrics.compactBadge.contains("tok"))
+
+        // 4. JWT, Cron, Unicode, Smart Case, Redacted Copy
+        // Header: {"alg":"HS256","typ":"JWT"}, Payload: {"sub":"u42","exp":1700000000}
+        let sampleJWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1NDIiLCJleHAiOjE3MDAwMDAwMDB9.sig123456"
+        let jwt = LocalMicroDataDetector.decodeJWT(sampleJWT)
+        #expect(jwt != nil)
+        #expect(jwt?.formattedJSON.contains("\"sub\" : \"u42\"") == true)
+        #expect(jwt?.expirationNote?.contains("已过期") == true)
+
+        // Payload with boolean `"exp":true` must NOT be treated as a Unix timestamp
+        let boolExpJWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOnRydWV9.sig123456"
+        #expect(LocalMicroDataDetector.decodeJWT(boolExpJWT)?.expirationNote == nil)
+
+        #expect(LocalMicroDataDetector.explainCron("0 9 * * 1-5") == "每周一至周五 09:00")
+        #expect(LocalMicroDataDetector.explainCron("*/15 * * * *") == "每 15 分钟执行")
+        #expect(LocalMicroDataDetector.explainCron("1 2 3 4 5") == nil)
+        #expect(LocalMicroDataDetector.explainCron("1, 2, 3, 4, 5") == nil)
+        #expect(LocalMicroDataDetector.explainCron(", 1 2 3 4") == nil)
+
+        #expect(LocalMicroDataDetector.decodeUnicodeEscapes(#"\u4f60\u597d\uD83D\uDE00"#) == "你好😀")
+        #expect(LocalMicroDataDetector.smartCaseConversion("user_profile_id")?.converted == "userProfileId")
+        #expect(LocalMicroDataDetector.smartCaseConversion("userProfileId")?.converted == "user_profile_id")
+        #expect(LocalMicroDataDetector.smartCaseConversion("hello world") == nil)
+
+        let sensitive = "Key sk-proj-abcdefghijklmnop123456, phone 13812345678, mail alice@example.com"
+        let redacted = LocalMicroDataDetector.redactSensitiveText(sensitive)
+        #expect(redacted?.redactedCount == 3)
+        #expect(redacted?.redacted.contains("sk-proj-") == false)
+        #expect(redacted?.redacted.contains("138****5678") == true)
+        #expect(redacted?.redacted.contains("a***@example.com") == true)
+        #expect(LocalMicroDataDetector.redactSensitiveText("hash 4f13812345678a ok") == nil)
+
+        // 5. Hard 8-item cap on More menu even with ALL 7 presets + 3 custom actions + rich URL
+        var packed = SmartCapsuleConfig.default
+        packed.enabledBuiltInServices = BuiltInSmartServicePreset.allCases
+        packed.customActions = [
+            CustomCapsuleAction(id: "c1", title: "自定义1", kind: .aiPrompt, payload: "总结"),
+            CustomCapsuleAction(id: "c2", title: "自定义2", kind: .aiPrompt, payload: "翻译"),
+            CustomCapsuleAction(id: "c3", title: "自定义3", kind: .openURL, payload: "https://example.com/?q=%s"),
+        ]
+        let packedRes = SmartTrailingResolver.resolve(
+            for: "https://example.com/%E6%B5%8B%E8%AF%95?utm_source=x&fbclid=y",
+            config: packed
+        )
+        #expect(packedRes.moreItems.count <= SmartTrailingResolver.maxMoreItems)
+        #expect(packedRes.moreItems.count == 8)
+
+        // 6. Per-app Option-only trigger policy
+        let excluded: Set<String> = ["com.blocked.app"]
+        let optionOnly: Set<String> = ["com.microsoft.VSCode"]
+        #expect(
+            SelectionTriggerAppPolicy.shouldAllowAutoDetect(
+                bundleID: "com.blocked.app",
+                excludedBundleIDs: excluded,
+                optionOnlyBundleIDs: optionOnly,
+                modifierFlags: [.option]
+            ) == false
+        )
+        #expect(
+            SelectionTriggerAppPolicy.shouldAllowAutoDetect(
+                bundleID: "com.microsoft.VSCode",
+                excludedBundleIDs: excluded,
+                optionOnlyBundleIDs: optionOnly,
+                modifierFlags: []
+            ) == false
+        )
+        #expect(
+            SelectionTriggerAppPolicy.shouldAllowAutoDetect(
+                bundleID: "com.microsoft.VSCode",
+                excludedBundleIDs: excluded,
+                optionOnlyBundleIDs: optionOnly,
+                modifierFlags: [.option]
+            ) == true
+        )
+        #expect(
+            SelectionTriggerAppPolicy.shouldAllowAutoDetect(
+                bundleID: "com.apple.Safari",
+                excludedBundleIDs: excluded,
+                optionOnlyBundleIDs: optionOnly,
+                modifierFlags: []
+            ) == true
+        )
+    }
+
     @Test func capsuleSearchActionOpensValidatedURLAndDismissesWithoutOpeningPopup() {
         let uniquePB = NSPasteboard.withUniqueName()
         defer { uniquePB.releaseGlobally() }

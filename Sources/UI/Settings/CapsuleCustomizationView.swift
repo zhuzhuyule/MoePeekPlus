@@ -463,15 +463,24 @@ struct CapsuleCustomizationView: View {
                         smartFeatureToggle("HEX 色值预览与转换", icon: "paintpalette", isOn: $smartConfig.enableColor)
                         smartFeatureToggle("数学算式即时求值", icon: "equal.circle", isOn: $smartConfig.enableMath)
                         smartFeatureToggle("JSON 格式化 / Base64", icon: "curlybraces", isOn: $smartConfig.enableJSONAndBase64)
+                        smartFeatureToggle("汇率 / 常用单位换算", icon: "yensign.circle", isOn: $smartConfig.enableFXAndUnit)
+                        smartFeatureToggle("JWT / Cron / Unicode / 命名", icon: "key.viewfinder", isOn: $smartConfig.enableDevTools)
+                        smartFeatureToggle("敏感信息脱敏复制", icon: "eye.slash", isOn: $smartConfig.enableRedactedCopy)
                     }
 
                     SettingsLightDivider()
 
                     // Built-in quick translation & AI writing presets
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(String(localized: "内置快捷翻译与 AI 指令（勾选即加入「更多 ▾」）"))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        HStack {
+                            Text(String(localized: "内置快捷翻译与 AI 指令"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Spacer()
+                            Text(String(localized: "弹出菜单上限 \(SmartTrailingResolver.maxMoreItems) 项 · 无滚动完整显示"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(LightThemeTokens.textTertiary)
+                        }
 
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
                             ForEach(BuiltInSmartServicePreset.allCases) { preset in

@@ -274,6 +274,9 @@ struct PureOCRView: View {
             Spacer(minLength: 2)
 
             if let countLabel {
+                let metrics = hasSelection
+                    ? LocalTextMetrics.analyze(coordinator.pureOCRSelectedText)
+                    : coordinator.sourceMetrics
                 if hasSelection {
                     Text(countLabel)
                         .font(.system(size: 10.5, weight: .semibold))
@@ -283,13 +286,18 @@ struct PureOCRView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(LightThemeTokens.activePillBackground, in: Capsule())
+                        .help(metrics.detailedTooltip)
                         .layoutPriority(1)
                 } else {
-                    Text(countLabel)
+                    let displayLabel = (!hasOutboundBadge && containerWidth >= 460 && metrics.estimatedTokens > 0)
+                        ? "\(countLabel) · ~\(metrics.estimatedTokens) tok"
+                        : countLabel
+                    Text(displayLabel)
                         .font(.system(size: 10.5))
                         .foregroundStyle(LightThemeTokens.textTertiary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
+                        .help(metrics.detailedTooltip)
                         .layoutPriority(1)
                 }
             }

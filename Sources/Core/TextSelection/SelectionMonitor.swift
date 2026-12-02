@@ -1,6 +1,33 @@
 import AppKit
 import Defaults
 
+/// Pure, unit-testable per-app selection trigger policy:
+/// - Blocklisted apps (`excludedBundleIDs`) never auto-trigger on mouse selection.
+/// - Option-only apps (`optionOnlyBundleIDs`) auto-trigger ONLY when holding `⌥ Option` at selection release.
+/// - All other apps auto-trigger normally.
+enum SelectionTriggerAppPolicy: Sendable {
+    enum Mode: String, CaseIterable, Sendable {
+        case disabled
+        case optionOnly
+    }
+
+    static func shouldAllowAutoDetect(
+        bundleID: String,
+        excludedBundleIDs: Set<String>,
+        optionOnlyBundleIDs: Set<String>,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        guard !bundleID.isEmpty else { return true }
+        if excludedBundleIDs.contains(bundleID) {
+            return false
+        }
+        if optionOnlyBundleIDs.contains(bundleID) {
+            return modifierFlags.contains(.option)
+        }
+        return true
+    }
+}
+
 /// Monitors global mouse events and detects text selection via 3-tier fallback:
 /// AX API → AppleScript (Safari) → Clipboard (⌘C simulation).
 /// Tier 2-3 only trigger on drag or multi-click to avoid invasive clipboard access on plain clicks.
@@ -13,9 +40,10 @@ final class SelectionMonitor {
     nonisolated(unsafe) private var globalMonitor: Any?
     nonisolated(unsafe) private var mouseDownMonitor: Any?
     private var mouseDownPoint: CGPoint?
+    private var mouseDownHadOption = false
     private var isSuppressed = false
     nonisolated(unsafe) private var suppressTask: Task<Void, Never>?
-    private var grabTask: Task<Void, Never>?
+    nonisolated(unsafe) private var grabTask: Task<Void, Never>?
 
     deinit {
         if let monitor = mouseDownMonitor { NSEvent.removeMonitor(monitor) }
@@ -28,8 +56,10 @@ final class SelectionMonitor {
         guard globalMonitor == nil else { return }
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             let screenPoint = NSEvent.mouseLocation
+            let hadOption = event.modifierFlags.contains(.option)
             Task { @MainActor in
                 self?.mouseDownPoint = screenPoint
+                self?.mouseDownHadOption = hadOption
                 self?.onMouseDown?(screenPoint)
             }
         }
@@ -37,8 +67,9 @@ final class SelectionMonitor {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
             let screenPoint = NSEvent.mouseLocation
             let clickCount = event.clickCount
+            let modifierFlags = event.modifierFlags
             Task { @MainActor in
-                self?.handleMouseUp(at: screenPoint, clickCount: clickCount)
+                self?.handleMouseUp(at: screenPoint, clickCount: clickCount, modifierFlags: modifierFlags)
             }
         }
     }
@@ -69,11 +100,23 @@ final class SelectionMonitor {
         }
     }
 
-    private func handleMouseUp(at point: CGPoint, clickCount: Int) {
+    private func handleMouseUp(at point: CGPoint, clickCount: Int, modifierFlags: NSEvent.ModifierFlags) {
+        let hadOptionAtDown = mouseDownHadOption
+        mouseDownHadOption = false
         guard Defaults[.isAutoDetectEnabled], !isSuppressed else { return }
 
+        var effectiveFlags = modifierFlags
+        if hadOptionAtDown {
+            effectiveFlags.insert(.option)
+        }
+
         let frontBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-        guard !Defaults[.excludedAppBundleIDs].contains(frontBundleID) else { return }
+        guard SelectionTriggerAppPolicy.shouldAllowAutoDetect(
+            bundleID: frontBundleID,
+            excludedBundleIDs: Defaults[.excludedAppBundleIDs],
+            optionOnlyBundleIDs: Defaults[.optionOnlyTriggerAppBundleIDs],
+            modifierFlags: effectiveFlags
+        ) else { return }
 
         let isFinderFrontmost = frontBundleID == "com.apple.finder"
         let mode = Defaults[.textDetectionMode]

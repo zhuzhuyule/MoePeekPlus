@@ -359,6 +359,7 @@ extension Defaults.Keys {
     static let textDetectionMode = Key<TextDetectionMode>("textDetectionMode", default: .full)
     static let triggerActivationMode = Key<TriggerActivationMode>("triggerActivationMode", default: .clickTranslateHoverExpand)
     static let excludedAppBundleIDs = Key<Set<String>>("excludedAppBundleIDs", default: [])
+    static let optionOnlyTriggerAppBundleIDs = Key<Set<String>>("optionOnlyTriggerAppBundleIDs", default: [])
 
     // Appearance
     static let showInDock = Key<Bool>("showInDock", default: true)

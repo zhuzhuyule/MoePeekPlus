@@ -365,6 +365,7 @@ final class TriggerIconController: NSObject {
                 closeMoreMenu()
             } else {
                 isMoreMenuClickLocked = true
+                moreMenuViewModel?.showsShortcutBadges = true
                 moreMenuPanel?.makeKey()
             }
         } else {
@@ -380,7 +381,11 @@ final class TriggerIconController: NSObject {
         cancelAutoDismissTimer()
         cancelMoreBridgeCloseTimer()
 
-        let menuVM = SmartMoreMenuViewModel(resolution: viewModel.smartResolution, highlightedIndex: nil)
+        let menuVM = SmartMoreMenuViewModel(
+            resolution: viewModel.smartResolution,
+            highlightedIndex: nil,
+            showsShortcutBadges: clickLocked
+        )
         moreMenuViewModel = menuVM
         isMoreMenuClickLocked = clickLocked
         viewModel.isMoreMenuOpen = true
@@ -399,7 +404,7 @@ final class TriggerIconController: NSObject {
 
         let hosting = NSHostingView(rootView: menuView)
         let fitting = hosting.fittingSize
-        let panelSize = NSSize(width: max(280, fitting.width), height: max(84, fitting.height))
+        let panelSize = NSSize(width: max(240, fitting.width), height: max(48, fitting.height))
 
         let container = TriggerCapsuleContainerView(frame: NSRect(origin: .zero, size: panelSize))
         hosting.sizingOptions = []
@@ -436,8 +441,8 @@ final class TriggerIconController: NSObject {
         LightThemeTokens.applyLightAppearance(to: menuPanel)
         menuPanel.contentView = container
 
-        // Position tightly anchored below the trailing edge of the capsule with zero frame overlap
-        // (`shadowPad == gap == 6pt`), ordered behind the capsule so capsule clicks stay unobstructed.
+        // Position tightly anchored below (or above) the trailing edge of the capsule;
+        // on compact screens where clamping would overlap the capsule vertically, place beside the capsule instead.
         let shadowPad: CGFloat = 6
         let capsuleVisualRect = capsulePanel.frame.insetBy(
             dx: TriggerCapsuleMetrics.shadowPadding,
@@ -448,19 +453,34 @@ final class TriggerIconController: NSObject {
         let gap: CGFloat = 6
         let margin = TriggerCapsuleMetrics.screenEdgeMargin
 
-        var visualX = capsuleVisualRect.maxX - visualWidth
-        var visualY = capsuleVisualRect.minY - gap - visualHeight
-        if visualY < activeVisibleFrame.minY + margin {
-            visualY = capsuleVisualRect.maxY + gap
-        }
-
         let minX = activeVisibleFrame.minX + margin
         let maxX = max(minX, activeVisibleFrame.maxX - margin - visualWidth)
         let minY = activeVisibleFrame.minY + margin
         let maxY = max(minY, activeVisibleFrame.maxY - margin - visualHeight)
 
-        visualX = min(max(visualX, minX), maxX)
-        visualY = min(max(visualY, minY), maxY)
+        var visualX = min(max(capsuleVisualRect.maxX - visualWidth, minX), maxX)
+        let belowY = capsuleVisualRect.minY - gap - visualHeight
+        let aboveY = capsuleVisualRect.maxY + gap
+        let fitsBelow = belowY >= minY
+        let fitsAbove = aboveY <= maxY
+
+        var visualY: CGFloat
+        if fitsBelow {
+            visualY = belowY
+        } else if fitsAbove {
+            visualY = aboveY
+        } else {
+            // Neither strictly below nor above fits on a short screen: shift beside the capsule horizontally
+            // so the capsule never overlaps and blocks menu rows.
+            visualY = min(max(capsuleVisualRect.maxY - visualHeight, minY), maxY)
+            let rightX = capsuleVisualRect.maxX + gap
+            let leftX = capsuleVisualRect.minX - gap - visualWidth
+            if rightX <= maxX {
+                visualX = rightX
+            } else if leftX >= minX {
+                visualX = leftX
+            }
+        }
 
         menuPanel.setFrameOrigin(NSPoint(x: visualX - shadowPad, y: visualY - shadowPad))
         menuPanel.alphaValue = 0
@@ -607,7 +627,9 @@ final class TriggerIconController: NSObject {
             }
             return false
         default:
-            if let chars = characters, chars.count == 1, let digit = Int(chars), (1...9).contains(digit) {
+            if let chars = characters, chars.count == 1, let digit = Int(chars),
+               (1...SmartTrailingResolver.maxMoreItems).contains(digit)
+            {
                 let idx = digit - 1
                 if menuVM.resolution.moreItems.indices.contains(idx) {
                     executeSmartAction(menuVM.resolution.moreItems[idx])
@@ -685,11 +707,19 @@ final class TriggerIconController: NSObject {
                 onSmartToast?(String(localized: "已打开 \(safeURLs.count) 个链接"))
             }
 
-        case let .copyText(value, toastMessage):
+        case let .copyText(value, toastMessage, isSensitive):
             if !value.isEmpty {
                 onPasteboardWrite(value)
                 pasteboard.clearContents()
-                pasteboard.setString(value, forType: .string)
+                if isSensitive {
+                    let pbItem = NSPasteboardItem()
+                    pbItem.setString(value, forType: .string)
+                    pbItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+                    pbItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+                    pasteboard.writeObjects([pbItem])
+                } else {
+                    pasteboard.setString(value, forType: .string)
+                }
                 onSmartToast?(toastMessage)
             }
 

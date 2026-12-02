@@ -793,6 +793,25 @@ struct PopupView: View {
                     swapLanguages()
                 }
             )
+            let metrics = coordinator.sourceMetrics
+            if metrics.nonWhitespaceCount > 0 {
+                let containerWidth = layoutBox.containerWidth > 0 ? layoutBox.containerWidth : CGFloat(Defaults[.popupDefaultWidth])
+                if containerWidth >= 430 {
+                    Text(metrics.compactBadge)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(LightThemeTokens.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help(metrics.detailedTooltip)
+                } else if containerWidth >= 360 {
+                    Text(String(localized: "\(metrics.characterCount)字"))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(LightThemeTokens.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help(metrics.detailedTooltip)
+                }
+            }
         }
         .frame(height: 28)
         .padding(.horizontal, contentHorizontalPadding)
@@ -1405,6 +1424,25 @@ private struct TranslateSlotHostView: View {
                         swapLanguages()
                     }
                 )
+                let metrics = coordinator.sourceMetrics
+                if metrics.nonWhitespaceCount > 0 {
+                    let containerWidth = layoutBox.containerWidth > 0 ? layoutBox.containerWidth : CGFloat(Defaults[.popupDefaultWidth])
+                    if containerWidth >= 430 {
+                        Text(metrics.compactBadge)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(LightThemeTokens.textTertiary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help(metrics.detailedTooltip)
+                    } else if containerWidth >= 360 {
+                        Text(String(localized: "\(metrics.characterCount)字"))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(LightThemeTokens.textTertiary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help(metrics.detailedTooltip)
+                    }
+                }
             }
             .frame(height: 28)
             .padding(.horizontal, contentHorizontalPadding)

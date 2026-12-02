@@ -7,6 +7,10 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
     case hexColor(raw: String, normalizedHex: String, red: Int, green: Int, blue: Int)
     case url(raw: String, normalizedURL: String)
     case filePath(raw: String, expandedPath: String)
+    case currency(raw: String, sourceCurrency: String, targetCurrency: String, convertedDisplay: String)
+    case unitConversion(raw: String, convertedDisplay: String)
+    case jwtToken(summary: String, formattedJSON: String)
+    case cronExpression(raw: String, humanReadable: String)
 
     var id: String {
         switch self {
@@ -14,6 +18,10 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case let .hexColor(_, hex, _, _, _): "hex:\(hex)"
         case let .url(_, normalized): "url:\(normalized)"
         case let .filePath(raw, _): "path:\(raw)"
+        case let .currency(raw, _, _, _): "fx:\(raw)"
+        case let .unitConversion(raw, _): "unit:\(raw)"
+        case let .jwtToken(summary, _): "jwt:\(summary)"
+        case let .cronExpression(raw, _): "cron:\(raw)"
         }
     }
 
@@ -23,6 +31,10 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case .hexColor: "颜色"
         case .url: "链接"
         case .filePath: "路径"
+        case .currency: "汇率"
+        case .unitConversion: "换算"
+        case .jwtToken: "JWT"
+        case .cronExpression: "Cron"
         }
     }
 
@@ -32,6 +44,10 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case let .hexColor(_, hex, r, g, b): "\(hex) · rgb(\(r), \(g), \(b))"
         case let .url(_, normalized): normalized
         case let .filePath(raw, _): raw
+        case let .currency(raw, _, _, converted): "\(raw) ≈ \(converted)"
+        case let .unitConversion(raw, converted): "\(raw) ≈ \(converted)"
+        case let .jwtToken(summary, _): summary
+        case let .cronExpression(_, readable): readable
         }
     }
 
@@ -41,6 +57,10 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case let .hexColor(_, hex, r, g, b): "\(hex) rgb(\(r), \(g), \(b))"
         case let .url(_, normalized): normalized
         case let .filePath(_, expanded): expanded
+        case let .currency(_, _, _, converted): converted
+        case let .unitConversion(_, converted): converted
+        case let .jwtToken(_, formattedJSON): formattedJSON
+        case let .cronExpression(_, readable): readable
         }
     }
 
@@ -50,7 +70,103 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case .hexColor: "paintpalette"
         case .url: "link"
         case .filePath: "folder"
+        case .currency: "yensign.circle"
+        case .unitConversion: "ruler"
+        case .jwtToken: "key.viewfinder"
+        case .cronExpression: "calendar.badge.clock"
         }
+    }
+
+    /// True when copying this item's value should carry `ConcealedType` / `TransientType` pasteboard markers.
+    var isSensitiveCopy: Bool {
+        if case .jwtToken = self { return true }
+        return false
+    }
+}
+
+/// Zero-latency local text statistics (character count, CJK, English words, lines, estimated LLM tokens).
+struct LocalTextMetrics: Equatable, Sendable {
+    let characterCount: Int
+    let nonWhitespaceCount: Int
+    let cjkCount: Int
+    let latinWordCount: Int
+    let lineCount: Int
+    let estimatedTokens: Int
+
+    static func analyze(_ text: String) -> LocalTextMetrics {
+        guard !text.isEmpty else {
+            return LocalTextMetrics(
+                characterCount: 0,
+                nonWhitespaceCount: 0,
+                cjkCount: 0,
+                latinWordCount: 0,
+                lineCount: 0,
+                estimatedTokens: 0
+            )
+        }
+
+        var charCount = 0
+        var nonWSCount = 0
+        var cjk = 0
+        var latinWords = 0
+        var otherNonWS = 0
+        var inLatinWord = false
+        var lines = 1
+
+        for ch in text {
+            charCount += 1
+            if ch == "\n" {
+                lines += 1
+            }
+            if ch.isWhitespace || ch.isNewline {
+                inLatinWord = false
+                continue
+            }
+            nonWSCount += 1
+
+            let isCJK = ch.unicodeScalars.contains { s in
+                (0x4E00...0x9FFF).contains(s.value)
+                    || (0x3400...0x4DBF).contains(s.value)
+                    || (0x3040...0x30FF).contains(s.value)
+                    || (0xAC00...0xD7AF).contains(s.value)
+            }
+            if isCJK {
+                cjk += 1
+                inLatinWord = false
+            } else if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "'") {
+                if !inLatinWord {
+                    latinWords += 1
+                    inLatinWord = true
+                }
+            } else {
+                inLatinWord = false
+                otherNonWS += 1
+            }
+        }
+
+        // Fast conservative LLM token estimator (aligned with GPT-4o / Claude / Gemini BPE averages):
+        // ~1.0 tok per CJK char, ~1.3 tok per Latin word, ~0.45 tok per punctuation/symbol.
+        let rawEstimate = Double(cjk) * 1.0 + Double(latinWords) * 1.3 + Double(otherNonWS) * 0.45
+        let estTokens = nonWSCount == 0 ? 0 : max(1, Int(ceil(rawEstimate)))
+
+        return LocalTextMetrics(
+            characterCount: charCount,
+            nonWhitespaceCount: nonWSCount,
+            cjkCount: cjk,
+            latinWordCount: latinWords,
+            lineCount: lines,
+            estimatedTokens: estTokens
+        )
+    }
+
+    var compactBadge: String {
+        String(localized: "\(characterCount) 字 · ~\(estimatedTokens) tok")
+    }
+
+    var detailedTooltip: String {
+        String(
+            localized: "\(characterCount) 字符（非空 \(nonWhitespaceCount)）· 中日韩 \(cjkCount) · 英文词 \(latinWordCount) · \(lineCount) 行 · 预估 ~\(estimatedTokens) tokens"
+        )
     }
 }
 
@@ -144,6 +260,33 @@ enum LocalMicroDataDetector {
            !trimmed.hasPrefix("//")
         {
             appendUnique(.filePath(raw: trimmed, expandedPath: trimmed))
+        }
+
+        // 5. JWT Token (standalone base64url header.payload.signature)
+        if results.count < maxItems, let jwt = decodeJWT(trimmed) {
+            appendUnique(.jwtToken(summary: jwt.summary, formattedJSON: jwt.formattedJSON))
+        }
+
+        // 6. Cron Expression (standalone 5-field cron)
+        if results.count < maxItems, let readableCron = explainCron(trimmed) {
+            appendUnique(.cronExpression(raw: trimmed, humanReadable: readableCron))
+        }
+
+        // 7. Currency / FX conversion (offline reference rates)
+        if results.count < maxItems, let fx = detectCurrencyConversion(in: trimmed) {
+            appendUnique(
+                .currency(
+                    raw: fx.raw,
+                    sourceCurrency: fx.sourceCurrency,
+                    targetCurrency: fx.targetCurrency,
+                    convertedDisplay: fx.convertedDisplay
+                )
+            )
+        }
+
+        // 8. Common Unit conversion (°F↔°C, in/ft/mi/lb/oz/gal)
+        if results.count < maxItems, let unit = detectUnitConversion(in: trimmed) {
+            appendUnique(.unitConversion(raw: unit.raw, convertedDisplay: unit.convertedDisplay))
         }
 
         return results
@@ -605,6 +748,613 @@ enum LocalMicroDataDetector {
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         return formatter.string(from: Date(timeIntervalSince1970: unixSeconds))
     }
+
+    // MARK: - P1 Offline Currency (FX), Unit Conversion, JWT, Cron, Unicode, Case & Redacted Copy
+
+    struct CurrencyConversionResult: Equatable, Sendable {
+        let raw: String
+        let sourceCurrency: String
+        let sourceAmount: Double
+        let targetCurrency: String
+        let convertedAmount: Double
+        let convertedDisplay: String
+    }
+
+    struct UnitConversionResult: Equatable, Sendable {
+        let raw: String
+        let convertedDisplay: String
+    }
+
+    struct JWTDecodeResult: Equatable, Sendable {
+        let summary: String
+        let formattedJSON: String
+        let expirationNote: String?
+    }
+
+    /// Reference CNY rates for zero-latency offline conversion (1 unit of currency → CNY).
+    static let referenceCNYRates: [String: Double] = [
+        "USD": 7.24,
+        "EUR": 7.86,
+        "GBP": 9.18,
+        "JPY": 0.0485,
+        "HKD": 0.93,
+        "TWD": 0.224,
+        "KRW": 0.0052,
+        "SGD": 5.40,
+        "AUD": 4.72,
+        "CAD": 5.18,
+        "CHF": 8.20,
+        "CNY": 1.0,
+        "RMB": 1.0,
+    ]
+
+    private static let fxPrefixRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_.,])(US\$|HK\$|NT\$|S\$|A\$|C\$|CA\$|AU\$|\$|€|£|₩)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,6})?|[0-9]+(?:\.[0-9]{1,6})?)([kK])?(?![0-9A-Za-z.])"#
+    )
+    private static let fxCodeAfterRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_.,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,6})?|[0-9]+(?:\.[0-9]{1,6})?)\s*(USD|EUR|GBP|JPY|HKD|TWD|KRW|SGD|AUD|CAD|CHF|CNY|RMB|美元|欧元|英镑|日元|港币|韩元|人民币)(?![A-Za-z0-9_.])"#,
+        options: [.caseInsensitive]
+    )
+    private static let fxCodeBeforeRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_.,])(USD|EUR|GBP|JPY|HKD|TWD|KRW|SGD|AUD|CAD|CHF|CNY|RMB)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,6})?|[0-9]+(?:\.[0-9]{1,6})?)(?![0-9A-Za-z.])"#,
+        options: [.caseInsensitive]
+    )
+
+    static func detectCurrencyConversion(in text: String) -> CurrencyConversionResult? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 240 else { return nil }
+        // Never treat code/shell variables like `$1` or `$HOME` as currency unless `$1` is standalone or has decimals/comma
+        let fullRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+
+        func buildResult(raw: String, code: String, amount: Double) -> CurrencyConversionResult? {
+            guard amount.isFinite, amount > 0, amount <= 1_000_000_000_000 else { return nil }
+            let normalizedCode = normalizeCurrencyCode(code)
+            guard let cnyRate = referenceCNYRates[normalizedCode] else { return nil }
+
+            let targetCode: String
+            let converted: Double
+            let formatted: String
+            if normalizedCode == "CNY" {
+                targetCode = "USD"
+                converted = amount / (referenceCNYRates["USD"] ?? 7.24)
+                formatted = "$\(formatCurrencyAmount(converted))"
+            } else {
+                targetCode = "CNY"
+                converted = amount * cnyRate
+                formatted = "¥\(formatCurrencyAmount(converted))"
+            }
+            return CurrencyConversionResult(
+                raw: raw,
+                sourceCurrency: normalizedCode,
+                sourceAmount: amount,
+                targetCurrency: targetCode,
+                convertedAmount: converted,
+                convertedDisplay: formatted
+            )
+        }
+
+        if let match = fxPrefixRegex.firstMatch(in: trimmed, range: fullRange),
+           let rawRange = Range(match.range(at: 0), in: trimmed),
+           let symRange = Range(match.range(at: 1), in: trimmed),
+           let numRange = Range(match.range(at: 2), in: trimmed)
+        {
+            let raw = String(trimmed[rawRange])
+            let sym = String(trimmed[symRange])
+            let numStr = String(trimmed[numRange]).replacingOccurrences(of: ",", with: "")
+            let hasK = match.range(at: 3).location != NSNotFound
+            // Guard against shell positional args like `$1` / `$2` inside longer shell text
+            if sym == "$", !hasK, !numStr.contains("."), numStr.count == 1, trimmed != raw {
+                return nil
+            }
+            if var amount = Double(numStr) {
+                if hasK { amount *= 1_000 }
+                return buildResult(raw: raw, code: sym, amount: amount)
+            }
+        }
+
+        if let match = fxCodeAfterRegex.firstMatch(in: trimmed, range: fullRange),
+           let rawRange = Range(match.range(at: 0), in: trimmed),
+           let numRange = Range(match.range(at: 1), in: trimmed),
+           let codeRange = Range(match.range(at: 2), in: trimmed)
+        {
+            let raw = String(trimmed[rawRange])
+            let numStr = String(trimmed[numRange]).replacingOccurrences(of: ",", with: "")
+            let code = String(trimmed[codeRange])
+            if let amount = Double(numStr) {
+                return buildResult(raw: raw, code: code, amount: amount)
+            }
+        }
+
+        if let match = fxCodeBeforeRegex.firstMatch(in: trimmed, range: fullRange),
+           let rawRange = Range(match.range(at: 0), in: trimmed),
+           let codeRange = Range(match.range(at: 1), in: trimmed),
+           let numRange = Range(match.range(at: 2), in: trimmed)
+        {
+            let raw = String(trimmed[rawRange])
+            let code = String(trimmed[codeRange])
+            let numStr = String(trimmed[numRange]).replacingOccurrences(of: ",", with: "")
+            if let amount = Double(numStr) {
+                return buildResult(raw: raw, code: code, amount: amount)
+            }
+        }
+
+        return nil
+    }
+
+    private static func normalizeCurrencyCode(_ raw: String) -> String {
+        switch raw.uppercased() {
+        case "$", "US$", "USD", "美元": return "USD"
+        case "€", "EUR", "欧元": return "EUR"
+        case "£", "GBP", "英镑": return "GBP"
+        case "HK$", "HKD", "港币": return "HKD"
+        case "NT$", "TWD": return "TWD"
+        case "₩", "KRW", "韩元": return "KRW"
+        case "S$", "SGD": return "SGD"
+        case "A$", "AU$", "AUD": return "AUD"
+        case "C$", "CA$", "CAD": return "CAD"
+        case "JPY", "日元": return "JPY"
+        case "CHF": return "CHF"
+        case "CNY", "RMB", "人民币": return "CNY"
+        default: return raw.uppercased()
+        }
+    }
+
+    private static func formatCurrencyAmount(_ value: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = value >= 1000 ? 0 : 2
+        formatter.maximumFractionDigits = value >= 1000 ? 1 : 2
+        return formatter.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
+    }
+
+    private static let unitRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_])(-?[0-9]+(?:\.[0-9]+)?)\s*(°F|℉|°C|℃|fl\s*oz|inches|inch|lbs|lb|pounds|pound|ounces|oz|miles|mile|feet|ft|yards|yd|gallons|gallon|gal)(?![A-Za-z0-9_])"#,
+        options: [.caseInsensitive]
+    )
+    private static let standaloneMetricOrInchRegex = try! NSRegularExpression(
+        pattern: #"^(-?[0-9]+(?:\.[0-9]+)?)\s*(in|cm|km|kg)$"#,
+        options: [.caseInsensitive]
+    )
+
+    static func detectUnitConversion(in text: String) -> UnitConversionResult? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 200 else { return nil }
+        let fullRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+
+        func convert(raw: String, value: Double, unit: String) -> UnitConversionResult? {
+            guard value.isFinite, abs(value) <= 1_000_000_000 else { return nil }
+            let u = unit.lowercased().replacingOccurrences(of: " ", with: "")
+            switch u {
+            case "°f", "℉":
+                let c = (value - 32.0) * 5.0 / 9.0
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatTemperature(c))°C")
+            case "°c", "℃":
+                let f = value * 9.0 / 5.0 + 32.0
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatTemperature(f))°F")
+            case "in", "inch", "inches":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value * 2.54)) cm")
+            case "ft", "feet":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value * 0.3048)) m")
+            case "yd", "yards":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value * 0.9144)) m")
+            case "mile", "miles":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value * 1.60934)) km")
+            case "lb", "lbs", "pound", "pounds":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value * 0.453592)) kg")
+            case "oz", "ounces":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value * 28.3495)) g")
+            case "floz":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value * 29.5735)) mL")
+            case "gal", "gallon", "gallons":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value * 3.78541)) L")
+            case "cm":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value / 2.54)) in")
+            case "km":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value / 1.60934)) mi")
+            case "kg":
+                guard value > 0 else { return nil }
+                return UnitConversionResult(raw: raw, convertedDisplay: "\(formatCompactUnit(value / 0.453592)) lb")
+            default:
+                return nil
+            }
+        }
+
+        if let match = unitRegex.firstMatch(in: trimmed, range: fullRange),
+           let rawRange = Range(match.range(at: 0), in: trimmed),
+           let numRange = Range(match.range(at: 1), in: trimmed),
+           let unitRange = Range(match.range(at: 2), in: trimmed),
+           let val = Double(trimmed[numRange])
+        {
+            return convert(raw: String(trimmed[rawRange]), value: val, unit: String(trimmed[unitRange]))
+        }
+
+        // Ambiguous short units (`in`, `cm`, `km`, `kg`) only convert when the entire selection is standalone
+        if let match = standaloneMetricOrInchRegex.firstMatch(in: trimmed, range: fullRange),
+           let numRange = Range(match.range(at: 1), in: trimmed),
+           let unitRange = Range(match.range(at: 2), in: trimmed),
+           let val = Double(trimmed[numRange])
+        {
+            return convert(raw: trimmed, value: val, unit: String(trimmed[unitRange]))
+        }
+
+        return nil
+    }
+
+    private static func formatTemperature(_ value: Double) -> String {
+        let rawOneDec = (value * 10).rounded() / 10
+        let oneDec = abs(rawOneDec) < 0.05 ? 0.0 : rawOneDec
+        if oneDec == oneDec.rounded() {
+            return String(format: "%.0f", oneDec)
+        }
+        return String(format: "%.1f", oneDec)
+    }
+
+    private static func formatCompactUnit(_ value: Double) -> String {
+        let rawRounded = (value * 100).rounded() / 100
+        let rounded = abs(rawRounded) < 0.005 ? 0.0 : rawRounded
+        if rounded == rounded.rounded() {
+            return String(format: "%.0f", rounded)
+        }
+        let oneDec = (value * 10).rounded() / 10
+        if abs(rounded - oneDec) < 0.005 {
+            return String(format: "%.1f", abs(oneDec) < 0.05 ? 0.0 : oneDec)
+        }
+        return String(format: "%.2f", rounded)
+    }
+
+    /// Decodes an unverified JWT (`header.payload.signature`) completely offline.
+    static func decodeJWT(_ text: String) -> JWTDecodeResult? {
+        var candidate = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if candidate.lowercased().hasPrefix("bearer ") {
+            candidate = String(candidate.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+        }
+        guard candidate.count >= 24, candidate.count <= 8_192,
+              !candidate.contains(" "), !candidate.contains("\n")
+        else { return nil }
+
+        let parts = candidate.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+
+        func decodeBase64URLJSON(_ segment: Substring) -> [String: Any]? {
+            var base64 = segment
+                .replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/")
+            let rem = base64.count % 4
+            if rem > 0 {
+                base64.append(String(repeating: "=", count: 4 - rem))
+            }
+            guard let data = Data(base64Encoded: base64),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return nil }
+            return obj
+        }
+
+        guard let header = decodeBase64URLJSON(parts[0]),
+              let payload = decodeBase64URLJSON(parts[1]),
+              header["alg"] != nil || header["typ"] != nil
+        else { return nil }
+
+        let combined: [String: Any] = ["header": header, "payload": payload]
+        guard let prettyData = try? JSONSerialization.data(
+            withJSONObject: combined,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        ),
+              let prettyJSON = String(data: prettyData, encoding: .utf8)
+        else { return nil }
+
+        let alg = (header["alg"] as? String) ?? "JWT"
+        var expNote: String?
+        if let rawExp = payload["exp"], !(rawExp is Bool),
+           let expNum = (rawExp as? Double) ?? (rawExp as? Int).map(Double.init),
+           (1_000_000_000...4_102_444_800).contains(expNum)
+        {
+            let expDate = Date(timeIntervalSince1970: expNum)
+            let compactTime = formatCompactBeijingTime(unixSeconds: expNum)
+            expNote = expDate < Date()
+                ? String(localized: "已过期 (\(compactTime))")
+                : String(localized: "有效至 \(compactTime)")
+        }
+
+        let summary: String
+        if let expNote {
+            summary = "\(alg) · \(expNote)"
+        } else if let sub = payload["sub"] as? String, !sub.isEmpty {
+            summary = "\(alg) · sub: \(String(sub.prefix(18)))"
+        } else {
+            summary = "\(alg) · \(payload.count) 项声明"
+        }
+
+        return JWTDecodeResult(summary: summary, formattedJSON: prettyJSON, expirationNote: expNote)
+    }
+
+    /// Explains standard 5-field Cron expressions into concise Chinese (e.g. `0 9 * * 1-5` → `每周一至周五 09:00`).
+    static func explainCron(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 64, !trimmed.contains("\n") else { return nil }
+        // Require at least one cron metacharacter so plain 5-number sequences never false-trigger
+        guard trimmed.contains("*") || trimmed.contains("/") || trimmed.contains("-") || trimmed.contains(",") else {
+            return nil
+        }
+
+        let fields = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        guard fields.count == 5 else { return nil }
+
+        let allowedChars = CharacterSet(charactersIn: "0123456789*/,-")
+        guard fields.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy { allowedChars.contains($0) } }) else {
+            return nil
+        }
+
+        let (minF, hourF, domF, monthF, dowF) = (fields[0], fields[1], fields[2], fields[3], fields[4])
+
+        func validInt(_ s: String, in range: ClosedRange<Int>) -> Int? {
+            guard let v = Int(s), range.contains(v) else { return nil }
+            return v
+        }
+
+        func isValidField(_ field: String, range: ClosedRange<Int>) -> Bool {
+            let parts = field.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            guard !parts.isEmpty else { return false }
+            for part in parts {
+                guard !part.isEmpty else { return false }
+                let stepParts = part.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                guard stepParts.count <= 2 else { return false }
+                if stepParts.count == 2 {
+                    guard let step = Int(stepParts[1]), step > 0, step <= range.upperBound else { return false }
+                }
+                let base = stepParts[0]
+                if base == "*" { continue }
+                let dashParts = base.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+                if dashParts.count == 1 {
+                    guard validInt(dashParts[0], in: range) != nil else { return false }
+                } else if dashParts.count == 2 {
+                    guard let a = validInt(dashParts[0], in: range),
+                          let b = validInt(dashParts[1], in: range),
+                          a <= b
+                    else { return false }
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+
+        guard isValidField(minF, range: 0...59),
+              isValidField(hourF, range: 0...23),
+              isValidField(domF, range: 1...31),
+              isValidField(monthF, range: 1...12),
+              isValidField(dowF, range: 0...7)
+        else { return nil }
+
+        func fmtTime(_ h: Int, _ m: Int) -> String {
+            String(format: "%02d:%02d", h, m)
+        }
+
+        func weekdayLabel(_ raw: String) -> String {
+            switch raw {
+            case "1-5": return "每周一至周五"
+            case "0,6", "6,0", "6,7", "6-7": return "每周末"
+            case "0", "7": return "每周日"
+            case "1": return "每周一"
+            case "2": return "每周二"
+            case "3": return "每周三"
+            case "4": return "每周四"
+            case "5": return "每周五"
+            case "6": return "每周六"
+            default: return "周(\(raw))"
+            }
+        }
+
+        // Common crisp patterns first
+        if minF == "*", hourF == "*", domF == "*", monthF == "*", dowF == "*" {
+            return String(localized: "每分钟执行")
+        }
+        if minF.hasPrefix("*/"), let step = Int(minF.dropFirst(2)), hourF == "*", domF == "*", monthF == "*", dowF == "*" {
+            return String(localized: "每 \(step) 分钟执行")
+        }
+        if let m = validInt(minF, in: 0...59), hourF == "*", domF == "*", monthF == "*", dowF == "*" {
+            return m == 0 ? String(localized: "每小时整点") : String(localized: "每小时第 \(m) 分")
+        }
+        if let m = validInt(minF, in: 0...59), hourF.hasPrefix("*/"), let hStep = Int(hourF.dropFirst(2)),
+           domF == "*", monthF == "*", dowF == "*"
+        {
+            return m == 0 ? String(localized: "每 \(hStep) 小时整点") : String(localized: "每 \(hStep) 小时第 \(m) 分")
+        }
+        if let m = validInt(minF, in: 0...59), let h = validInt(hourF, in: 0...23) {
+            let t = fmtTime(h, m)
+            if domF == "*", monthF == "*", dowF == "*" {
+                return String(localized: "每天 \(t)")
+            }
+            if domF == "*", monthF == "*", dowF != "*" {
+                return "\(weekdayLabel(dowF)) \(t)"
+            }
+            if domF != "*", monthF == "*", dowF == "*" {
+                return String(localized: "每月 \(domF) 日 \(t)")
+            }
+            if domF != "*", monthF != "*", dowF == "*" {
+                return String(localized: "每年 \(monthF) 月 \(domF) 日 \(t)")
+            }
+        }
+
+        // General human summary for other valid 5-field crons
+        var parts: [String] = []
+        if monthF != "*" { parts.append("\(monthF)月") }
+        if domF != "*" { parts.append("\(domF)日") }
+        if dowF != "*" { parts.append(weekdayLabel(dowF)) }
+        if hourF != "*" { parts.append("\(hourF)时") }
+        if minF != "*" { parts.append("\(minF)分") }
+        return parts.isEmpty ? String(localized: "每分钟执行") : parts.joined(separator: " ")
+    }
+
+    private static let unicodeEscapeRegex = try! NSRegularExpression(
+        pattern: #"\\u\{([0-9A-Fa-f]{1,6})\}|\\u([0-9A-Fa-f]{4})"#
+    )
+
+    /// Decodes `\uXXXX` (including surrogate pairs) and `\u{XXXXX}` Unicode escapes into readable UTF-8.
+    static func decodeUnicodeEscapes(_ text: String) -> String? {
+        guard text.contains("\\u"), text.count <= 4_096 else { return nil }
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        let matches = unicodeEscapeRegex.matches(in: text, range: fullRange)
+        guard !matches.isEmpty else { return nil }
+
+        // First try JSON string decoding for proper UTF-16 surrogate pair handling on `\uXXXX`
+        var result = ""
+        var cursor = text.startIndex
+        var idx = 0
+        while idx < matches.count {
+            let match = matches[idx]
+            guard let wholeRange = Range(match.range(at: 0), in: text) else {
+                idx += 1
+                continue
+            }
+            result.append(contentsOf: text[cursor..<wholeRange.lowerBound])
+
+            if match.range(at: 1).location != NSNotFound,
+               let hexRange = Range(match.range(at: 1), in: text),
+               let scalarVal = UInt32(text[hexRange], radix: 16),
+               let scalar = UnicodeScalar(scalarVal)
+            {
+                result.unicodeScalars.append(scalar)
+                cursor = wholeRange.upperBound
+                idx += 1
+            } else if match.range(at: 2).location != NSNotFound,
+                      let hexRange = Range(match.range(at: 2), in: text),
+                      let unit = UInt16(text[hexRange], radix: 16)
+            {
+                // Check UTF-16 surrogate pair when immediately followed by another `\uXXXX`
+                if (0xD800...0xDBFF).contains(unit),
+                   idx + 1 < matches.count,
+                   let nextWhole = Range(matches[idx + 1].range(at: 0), in: text),
+                   nextWhole.lowerBound == wholeRange.upperBound,
+                   matches[idx + 1].range(at: 2).location != NSNotFound,
+                   let nextHex = Range(matches[idx + 1].range(at: 2), in: text),
+                   let lowUnit = UInt16(text[nextHex], radix: 16),
+                   (0xDC00...0xDFFF).contains(lowUnit)
+                {
+                    let combined = 0x10000 + ((UInt32(unit) - 0xD800) << 10) + (UInt32(lowUnit) - 0xDC00)
+                    if let scalar = UnicodeScalar(combined) {
+                        result.unicodeScalars.append(scalar)
+                    }
+                    cursor = nextWhole.upperBound
+                    idx += 2
+                } else if let scalar = UnicodeScalar(unit) {
+                    result.unicodeScalars.append(scalar)
+                    cursor = wholeRange.upperBound
+                    idx += 1
+                } else {
+                    result.append(contentsOf: text[wholeRange])
+                    cursor = wholeRange.upperBound
+                    idx += 1
+                }
+            } else {
+                result.append(contentsOf: text[wholeRange])
+                cursor = wholeRange.upperBound
+                idx += 1
+            }
+        }
+        result.append(contentsOf: text[cursor..<text.endIndex])
+        return result == text ? nil : result
+    }
+
+    private static let emailRedactRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{0,63})(@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24})(?![A-Za-z0-9.-])"#
+    )
+    private static let cnPhoneRedactRegex = try! NSRegularExpression(
+        pattern: #"(?<![0-9A-Za-z_])(1[3-9][0-9])([0-9]{4})([0-9]{4})(?![0-9A-Za-z_])"#
+    )
+    private static let redactedMarkerRegex = try! NSRegularExpression(
+        pattern: #"\[REDACTED\]"#
+    )
+
+    /// Masks API keys, Bearer/Basic/Token headers, PEM blocks, credentialed URIs, JWTs (delegating to
+    /// `SensitiveContentGuard.redactSensitiveSecrets`), plus email addresses and mainland China phone numbers.
+    static func redactSensitiveText(_ text: String) -> (redacted: String, redactedCount: Int)? {
+        guard !text.isEmpty, text.count <= 32_768 else { return nil }
+        let beforeMarkerCount = redactedMarkerRegex.numberOfMatches(
+            in: text,
+            range: NSRange(text.startIndex..<text.endIndex, in: text)
+        )
+        var output = SensitiveContentGuard.redactSensitiveSecrets(in: text)
+        var count = 0
+        if output != text {
+            let afterMarkerCount = redactedMarkerRegex.numberOfMatches(
+                in: output,
+                range: NSRange(output.startIndex..<output.endIndex, in: output)
+            )
+            count += max(1, afterMarkerCount - beforeMarkerCount)
+        }
+
+        let emailRange = NSRange(output.startIndex..<output.endIndex, in: output)
+        let emailMatches = emailRedactRegex.numberOfMatches(in: output, range: emailRange)
+        if emailMatches > 0 {
+            count += emailMatches
+            output = emailRedactRegex.stringByReplacingMatches(in: output, range: emailRange, withTemplate: "$1***$3")
+        }
+
+        let phoneRange = NSRange(output.startIndex..<output.endIndex, in: output)
+        let phoneMatches = cnPhoneRedactRegex.numberOfMatches(in: output, range: phoneRange)
+        if phoneMatches > 0 {
+            count += phoneMatches
+            output = cnPhoneRedactRegex.stringByReplacingMatches(in: output, range: phoneRange, withTemplate: "$1****$3")
+        }
+
+        guard count > 0, output != text else { return nil }
+        return (output, count)
+    }
+
+    private static let singleIdentifierRegex = try! NSRegularExpression(
+        pattern: #"^[A-Za-z][A-Za-z0-9_-]{2,63}$"#
+    )
+
+    /// Offers a single-click identifier naming conversion (`snake_case` / `kebab-case` ↔ `camelCase`)
+    /// ONLY when the selection is a standalone code identifier.
+    static func smartCaseConversion(_ text: String) -> (targetLabel: String, converted: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        guard singleIdentifierRegex.firstMatch(in: trimmed, range: range) != nil else { return nil }
+
+        if trimmed.contains("_") || trimmed.contains("-") {
+            let parts = trimmed.split(whereSeparator: { $0 == "_" || $0 == "-" }).map { String($0).lowercased() }
+            guard parts.count >= 2 else { return nil }
+            let camel = parts.enumerated().map { idx, part in
+                idx == 0 ? part : part.prefix(1).uppercased() + part.dropFirst()
+            }.joined()
+            guard camel != trimmed else { return nil }
+            return ("camelCase", camel)
+        }
+
+        // camelCase / PascalCase -> snake_case
+        let hasLower = trimmed.contains(where: { $0.isLowercase })
+        let hasInternalUpper = trimmed.dropFirst().contains(where: { $0.isUppercase })
+        guard hasLower && hasInternalUpper else { return nil }
+
+        var snake = ""
+        let chars = Array(trimmed)
+        for (i, ch) in chars.enumerated() {
+            if ch.isUppercase {
+                let prevIsLower = i > 0 && (chars[i - 1].isLowercase || chars[i - 1].isNumber)
+                let nextIsLower = i + 1 < chars.count && chars[i + 1].isLowercase
+                if i > 0 && (prevIsLower || nextIsLower) {
+                    snake.append("_")
+                }
+                snake.append(ch.lowercased())
+            } else {
+                snake.append(ch)
+            }
+        }
+        guard snake != trimmed, snake.contains("_") else { return nil }
+        return ("snake_case", snake)
+    }
 }
 
 // MARK: - Pure Recursive-Descent Arithmetic Parser
@@ -893,6 +1643,9 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
     var enableColor: Bool = true
     var enableMath: Bool = true
     var enableJSONAndBase64: Bool = true
+    var enableFXAndUnit: Bool = true
+    var enableDevTools: Bool = true
+    var enableRedactedCopy: Bool = true
     var enabledBuiltInServices: [BuiltInSmartServicePreset] = BuiltInSmartServicePreset.defaultEnabled
     var customActions: [CustomCapsuleAction] = []
 
@@ -908,6 +1661,9 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         enableColor: Bool = true,
         enableMath: Bool = true,
         enableJSONAndBase64: Bool = true,
+        enableFXAndUnit: Bool = true,
+        enableDevTools: Bool = true,
+        enableRedactedCopy: Bool = true,
         enabledBuiltInServices: [BuiltInSmartServicePreset] = BuiltInSmartServicePreset.defaultEnabled,
         customActions: [CustomCapsuleAction] = []
     ) {
@@ -922,6 +1678,9 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         self.enableColor = enableColor
         self.enableMath = enableMath
         self.enableJSONAndBase64 = enableJSONAndBase64
+        self.enableFXAndUnit = enableFXAndUnit
+        self.enableDevTools = enableDevTools
+        self.enableRedactedCopy = enableRedactedCopy
         self.enabledBuiltInServices = enabledBuiltInServices
         self.customActions = customActions
     }
@@ -929,7 +1688,8 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
     private enum CodingKeys: String, CodingKey {
         case isEnabled, showMoreOnPlainText, enableOpenURL, enableQRCode, enableCleanURL
         case enableURLCodec, enableFilePath, enableTimestamp, enableColor, enableMath
-        case enableJSONAndBase64, enabledBuiltInServices, customActions
+        case enableJSONAndBase64, enableFXAndUnit, enableDevTools, enableRedactedCopy
+        case enabledBuiltInServices, customActions
     }
 
     init(from decoder: Decoder) throws {
@@ -945,6 +1705,9 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         enableColor = try c.decodeIfPresent(Bool.self, forKey: .enableColor) ?? true
         enableMath = try c.decodeIfPresent(Bool.self, forKey: .enableMath) ?? true
         enableJSONAndBase64 = try c.decodeIfPresent(Bool.self, forKey: .enableJSONAndBase64) ?? true
+        enableFXAndUnit = try c.decodeIfPresent(Bool.self, forKey: .enableFXAndUnit) ?? true
+        enableDevTools = try c.decodeIfPresent(Bool.self, forKey: .enableDevTools) ?? true
+        enableRedactedCopy = try c.decodeIfPresent(Bool.self, forKey: .enableRedactedCopy) ?? true
         enabledBuiltInServices = try c.decodeIfPresent([BuiltInSmartServicePreset].self, forKey: .enabledBuiltInServices)
             ?? BuiltInSmartServicePreset.defaultEnabled
         customActions = try c.decodeIfPresent([CustomCapsuleAction].self, forKey: .customActions) ?? []
@@ -977,7 +1740,7 @@ enum SmartTrailingOperation: Equatable, Hashable, Sendable {
     case openURL(URL)
     case openMultipleURLs([URL])
     case showQRCode(payload: String, displaySubtitle: String)
-    case copyText(value: String, toastMessage: String)
+    case copyText(value: String, toastMessage: String, isSensitive: Bool = false)
     case revealInFinder(path: String)
     case openInTerminal(path: String)
     case translateToLanguage(code: String, displayName: String)
@@ -1045,6 +1808,9 @@ struct SmartTrailingResolution: Equatable, Sendable {
 
 /// Pure, zero-latency (<1ms) contextual resolver for the trailing smart slot + "More ▾" dropdown.
 enum SmartTrailingResolver {
+    /// Hard cap on items shown in the non-scrolling "More ▾" menu so it always displays completely without visual bloat.
+    static let maxMoreItems = 8
+
     static func resolve(
         for rawText: String,
         config: SmartCapsuleConfig = .default
@@ -1057,13 +1823,17 @@ enum SmartTrailingResolver {
         let microItems = LocalMicroDataDetector.detect(in: trimmed)
 
         var primary: SmartTrailingAction?
-        var moreItems: [SmartTrailingAction] = []
+        var contextBucket: [SmartTrailingAction] = []
+        var customBucket: [SmartTrailingAction] = []
+        var presetBucket: [SmartTrailingAction] = []
+        var essentialUtilityBucket: [SmartTrailingAction] = []
+        var extraUtilityBucket: [SmartTrailingAction] = []
         var seenMoreIDs = Set<String>()
 
-        func appendMore(_ action: SmartTrailingAction) {
+        func append(_ action: SmartTrailingAction, to bucket: inout [SmartTrailingAction]) {
             if let primary, primary.id == action.id { return }
             if seenMoreIDs.insert(action.id).inserted {
-                moreItems.append(action)
+                bucket.append(action)
             }
         }
 
@@ -1082,76 +1852,88 @@ enum SmartTrailingResolver {
 
             if config.enableQRCode {
                 let readableSub = LocalMicroDataDetector.decodeChineseURL(firstURL.absoluteString) ?? firstURL.absoluteString
-                appendMore(
+                append(
                     SmartTrailingAction(
                         id: "qr-code",
                         title: String(localized: "生成二维码"),
                         subtitle: host,
                         iconSystemName: "qrcode",
+                        section: .context,
                         operation: .showQRCode(payload: firstURL.absoluteString, displaySubtitle: readableSub)
-                    )
+                    ),
+                    to: &contextBucket
                 )
             }
 
             if config.enableURLCodec {
                 if let decoded = LocalMicroDataDetector.decodeChineseURL(firstURL.absoluteString) {
-                    appendMore(
+                    append(
                         SmartTrailingAction(
                             id: "decode-chinese-url",
                             title: String(localized: "转为中文可读 URL"),
                             subtitle: decoded,
                             iconSystemName: "character.textbox",
+                            section: .context,
                             operation: .copyText(value: decoded, toastMessage: String(localized: "已复制中文 URL"))
-                        )
+                        ),
+                        to: &contextBucket
                     )
                 } else if let encoded = LocalMicroDataDetector.encodeURLText(trimmed), trimmed.contains(where: { !$0.isASCII }) {
-                    appendMore(
+                    append(
                         SmartTrailingAction(
                             id: "encode-url",
                             title: String(localized: "URL 百分号编码"),
                             subtitle: encoded,
                             iconSystemName: "percent",
+                            section: .context,
                             operation: .copyText(value: encoded, toastMessage: String(localized: "已复制编码 URL"))
-                        )
+                        ),
+                        to: &contextBucket
                     )
                 }
             }
 
             if config.enableCleanURL, let cleaned = LocalMicroDataDetector.cleanTrackingURL(firstURL) {
-                appendMore(
+                append(
                     SmartTrailingAction(
                         id: "clean-url",
                         title: String(localized: "净链复制（去 \(cleaned.removedCount) 项追踪）"),
                         subtitle: cleaned.cleaned,
                         iconSystemName: "sparkles",
+                        section: .context,
                         operation: .copyText(value: cleaned.cleaned, toastMessage: String(localized: "已复制净化链接"))
-                    )
+                    ),
+                    to: &contextBucket
                 )
             }
 
-            let mdTitle = LocalMicroDataDetector.decodeChineseURL(host) ?? host
-            let mdLink = "[\(mdTitle)](\(firstURL.absoluteString))"
-            appendMore(
-                SmartTrailingAction(
-                    id: "copy-markdown-link",
-                    title: String(localized: "复制为 Markdown 链接"),
-                    subtitle: mdLink,
-                    iconSystemName: "link.badge.plus",
-                    operation: .copyText(value: mdLink, toastMessage: String(localized: "已复制 Markdown 链接"))
-                )
-            )
-
             if urls.count > 1, config.enableOpenURL {
-                appendMore(
+                append(
                     SmartTrailingAction(
                         id: "open-all-urls",
                         title: String(localized: "批量打开全部 \(urls.count) 个链接"),
                         subtitle: urls.compactMap(\.host).prefix(3).joined(separator: ", "),
                         iconSystemName: "square.stack.3d.up",
+                        section: .context,
                         operation: .openMultipleURLs(urls)
-                    )
+                    ),
+                    to: &contextBucket
                 )
             }
+
+            let mdTitle = LocalMicroDataDetector.decodeChineseURL(host) ?? host
+            let mdLink = "[\(mdTitle)](\(firstURL.absoluteString))"
+            append(
+                SmartTrailingAction(
+                    id: "copy-markdown-link",
+                    title: String(localized: "复制为 Markdown 链接"),
+                    subtitle: mdLink,
+                    iconSystemName: "link.badge.plus",
+                    section: .utilities,
+                    operation: .copyText(value: mdLink, toastMessage: String(localized: "已复制 Markdown 链接"))
+                ),
+                to: &extraUtilityBucket
+            )
         }
 
         // 2. Local File Path context
@@ -1166,23 +1948,27 @@ enum SmartTrailingResolver {
                 iconSystemName: "folder",
                 operation: .revealInFinder(path: expandedPath)
             )
-            appendMore(
+            append(
                 SmartTrailingAction(
                     id: "copy-expanded-path",
                     title: String(localized: "复制完整路径"),
                     subtitle: expandedPath,
                     iconSystemName: "doc.on.doc",
+                    section: .context,
                     operation: .copyText(value: expandedPath, toastMessage: String(localized: "已复制完整路径"))
-                )
+                ),
+                to: &contextBucket
             )
-            appendMore(
+            append(
                 SmartTrailingAction(
                     id: "open-in-terminal",
                     title: String(localized: "在终端打开目录"),
                     subtitle: (expandedPath as NSString).deletingLastPathComponent,
                     iconSystemName: "terminal",
+                    section: .context,
                     operation: .openInTerminal(path: expandedPath)
-                )
+                ),
+                to: &contextBucket
             )
         }
 
@@ -1200,23 +1986,27 @@ enum SmartTrailingResolver {
                 swatch: SmartColorSwatch(red: r, green: g, blue: b),
                 operation: .copyText(value: normalizedHex, toastMessage: String(localized: "已复制 \(normalizedHex)"))
             )
-            appendMore(
+            append(
                 SmartTrailingAction(
                     id: "copy-rgb",
                     title: String(localized: "复制 RGB"),
                     subtitle: converted.rgb,
                     iconSystemName: "eyedropper",
+                    section: .context,
                     operation: .copyText(value: converted.rgb, toastMessage: String(localized: "已复制 \(converted.rgb)"))
-                )
+                ),
+                to: &contextBucket
             )
-            appendMore(
+            append(
                 SmartTrailingAction(
                     id: "copy-hsl",
                     title: String(localized: "复制 HSL"),
                     subtitle: converted.hsl,
                     iconSystemName: "slider.horizontal.3",
+                    section: .context,
                     operation: .copyText(value: converted.hsl, toastMessage: String(localized: "已复制 \(converted.hsl)"))
-                )
+                ),
+                to: &contextBucket
             )
         }
 
@@ -1236,14 +2026,16 @@ enum SmartTrailingResolver {
                 iconSystemName: "clock",
                 operation: .copyText(value: formattedCST, toastMessage: String(localized: "已复制 \(formattedCST)"))
             )
-            appendMore(
+            append(
                 SmartTrailingAction(
                     id: "copy-ts-iso",
                     title: String(localized: "复制 ISO 8601 (UTC)"),
                     subtitle: isoUTC,
                     iconSystemName: "globe",
+                    section: .context,
                     operation: .copyText(value: isoUTC, toastMessage: String(localized: "已复制 ISO 时间"))
-                )
+                ),
+                to: &contextBucket
             )
         }
 
@@ -1258,18 +2050,92 @@ enum SmartTrailingResolver {
                 iconSystemName: "equal.circle",
                 operation: .copyText(value: math.formattedResult, toastMessage: String(localized: "已复制结果 \(math.formattedResult)"))
             )
-            appendMore(
+            append(
                 SmartTrailingAction(
                     id: "copy-math-equation",
                     title: String(localized: "复制完整等式"),
                     subtitle: "\(math.expression) = \(math.formattedResult)",
                     iconSystemName: "function",
+                    section: .context,
                     operation: .copyText(value: "\(math.expression) = \(math.formattedResult)", toastMessage: String(localized: "已复制等式"))
-                )
+                ),
+                to: &contextBucket
             )
         }
 
-        // 6. Percent-encoded Chinese text / JSON / Base64
+        // 6. P1 Currency / FX & Common Unit Conversion context
+        if primary == nil, config.enableFXAndUnit,
+           let fx = LocalMicroDataDetector.detectCurrencyConversion(in: trimmed)
+        {
+            primary = SmartTrailingAction(
+                id: "copy-fx:\(fx.raw)",
+                title: "≈ \(fx.convertedDisplay)",
+                subtitle: "\(fx.raw) → \(fx.targetCurrency) 参考汇率",
+                iconSystemName: "yensign.circle",
+                operation: .copyText(value: fx.convertedDisplay, toastMessage: String(localized: "已复制 \(fx.convertedDisplay)"))
+            )
+            append(
+                SmartTrailingAction(
+                    id: "copy-fx-full",
+                    title: String(localized: "复制完整换算"),
+                    subtitle: "\(fx.raw) ≈ \(fx.convertedDisplay)",
+                    iconSystemName: "arrow.left.arrow.right",
+                    section: .context,
+                    operation: .copyText(value: "\(fx.raw) ≈ \(fx.convertedDisplay)", toastMessage: String(localized: "已复制汇率换算"))
+                ),
+                to: &contextBucket
+            )
+        }
+
+        if primary == nil, config.enableFXAndUnit,
+           let unit = LocalMicroDataDetector.detectUnitConversion(in: trimmed)
+        {
+            primary = SmartTrailingAction(
+                id: "copy-unit:\(unit.raw)",
+                title: "≈ \(unit.convertedDisplay)",
+                subtitle: "\(unit.raw) → \(unit.convertedDisplay)",
+                iconSystemName: "ruler",
+                operation: .copyText(value: unit.convertedDisplay, toastMessage: String(localized: "已复制 \(unit.convertedDisplay)"))
+            )
+        }
+
+        // 7. P1 Dev tools: JWT / Cron / Unicode escape / Percent-encoded Chinese / JSON / Base64
+        if primary == nil, config.enableDevTools,
+           let jwt = LocalMicroDataDetector.decodeJWT(trimmed)
+        {
+            primary = SmartTrailingAction(
+                id: "decode-jwt",
+                title: String(localized: "解析 JWT"),
+                subtitle: jwt.summary,
+                iconSystemName: "key.viewfinder",
+                operation: .copyText(value: jwt.formattedJSON, toastMessage: String(localized: "已复制 JWT JSON"), isSensitive: true)
+            )
+        }
+
+        if primary == nil, config.enableDevTools,
+           let cronReadable = LocalMicroDataDetector.explainCron(trimmed)
+        {
+            primary = SmartTrailingAction(
+                id: "explain-cron",
+                title: cronReadable,
+                subtitle: trimmed,
+                iconSystemName: "calendar.badge.clock",
+                operation: .copyText(value: cronReadable, toastMessage: String(localized: "已复制 Cron 说明"))
+            )
+        }
+
+        if primary == nil, config.enableDevTools,
+           let decodedUnicode = LocalMicroDataDetector.decodeUnicodeEscapes(trimmed)
+        {
+            primary = SmartTrailingAction(
+                id: "decode-unicode",
+                title: String(localized: "Unicode 解码"),
+                subtitle: decodedUnicode,
+                iconSystemName: "character.textbox",
+                operation: .copyText(value: decodedUnicode, toastMessage: String(localized: "已复制 Unicode 解码结果"))
+            )
+        }
+
         if primary == nil, config.enableURLCodec,
            let decoded = LocalMicroDataDetector.decodeChineseURL(trimmed)
         {
@@ -1306,24 +2172,10 @@ enum SmartTrailingResolver {
             )
         }
 
-        // 7. Universal "More ▾" utilities, built-in AI/translation presets & custom actions
+        // 8. Universal "More ▾" utilities, built-in AI/translation presets & custom actions
         let shouldPopulateUniversalMore = (primary != nil) || config.showMoreOnPlainText
         if shouldPopulateUniversalMore {
-            // 7a. Built-in quick translation & AI writing presets (section: .aiAndTranslate)
-            for preset in BuiltInSmartServicePreset.allCases where config.isBuiltInServiceEnabled(preset) {
-                appendMore(
-                    SmartTrailingAction(
-                        id: "preset:\(preset.rawValue)",
-                        title: preset.title,
-                        subtitle: preset.shortHint,
-                        iconSystemName: preset.iconSystemName,
-                        section: .aiAndTranslate,
-                        operation: preset.operation
-                    )
-                )
-            }
-
-            // 7b. User custom actions (AI prompts in .aiAndTranslate, URL templates in .utilities)
+            // 8a. User custom actions (prioritized cleanly so user-defined actions are never crowded out)
             for custom in config.customActions.prefix(SmartCapsuleConfig.maxCustomActions) where custom.isEnabled {
                 let cleanTitle = custom.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cleanPayload = custom.payload.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1331,7 +2183,7 @@ enum SmartTrailingResolver {
                 switch custom.kind {
                 case .openURL:
                     if let targetURL = custom.resolvedURL(for: trimmed) {
-                        appendMore(
+                        append(
                             SmartTrailingAction(
                                 id: "custom:\(custom.id)",
                                 title: cleanTitle,
@@ -1339,103 +2191,160 @@ enum SmartTrailingResolver {
                                 iconSystemName: custom.iconSystemName,
                                 section: .utilities,
                                 operation: .openURL(targetURL)
-                            )
+                            ),
+                            to: &customBucket
                         )
                     }
                 case .aiPrompt:
-                    appendMore(
+                    append(
                         SmartTrailingAction(
                             id: "custom:\(custom.id)",
                             title: cleanTitle,
-                            subtitle: String(cleanPayload.prefix(44)),
+                            subtitle: String(cleanPayload.prefix(36)),
                             iconSystemName: custom.iconSystemName,
                             section: .aiAndTranslate,
                             operation: .runCustomPrompt(title: cleanTitle, instruction: cleanPayload)
-                        )
+                        ),
+                        to: &customBucket
                     )
                 }
             }
 
-            // 7c. Practical utilities (section: .utilities)
+            // 8b. Built-in quick translation & AI writing presets (section: .aiAndTranslate)
+            for preset in BuiltInSmartServicePreset.allCases where config.isBuiltInServiceEnabled(preset) {
+                append(
+                    SmartTrailingAction(
+                        id: "preset:\(preset.rawValue)",
+                        title: preset.title,
+                        subtitle: nil,
+                        iconSystemName: preset.iconSystemName,
+                        section: .aiAndTranslate,
+                        operation: preset.operation
+                    ),
+                    to: &presetBucket
+                )
+            }
+
+            // 8c. High-signal contextual utilities (only shown when genuinely useful; zero bloat)
+            if config.enableRedactedCopy,
+               let redacted = LocalMicroDataDetector.redactSensitiveText(trimmed)
+            {
+                append(
+                    SmartTrailingAction(
+                        id: "redact-copy",
+                        title: String(localized: "脱敏复制（隐藏 \(redacted.redactedCount) 处）"),
+                        subtitle: String(redacted.redacted.prefix(36)),
+                        iconSystemName: "eye.slash",
+                        section: .utilities,
+                        operation: .copyText(value: redacted.redacted, toastMessage: String(localized: "已脱敏复制"))
+                    ),
+                    to: &essentialUtilityBucket
+                )
+            }
+
             if config.enableQRCode && trimmed.utf8.count <= 1_800 {
-                let previewSub = String(trimmed.prefix(48))
-                appendMore(
+                append(
                     SmartTrailingAction(
                         id: "qr-code",
                         title: String(localized: "生成二维码"),
-                        subtitle: previewSub,
+                        subtitle: nil,
                         iconSystemName: "qrcode",
                         section: .utilities,
                         operation: .showQRCode(payload: trimmed, displaySubtitle: trimmed)
-                    )
+                    ),
+                    to: &essentialUtilityBucket
+                )
+            }
+
+            if config.enableDevTools,
+               let caseConv = LocalMicroDataDetector.smartCaseConversion(trimmed)
+            {
+                append(
+                    SmartTrailingAction(
+                        id: "smart-case",
+                        title: String(localized: "转为 \(caseConv.targetLabel)"),
+                        subtitle: caseConv.converted,
+                        iconSystemName: "textformat.abc",
+                        section: .utilities,
+                        operation: .copyText(value: caseConv.converted, toastMessage: String(localized: "已复制 \(caseConv.converted)"))
+                    ),
+                    to: &extraUtilityBucket
                 )
             }
 
             if trimmed.contains("\n") {
                 let unwrapped = LocalMicroDataDetector.stripLineBreaksForCopy(trimmed)
                 if unwrapped != trimmed {
-                    appendMore(
+                    append(
                         SmartTrailingAction(
                             id: "copy-unwrapped",
                             title: String(localized: "去换行纯文本复制"),
-                            subtitle: String(unwrapped.prefix(44)),
+                            subtitle: nil,
                             iconSystemName: "text.alignleft",
                             section: .utilities,
                             operation: .copyText(value: unwrapped, toastMessage: String(localized: "已去换行复制"))
-                        )
+                        ),
+                        to: &extraUtilityBucket
                     )
                 }
             }
 
-            if config.enableURLCodec, urls.isEmpty {
-                if let decoded = LocalMicroDataDetector.decodeChineseURL(trimmed) {
-                    appendMore(
-                        SmartTrailingAction(
-                            id: "decode-chinese-url",
-                            title: String(localized: "URL 解码为中文"),
-                            subtitle: String(decoded.prefix(48)),
-                            iconSystemName: "character.textbox",
-                            section: .utilities,
-                            operation: .copyText(value: decoded, toastMessage: String(localized: "已复制解码文本"))
-                        )
-                    )
-                } else if trimmed.contains(where: { !$0.isASCII }),
-                          trimmed.count <= 512,
-                          let encoded = LocalMicroDataDetector.encodeURLText(trimmed)
-                {
-                    appendMore(
-                        SmartTrailingAction(
-                            id: "encode-url",
-                            title: String(localized: "URL 编码"),
-                            subtitle: String(encoded.prefix(48)),
-                            iconSystemName: "percent",
-                            section: .utilities,
-                            operation: .copyText(value: encoded, toastMessage: String(localized: "已复制 URL 编码"))
-                        )
-                    )
-                }
-            }
-
-            if config.enableJSONAndBase64, trimmed.count <= 512,
-               let b64 = LocalMicroDataDetector.encodeBase64(trimmed)
+            if config.enableDevTools,
+               let decodedUnicode = LocalMicroDataDetector.decodeUnicodeEscapes(trimmed)
             {
-                appendMore(
+                append(
                     SmartTrailingAction(
-                        id: "encode-base64",
-                        title: String(localized: "Base64 编码"),
-                        subtitle: String(b64.prefix(40)),
-                        iconSystemName: "lock",
+                        id: "decode-unicode",
+                        title: String(localized: "Unicode 解码"),
+                        subtitle: String(decodedUnicode.prefix(36)),
+                        iconSystemName: "character.textbox",
                         section: .utilities,
-                        operation: .copyText(value: b64, toastMessage: String(localized: "已复制 Base64 编码"))
-                    )
+                        operation: .copyText(value: decodedUnicode, toastMessage: String(localized: "已复制 Unicode 解码结果"))
+                    ),
+                    to: &extraUtilityBucket
+                )
+            }
+
+            if config.enableURLCodec, urls.isEmpty,
+               let decoded = LocalMicroDataDetector.decodeChineseURL(trimmed)
+            {
+                append(
+                    SmartTrailingAction(
+                        id: "decode-chinese-url",
+                        title: String(localized: "URL 解码为中文"),
+                        subtitle: String(decoded.prefix(36)),
+                        iconSystemName: "character.textbox",
+                        section: .utilities,
+                        operation: .copyText(value: decoded, toastMessage: String(localized: "已复制解码文本"))
+                    ),
+                    to: &extraUtilityBucket
                 )
             }
         }
 
+        // Priority-budgeted selection strictly capped at `maxMoreItems` (8) so the menu NEVER scrolls
+        // and never overflows with low-value entries:
+        // 1) Contextual items (up to 4)  2) User custom actions (up to 3)
+        // 3) Essential utilities (redact-copy / qr-code, up to 2)
+        // 4) Enabled built-in presets  5) Remaining extra utilities
+        var chosen: [SmartTrailingAction] = []
+        func take(_ items: [SmartTrailingAction], maxTake: Int? = nil) {
+            let remaining = Self.maxMoreItems - chosen.count
+            guard remaining > 0 else { return }
+            let cap = maxTake.map { min($0, remaining) } ?? remaining
+            chosen.append(contentsOf: items.prefix(cap))
+        }
+
+        take(contextBucket, maxTake: 4)
+        take(customBucket, maxTake: SmartCapsuleConfig.maxCustomActions)
+        take(essentialUtilityBucket, maxTake: 2)
+        take(presetBucket)
+        take(extraUtilityBucket)
+
         // Normalize ordering strictly by section (.context -> .aiAndTranslate -> .utilities)
-        // so visual sections align 1:1 with keyboard shortcuts 1...9.
+        // so visual sections align 1:1 with keyboard shortcuts 1...8.
         let orderedMore = SmartMoreSection.allCases.flatMap { section in
-            moreItems.filter { $0.section == section }
+            chosen.filter { $0.section == section }
         }
 
         return SmartTrailingResolution(primary: primary, moreItems: orderedMore)

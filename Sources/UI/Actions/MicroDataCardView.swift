@@ -85,8 +85,17 @@ struct MicroDataCardView: View {
 
             Button {
                 ClipboardWriteCoordinator.suppressNextChange(matching: item.copyValue)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(item.copyValue, forType: .string)
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                if item.isSensitiveCopy {
+                    let pbItem = NSPasteboardItem()
+                    pbItem.setString(item.copyValue, forType: .string)
+                    pbItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+                    pbItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+                    pb.writeObjects([pbItem])
+                } else {
+                    pb.setString(item.copyValue, forType: .string)
+                }
                 onCopy(item.copyValue)
             } label: {
                 Image(systemName: "doc.on.doc")

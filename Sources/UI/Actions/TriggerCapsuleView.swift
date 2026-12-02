@@ -380,7 +380,7 @@ struct TriggerCapsuleView: View {
                 onHoverMoreButton(hovering)
             }
         }
-        .help(String(localized: "更多智能操作（悬停或点击展开，支持数字键 1–9）"))
+        .help(String(localized: "更多快捷操作（悬停或点击展开，支持 1–8 快选）"))
     }
 }
 
@@ -390,10 +390,18 @@ struct TriggerCapsuleView: View {
 final class SmartMoreMenuViewModel {
     var resolution: SmartTrailingResolution
     var highlightedIndex: Int?
+    /// `true` when the menu is click-locked (key window swallows `1–8` shortcuts) or in Settings preview;
+    /// `false` on non-key hover open so digit badges never mislead users into leaking keystrokes.
+    var showsShortcutBadges: Bool
 
-    init(resolution: SmartTrailingResolution, highlightedIndex: Int? = nil) {
+    init(
+        resolution: SmartTrailingResolution,
+        highlightedIndex: Int? = nil,
+        showsShortcutBadges: Bool = true
+    ) {
         self.resolution = resolution
         self.highlightedIndex = highlightedIndex
+        self.showsShortcutBadges = showsShortcutBadges
     }
 
     func moveHighlight(delta: Int) {
@@ -448,72 +456,44 @@ struct SmartMoreMenuView: View {
 
     private var menuCard: some View {
         let sections = viewModel.resolution.sectionedMoreItems
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(LightThemeTokens.activePillText)
-                Text(String(localized: "更多智能操作"))
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(LightThemeTokens.textSecondary)
-                Spacer(minLength: 4)
-                Text(String(localized: "1–9 快选 · Esc"))
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(LightThemeTokens.textTertiary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 7)
-            .padding(.bottom, 6)
+        let showSectionHeaders = sections.count > 1
 
-            SettingsLightDivider()
-                .padding(.horizontal, 6)
-
-            ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(sections.enumerated()), id: \.element.section) { secIdx, group in
-                            if secIdx > 0 {
-                                SettingsLightDivider()
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                            }
-
-                            Text(group.section.title)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(LightThemeTokens.textTertiary)
-                                .padding(.horizontal, 10)
-                                .padding(.top, secIdx == 0 ? 4 : 2)
-                                .padding(.bottom, 2)
-
-                            ForEach(group.entries, id: \.action.id) { entry in
-                                menuRow(action: entry.action, index: entry.index)
-                                    .id(entry.action.id)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 5)
+        return VStack(alignment: .leading, spacing: 1) {
+            ForEach(Array(sections.enumerated()), id: \.element.section) { secIdx, group in
+                if secIdx > 0 {
+                    SettingsLightDivider()
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
                 }
-                .onChange(of: viewModel.highlightedIndex) { _, _ in
-                    if let action = viewModel.highlightedAction {
-                        proxy.scrollTo(action.id, anchor: .center)
-                    }
+
+                if showSectionHeaders {
+                    Text(group.section.title)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textTertiary)
+                        .padding(.horizontal, 8)
+                        .padding(.top, secIdx == 0 ? 2 : 1)
+                        .padding(.bottom, 1)
+                }
+
+                ForEach(group.entries, id: \.action.id) { entry in
+                    menuRow(action: entry.action, index: entry.index)
                 }
             }
-            .frame(maxHeight: isPreview ? 320 : 300)
         }
-        .frame(width: 268)
+        .padding(.vertical, 5)
+        .padding(.horizontal, 5)
+        .frame(width: 228, alignment: .leading)
         .background(Color.white.opacity(0.98))
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(LightThemeTokens.toastBorder, lineWidth: 1)
         )
         .shadow(
-            color: Color(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0).opacity(0.16),
-            radius: 6,
+            color: Color(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0).opacity(0.14),
+            radius: 5,
             x: 0,
-            y: 3
+            y: 2
         )
         .preferredColorScheme(.light)
     }
@@ -533,20 +513,20 @@ struct SmartMoreMenuView: View {
             guard !isPreview else { return }
             onSelect(action)
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Image(systemName: action.iconSystemName)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
-                    .frame(width: 16)
+                    .frame(width: 14)
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 0.5) {
                     Text(action.title)
-                        .font(.system(size: 12, weight: isHighlighted ? .semibold : .medium))
+                        .font(.system(size: 11.5, weight: isHighlighted ? .semibold : .medium))
                         .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textPrimary)
                         .lineLimit(1)
                     if let subtitle = action.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: 10, design: .monospaced))
+                            .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(LightThemeTokens.textTertiary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -555,29 +535,29 @@ struct SmartMoreMenuView: View {
 
                 Spacer(minLength: 4)
 
-                if index < 9 {
+                if viewModel.showsShortcutBadges, index < SmartTrailingResolver.maxMoreItems {
                     Text("\(index + 1)")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
-                        .frame(width: 16, height: 16)
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary.opacity(0.85))
+                        .frame(width: 15, height: 15)
                         .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
                                 .fill(isHighlighted ? LightThemeTokens.activePillBorder.opacity(0.28) : LightThemeTokens.subtleSurface)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(isHighlighted ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder, lineWidth: 0.75)
+                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                .strokeBorder(isHighlighted ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder.opacity(0.75), lineWidth: 0.5)
                         )
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5.5)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                     .fill(isHighlighted ? LightThemeTokens.activePillBackground : Color.clear)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering in

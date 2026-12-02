@@ -93,7 +93,15 @@ final class TranslationCoordinator {
     // MARK: - Core Translate State
 
     private(set) var phase: Phase = .idle
-    private(set) var sourceText: String = ""
+    private(set) var sourceText: String = "" {
+        didSet {
+            if sourceText != oldValue {
+                sourceMetrics = LocalTextMetrics.analyze(sourceText)
+            }
+        }
+    }
+    /// Cached zero-latency text & token statistics for `sourceText`, recomputed only when `sourceText` changes.
+    private(set) var sourceMetrics: LocalTextMetrics = LocalTextMetrics.analyze("")
     private(set) var sourceAttachments: [String: SourceImageAttachment] = [:]
     private(set) var detectedLanguage: String?
     private(set) var targetLanguage: String = ""
