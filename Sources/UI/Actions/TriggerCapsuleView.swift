@@ -174,6 +174,7 @@ struct TriggerCapsuleView: View {
                 ? expandedWindow.height
                 : TriggerCapsuleMetrics.collapsedWindowSize.height
         )
+        .focusEffectDisabled()
     }
 
     private var collapsedBall: some View {
@@ -478,7 +479,9 @@ struct SmartMoreMenuView: View {
         .padding(.vertical, 6)
         .padding(.horizontal, 6)
         .frame(width: 256, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .flatPatchSurface(cornerRadius: 9)
+        .focusEffectDisabled()
     }
 
     var body: some View {
@@ -504,7 +507,7 @@ struct SmartMoreMenuView: View {
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(action.title)
-                        .font(.system(size: 13.5, weight: isHighlighted ? .semibold : .medium))
+                        .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textPrimary)
                         .lineLimit(1)
                     if let subtitle = action.subtitle, !subtitle.isEmpty {
@@ -518,7 +521,7 @@ struct SmartMoreMenuView: View {
 
                 Spacer(minLength: 6)
 
-                if viewModel.showsShortcutBadges, index < SmartTrailingResolver.maxMoreItems {
+                if index < SmartTrailingResolver.maxMoreItems {
                     Text("\(index + 1)")
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
@@ -531,8 +534,11 @@ struct SmartMoreMenuView: View {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .strokeBorder(isHighlighted ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder, lineWidth: 0.75)
                         )
+                        .opacity(viewModel.showsShortcutBadges ? 1 : 0)
+                        .accessibilityHidden(!viewModel.showsShortcutBadges)
                 }
             }
+            .frame(minHeight: 20)
             .padding(.horizontal, 9)
             .padding(.vertical, 6.5)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -543,6 +549,8 @@ struct SmartMoreMenuView: View {
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .transaction { $0.animation = nil }
         .onHover { hovering in
             if hovering {
                 viewModel.highlightedIndex = index
@@ -692,6 +700,7 @@ struct QRCodePreviewView: View {
         .padding(14)
         .frame(width: 268)
         .flatPatchSurface(cornerRadius: 10)
+        .focusEffectDisabled()
     }
 }
 

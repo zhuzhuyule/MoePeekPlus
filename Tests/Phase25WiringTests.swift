@@ -712,6 +712,36 @@ struct Phase25DynamicCapsuleTests {
         #expect(!urlNoMD.moreItems.contains(where: { $0.id == "copy-markdown-link" }))
     }
 
+    @Test @MainActor func smartMoreMenuHeightInvariantWhenClickLockingAndNoFocusRing() {
+        let resolution = SmartTrailingResolver.resolve(
+            for: "今天天气真不错",
+            config: .default
+        )
+        #expect(!resolution.moreItems.isEmpty)
+
+        let hoverVM = SmartMoreMenuViewModel(
+            resolution: resolution,
+            highlightedIndex: nil,
+            showsShortcutBadges: false
+        )
+        let hoverHost = NSHostingView(rootView: SmartMoreMenuView(viewModel: hoverVM, includesShadowPadding: true))
+        hoverHost.layoutSubtreeIfNeeded()
+        let hoverSize = hoverHost.fittingSize
+
+        let lockedVM = SmartMoreMenuViewModel(
+            resolution: resolution,
+            highlightedIndex: 0,
+            showsShortcutBadges: true
+        )
+        let lockedHost = NSHostingView(rootView: SmartMoreMenuView(viewModel: lockedVM, includesShadowPadding: true))
+        lockedHost.layoutSubtreeIfNeeded()
+        let lockedSize = lockedHost.fittingSize
+
+        // Toggling shortcut badges or highlight on click-lock must produce ZERO height/width drift
+        #expect(abs(hoverSize.width - lockedSize.width) < 0.01)
+        #expect(abs(hoverSize.height - lockedSize.height) < 0.01)
+    }
+
     @Test func capsuleSearchActionOpensValidatedURLAndDismissesWithoutOpeningPopup() {
         let uniquePB = NSPasteboard.withUniqueName()
         defer { uniquePB.releaseGlobally() }

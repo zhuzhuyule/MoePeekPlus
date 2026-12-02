@@ -48,10 +48,18 @@ private final class TriggerCapsuleContainerView: NSView {
 }
 
 /// Borderless non-activating panel that can become key ONLY when explicitly clicked open,
-/// allowing local key monitors to swallow `1–9` / `↑↓` / `Enter` / `Esc` without leaking keystrokes
-/// into the frontmost application.
+/// allowing local key monitors to swallow `1–8` / `↑↓` / `Enter` / `Esc` without leaking keystrokes
+/// into the frontmost application — while suppressing AppKit's automatic button first-responder
+/// selection so no blue focus ring ever appears on menu rows.
 private final class MoreMenuKeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    override func becomeKey() {
+        super.becomeKey()
+        if firstResponder !== self {
+            makeFirstResponder(nil)
+        }
+    }
 }
 
 // MARK: - TriggerIconController
@@ -367,6 +375,7 @@ final class TriggerIconController: NSObject {
                 isMoreMenuClickLocked = true
                 moreMenuViewModel?.showsShortcutBadges = true
                 moreMenuPanel?.makeKey()
+                moreMenuPanel?.makeFirstResponder(nil)
             }
         } else {
             openMoreMenu(clickLocked: true)
@@ -403,8 +412,12 @@ final class TriggerIconController: NSObject {
         }
 
         let hosting = NSHostingView(rootView: menuView)
+        hosting.layoutSubtreeIfNeeded()
         let fitting = hosting.fittingSize
-        let panelSize = NSSize(width: max(260, fitting.width), height: max(48, fitting.height))
+        let panelSize = NSSize(
+            width: max(260, ceil(fitting.width)),
+            height: max(48, ceil(fitting.height))
+        )
 
         let container = TriggerCapsuleContainerView(frame: NSRect(origin: .zero, size: panelSize))
         hosting.sizingOptions = []
@@ -438,7 +451,9 @@ final class TriggerIconController: NSObject {
         menuPanel.hasShadow = false
         menuPanel.level = .floating
         menuPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        LightThemeTokens.applyLightAppearance(to: menuPanel)
+        menuPanel.autorecalculatesKeyViewLoop = false
+        menuPanel.initialFirstResponder = nil
+        LightThemeTokens.applySystemAppearance(to: menuPanel)
         menuPanel.contentView = container
 
         // Position tightly anchored below (or above) the trailing edge of the capsule;
@@ -487,6 +502,7 @@ final class TriggerIconController: NSObject {
         menuPanel.order(.below, relativeTo: capsulePanel.windowNumber)
         if clickLocked {
             menuPanel.makeKey()
+            menuPanel.makeFirstResponder(nil)
         }
 
         moreMenuPanel = menuPanel
