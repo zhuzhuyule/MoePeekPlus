@@ -9,6 +9,9 @@ enum PureOCRViewIdentifier {
     static let cleanLineBreakButton = "PureOCRCleanLineBreakButton"
     static let originalImageButton = "PureOCROriginalImageButton"
     static let emptyImageGuideCard = "PureOCREmptyImageGuideCard"
+    static let quickActionStrip = "PureOCRQuickActionStrip"
+    static let quickVLMDirectButton = "PureOCRQuickVLMDirectButton"
+    static let quickSpecialActionsButton = "PureOCRQuickSpecialActionsButton"
 }
 
 /// Pure display helpers for the slim 3-layer `PureOCRView` so footer visibility,
@@ -118,8 +121,10 @@ struct PureOCRView: View {
     @Environment(\.popupPanel) private var panel
     @Default(.popupFontSize) private var fontSize
     @Default(.popupFontName) private var fontName
+    @Default(.popupToolbarConfig) private var toolbarConfig
 
     @State private var previewAnchorView: NSView?
+    @State private var specialActionsAnchorView: NSView?
 
     init(
         coordinator: TranslationCoordinator,
@@ -143,13 +148,21 @@ struct PureOCRView: View {
         selectedTextTrimmed.count
     }
 
+    private var displayText: String {
+        coordinator.pureOCRDisplayText
+    }
+
     private var totalCount: Int {
-        coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).count
+        displayText.trimmingCharacters(in: .whitespacesAndNewlines).count
     }
 
     private var isEmptyImageOnlyState: Bool {
         coordinator.capturedScreenshot != nil
-            && coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var defaultExplainLensDescriptor: ExplainLensDescriptor? {
+        toolbarConfig.resolveLenses(for: [toolbarConfig.effectiveDefaultLensID]).first
     }
 
     private var outboundPrivacyBadgeKind: PrivacyBadgeKind? {
@@ -179,7 +192,7 @@ struct PureOCRView: View {
                 // Layer 2: Editable OCR text area (white rounded card + selection observer)
                 PureOCRTextEditorView(
                     text: Binding(
-                        get: { coordinator.sourceText },
+                        get: { coordinator.pureOCRDisplayText },
                         set: { coordinator.updatePureOCRText($0) }
                     ),
                     font: NSFont.popup(name: fontName, size: CGFloat(fontSize)),
@@ -197,9 +210,181 @@ struct PureOCRView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 4)
 
+                if totalCount > 0 {
+                    quickActionStrip
+                }
+
                 // Layer 3: Single-row lightweight footer bar
                 lightweightFooterBar
             }
+        }
+    }
+
+    // MARK: - Inline Multi-Action Quick Strip
+
+    private var quickActionStrip: some View {
+        let lensShort = defaultExplainLensDescriptor?.shortTitle ?? BuiltInExplainLens.kiss.shortTitle
+        let scopeTarget = hasSelection ? String(localized: "当前选区") : String(localized: "OCR 全文")
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                if hasSelection {
+                    Text(String(localized: "对选区:"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 6)
+                        .frame(height: 22)
+                        .background(LightThemeTokens.activePillBackground, in: Capsule())
+                }
+
+                quickActionPill(
+                    title: String(localized: "解释"),
+                    systemImage: PopupActionSlot.explain.iconSystemName,
+                    tooltip: String(localized: "用默认视角（\(lensShort)）解释\(scopeTarget)")
+                ) {
+                    coordinator.handoffFromPureOCR(to: .explain)
+                }
+
+                quickActionPill(
+                    title: String(localized: "翻译"),
+                    systemImage: PopupActionSlot.translate.iconSystemName,
+                    tooltip: String(localized: "翻译\(scopeTarget)")
+                ) {
+                    coordinator.handoffFromPureOCR(to: .translate)
+                }
+
+                quickActionPill(
+                    title: String(localized: "问 AI"),
+                    systemImage: PopupActionSlot.ask.iconSystemName,
+                    tooltip: String(localized: "基于\(scopeTarget)向 AI 追问")
+                ) {
+                    coordinator.handoffFromPureOCR(to: .ask)
+                }
+
+                if coordinator.capturedScreenshot != nil {
+                    quickActionPill(
+                        title: String(localized: "看图直识"),
+                        systemImage: "eye",
+                        tooltip: String(localized: "忽略 OCR 误差，直接将截图原图交给视觉模型分析"),
+                        identifier: PureOCRViewIdentifier.quickVLMDirectButton
+                    ) {
+                        coordinator.handoffFromPureOCR(to: .ask, forceVLMDirect: true)
+                    }
+                }
+
+                if !toolbarConfig.enabledOCRActions.isEmpty {
+                    Button {
+                        showSpecialActionsPopover()
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text(String(localized: "专项处理"))
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .semibold))
+                        }
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .background(LightThemeTokens.cardBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "OCR 专项处理：表格→Markdown / 公式→LaTeX / 代码还原 / 票据抽取 / 智能排版"))
+                    .accessibilityIdentifier(PureOCRViewIdentifier.quickSpecialActionsButton)
+                    .background {
+                        PopoverAnchorRepresentable { view in
+                            specialActionsAnchorView = view
+                        }
+                        .allowsHitTesting(false)
+                    }
+                    .background { InteractiveMarker(identifier: PureOCRViewIdentifier.quickSpecialActionsButton) }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 26)
+        .focusEffectDisabled()
+        .accessibilityIdentifier(PureOCRViewIdentifier.quickActionStrip)
+        .background {
+            LayoutFrameProbe(identifier: PureOCRViewIdentifier.quickActionStrip)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func quickActionPill(
+        title: String,
+        systemImage: String,
+        tooltip: String,
+        identifier: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5, weight: .medium))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(LightThemeTokens.textSecondary)
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(LightThemeTokens.cardBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(tooltip)
+        .accessibilityIdentifier(identifier ?? "")
+        .background { InteractiveMarker(identifier: identifier) }
+    }
+
+    private func showSpecialActionsPopover() {
+        let actions = toolbarConfig.enabledOCRActions
+        guard !actions.isEmpty,
+              let anchor = PureOCRDisplayPolicy.resolvePopoverAnchor(
+                  preferred: specialActionsAnchorView,
+                  fallback: panel?.contentView
+              )
+        else { return }
+
+        let popover = NSPopover()
+        popover.behavior = .applicationDefined
+        popover.animates = false
+        LightThemeTokens.applySystemAppearance(to: popover)
+
+        let coordinatorRef = coordinator
+        let content = OCRSpecialActionsPopoverView(actions: actions) { action in
+            popover.close()
+            coordinatorRef.triggerOCRSpecialAction(action)
+        }
+        let hosting = NSHostingController(rootView: content)
+        let measured = hosting.sizeThatFits(in: CGSize(width: 264, height: 1_000))
+        let size = NSSize(width: max(264, ceil(measured.width)), height: max(80, ceil(measured.height)))
+        hosting.view.frame = NSRect(origin: .zero, size: size)
+        popover.contentViewController = hosting
+        popover.contentSize = size
+
+        if let panel {
+            panel.presentControlledPopover(popover, relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        } else {
+            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
         }
     }
 
@@ -276,7 +461,7 @@ struct PureOCRView: View {
             if let countLabel {
                 let metrics = hasSelection
                     ? LocalTextMetrics.analyze(coordinator.pureOCRSelectedText)
-                    : coordinator.sourceMetrics
+                    : (displayText == coordinator.sourceText ? coordinator.sourceMetrics : LocalTextMetrics.analyze(displayText))
                 if hasSelection {
                     Text(countLabel)
                         .font(.system(size: 11.5, weight: .semibold))

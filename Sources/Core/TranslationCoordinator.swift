@@ -128,8 +128,15 @@ final class TranslationCoordinator {
     /// silent copy completion, or any non-screenshot trigger.
     private(set) var capturedScreenshot: CapturedScreenshot?
     private(set) var ocrResult: OCRResult?
+    /// Complete OCR text preserved across partial selection handoffs in the same screenshot session.
+    private(set) var fullOCRText: String = ""
     /// Current selection inside the Pure OCR editable text view (used for `⌘C` and handoff).
     var pureOCRSelectedText: String = ""
+
+    /// Text displayed and edited inside `PureOCRView` (keeps complete OCR text even after partial handoff).
+    var pureOCRDisplayText: String {
+        !fullOCRText.isEmpty ? fullOCRText : sourceText
+    }
 
     private(set) var explainState: ActionStreamState = .idle
     private(set) var explainModelName: String = ""
@@ -148,9 +155,9 @@ final class TranslationCoordinator {
     // MARK: - Phase 1.5 Smart Intent & Local Micro-Data State
 
     private(set) var smartDecision: SmartIntentDecision?
-    private(set) var activePromptStyle: SmartPromptStyle = .standard
+    private(set) var activePromptStyle: SmartPromptStyle = .kiss
     /// Active explanation lens IDs (1 = single perspective, 2...3 = multi-select combined explanation).
-    private(set) var selectedExplainLensIDs: [String] = [BuiltInExplainLens.standard.id]
+    private(set) var selectedExplainLensIDs: [String] = [BuiltInExplainLens.kiss.id]
     /// Non-nil when displaying a Screenshot / OCR special post-processing action inside the Explain card.
     private(set) var activeOCRAction: OCRSpecialAction?
     private(set) var microDataItems: [LocalMicroDataItem] = []
@@ -247,6 +254,9 @@ final class TranslationCoordinator {
         self.frontmostBundleIDProvider = frontmostBundleIDProvider
         self.historyStore = historyStore
         self.modelTierConfigProvider = modelTierConfigProvider
+        let defaultLensID = Defaults[.popupToolbarConfig].effectiveDefaultLensID
+        self.selectedExplainLensIDs = [defaultLensID]
+        self.activePromptStyle = Self.promptStyle(forSingleLensID: defaultLensID)
     }
 
     // MARK: - Public Actions (Legacy + Phase 1)
@@ -329,7 +339,11 @@ final class TranslationCoordinator {
             )
         case .explain:
             prepareActionSession(with: document.markdown, slot: .explain)
-            activePromptStyle = decision.promptStyle
+            let defaultLensID = Defaults[.popupToolbarConfig].effectiveDefaultLensID
+            selectedExplainLensIDs = [defaultLensID]
+            activePromptStyle = (decision.promptStyle == .explainError || decision.promptStyle == .keyPointsSummary)
+                ? decision.promptStyle
+                : Self.promptStyle(forSingleLensID: defaultLensID)
             smartDecision = decision
             startExplain()
         case .ask:
@@ -667,9 +681,10 @@ final class TranslationCoordinator {
     func performSmartOCR(
         silentCopyPreferred: Bool = Defaults[.pureOCRSilentCopy],
         applySmartRouting: Bool = Defaults[.smartModeEnabled],
-        config: SmartIntentConfig? = nil
+        config: SmartIntentConfig? = nil,
+        landingMode: ScreenshotOCRLandingMode = Defaults[.screenshotOCRLandingMode]
     ) async -> PureOCROutcome {
-        guard applySmartRouting else {
+        if landingMode == .smart && !applySmartRouting {
             return await performPureOCR(silentCopyPreferred: silentCopyPreferred)
         }
 
@@ -692,15 +707,37 @@ final class TranslationCoordinator {
             let result = try await ocrProvider.recognize(screenshot: screenshot)
             guard !Task.isCancelled, requestToken == actionToken else { return .cancelled }
 
-            let effectiveConfig = config ?? currentSmartConfig()
+            var routingConfig = config ?? currentSmartConfig()
+            if landingMode != .smart {
+                // Keep code/error detection & empty-image (< 2 effective chars) VLM guide active
+                // even when Smart Mode auto-routing is toggled off.
+                routingConfig.isEnabled = true
+            }
             let decision = SmartIntentRouter.route(
                 text: result.text,
                 source: .screenshot,
-                config: effectiveConfig,
+                config: routingConfig,
                 frontmostBundleID: frontmostBundleIDProvider()
             )
             let hasSecretBarcode = Self.hasInteractiveSecretBarcode(result.barcodes)
-            let effectiveSlot: PopupActionSlot = hasSecretBarcode ? .pureOCR : decision.recommendedSlot
+            let isEmptyImage = decision.suggestVLMDirect && !hasSecretBarcode
+            let effectiveSlot: PopupActionSlot
+            if hasSecretBarcode {
+                effectiveSlot = .pureOCR
+            } else if isEmptyImage {
+                effectiveSlot = .ask
+            } else {
+                switch landingMode {
+                case .smart:
+                    effectiveSlot = decision.recommendedSlot
+                case .pureOCR:
+                    effectiveSlot = .pureOCR
+                case .explain:
+                    effectiveSlot = .explain
+                case .translate:
+                    effectiveSlot = .translate
+                }
+            }
 
             // If routed to Pure OCR and user opted into silent copy with non-empty text
             // (never bypass interactive popup when Wi-Fi/TOTP QR action strip is present)
@@ -742,14 +779,16 @@ final class TranslationCoordinator {
             currentSourceKind = .screenshot
             capturedScreenshot = screenshot
             ocrResult = result
+            fullOCRText = result.text
             sourceText = result.text
             microDataItems = LocalMicroDataDetector.detect(in: result.text)
             detectedBarcodes = result.barcodes
             smartDecision = decision
-            activePromptStyle = decision.promptStyle
+            let defaultLensID = Defaults[.popupToolbarConfig].effectiveDefaultLensID
+            activePromptStyle = Self.promptStyle(forSingleLensID: defaultLensID)
             phase = .active
 
-            if decision.suggestVLMDirect && !hasSecretBarcode {
+            if isEmptyImage {
                 // Chart / image-only screenshot: route to Ask slot and display VLM direct confirmation banner
                 askInputMode = .ocrToLLM
                 activeAction = .ask
@@ -762,9 +801,17 @@ final class TranslationCoordinator {
                     result.text,
                     attachments: [:],
                     preserveScreenshot: true,
-                    promptStyle: decision.promptStyle
+                    promptStyle: landingMode == .smart ? decision.promptStyle : .standard
                 )
             case .explain:
+                selectedExplainLensIDs = [defaultLensID]
+                if decision.isCodeOrError {
+                    activePromptStyle = .explainError
+                } else if decision.promptStyle == .keyPointsSummary {
+                    activePromptStyle = .keyPointsSummary
+                } else {
+                    activePromptStyle = Self.promptStyle(forSingleLensID: defaultLensID)
+                }
                 activeAction = .explain
                 startExplain()
             case .ask:
@@ -856,11 +903,12 @@ final class TranslationCoordinator {
             currentSourceKind = .screenshot
             capturedScreenshot = screenshot
             ocrResult = result
+            fullOCRText = result.text
             sourceText = result.text
             microDataItems = LocalMicroDataDetector.detect(in: result.text)
             detectedBarcodes = result.barcodes
             smartDecision = nil
-            activePromptStyle = .standard
+            activePromptStyle = Self.promptStyle(forSingleLensID: Defaults[.popupToolbarConfig].effectiveDefaultLensID)
             askInputMode = result.isEmpty ? .vlmDirect : .ocrToLLM
             activeAction = .pureOCR
             phase = .active
@@ -973,7 +1021,7 @@ final class TranslationCoordinator {
         microDataItems = []
         detectedBarcodes = []
         smartDecision = nil
-        activePromptStyle = .standard
+        activePromptStyle = Self.promptStyle(forSingleLensID: Defaults[.popupToolbarConfig].effectiveDefaultLensID)
         sourceAttachments = [:]
         detectedLanguage = nil
         targetLanguage = SupportedLanguages.resolvedTarget(
@@ -1038,6 +1086,9 @@ final class TranslationCoordinator {
             startTranslation(trimmed, attachments: [:], preserveScreenshot: false)
         case .explain:
             prepareActionSession(with: trimmed, slot: .explain)
+            let defaultLensID = Defaults[.popupToolbarConfig].effectiveDefaultLensID
+            selectedExplainLensIDs = [defaultLensID]
+            activePromptStyle = Self.promptStyle(forSingleLensID: defaultLensID)
             startExplain(forceRefresh: true)
         case .ask:
             prepareActionSession(with: trimmed, slot: .ask)
@@ -1116,10 +1167,13 @@ final class TranslationCoordinator {
 
     /// Updates editable OCR text when the user edits inside `PureOCRView`.
     func updatePureOCRText(_ newText: String) {
-        guard newText != sourceText else { return }
+        guard newText != pureOCRDisplayText || newText != sourceText else { return }
         cancelAll()
         cancelActionTasks()
         translationGeneration += 1
+        if capturedScreenshot != nil || ocrResult != nil || !fullOCRText.isEmpty {
+            fullOCRText = newText
+        }
         sourceText = newText
         sessionCache.removeAll()
         providerStates = [:]
@@ -1127,35 +1181,61 @@ final class TranslationCoordinator {
     }
 
     /// Applies selection-prioritized Pure OCR text handoff (if `pureOCRSelectedText` is non-empty)
-    /// while preserving `capturedScreenshot` in memory.
+    /// while preserving `fullOCRText` and `capturedScreenshot` in memory.
+    /// If no selection is active after a previous partial handoff narrowed `sourceText`,
+    /// restores `sourceText` to `fullOCRText` so the newly requested action matches what Pure OCR displays.
     private func applyPureOCRSelectionHandoffIfNeeded() {
         let selectedTrimmed = pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !selectedTrimmed.isEmpty else { return }
+        if !selectedTrimmed.isEmpty {
+            if fullOCRText.isEmpty, !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                fullOCRText = sourceText
+            }
+            if selectedTrimmed != sourceText.trimmingCharacters(in: .whitespacesAndNewlines) {
+                cancelAll()
+                cancelActionTasks()
+                translationGeneration += 1
+                sourceText = selectedTrimmed
+                sessionCache.removeAll()
+                providerStates = [:]
+                resetActionSlotStates()
+            }
+            pureOCRSelectedText = ""
+            return
+        }
 
-        if selectedTrimmed != sourceText.trimmingCharacters(in: .whitespacesAndNewlines) {
+        let fullTrimmed = fullOCRText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fullTrimmed.isEmpty, fullTrimmed != sourceText.trimmingCharacters(in: .whitespacesAndNewlines) {
             cancelAll()
             cancelActionTasks()
             translationGeneration += 1
-            sourceText = selectedTrimmed
+            sourceText = fullOCRText
             sessionCache.removeAll()
             providerStates = [:]
             resetActionSlotStates()
         }
-        pureOCRSelectedText = ""
     }
 
     /// Handoff from Pure OCR to `翻译` / `解释` / `询问` inside the same popup panel,
-    /// prioritizing non-empty `pureOCRSelectedText` and preserving `capturedScreenshot` in memory.
+    /// prioritizing non-empty `pureOCRSelectedText` and preserving `fullOCRText` & `capturedScreenshot` in memory.
     func handoffFromPureOCR(to slot: PopupActionSlot, forceVLMDirect: Bool = false) {
-        applyPureOCRSelectionHandoffIfNeeded()
+        if slot == .ask && forceVLMDirect {
+            pureOCRSelectedText = ""
+        } else {
+            applyPureOCRSelectionHandoffIfNeeded()
+        }
 
-        if slot == .ask {
+        if slot == .explain {
+            let defaultLensID = Defaults[.popupToolbarConfig].effectiveDefaultLensID
+            activeOCRAction = nil
+            selectedExplainLensIDs = [defaultLensID]
+            activePromptStyle = Self.promptStyle(forSingleLensID: defaultLensID)
+        } else if slot == .ask {
             askInputMode = forceVLMDirect || (ocrResult?.isEmpty == true && capturedScreenshot != nil)
                 ? .vlmDirect
                 : .ocrToLLM
         }
 
-        selectAction(slot)
+        selectAction(slot, applyPureOCRHandoff: false)
     }
 
     /// Switches the active slot in the 4-slot popup top bar (`⌘1` ~ `⌘4`).
@@ -1163,10 +1243,15 @@ final class TranslationCoordinator {
     /// so returning to a tab immediately shows live progress or completed results.
     /// When leaving `.pureOCR` with a non-empty selection that differs from `sourceText`,
     /// automatically hands off the selected text (resetting stale tasks for the old text)
-    /// while retaining `capturedScreenshot` in memory.
+    /// while retaining `fullOCRText` & `capturedScreenshot` in memory.
     func selectAction(_ slot: PopupActionSlot) {
+        selectAction(slot, applyPureOCRHandoff: true)
+    }
+
+    private func selectAction(_ slot: PopupActionSlot, applyPureOCRHandoff: Bool) {
         guard phase == .active else { return }
-        if activeAction == .pureOCR && slot != .pureOCR {
+        let wasPureOCR = activeAction == .pureOCR
+        if applyPureOCRHandoff && wasPureOCR && slot != .pureOCR {
             applyPureOCRSelectionHandoffIfNeeded()
         }
         activeAction = slot
@@ -1185,6 +1270,19 @@ final class TranslationCoordinator {
             }
 
         case .explain:
+            if wasPureOCR {
+                activeOCRAction = nil
+            }
+            if selectedExplainLensIDs.isEmpty {
+                selectedExplainLensIDs = [Defaults[.popupToolbarConfig].effectiveDefaultLensID]
+            }
+            if activeOCRAction == nil,
+               activePromptStyle != .explainError,
+               activePromptStyle != .keyPointsSummary,
+               selectedExplainLensIDs.count == 1
+            {
+                activePromptStyle = Self.promptStyle(forSingleLensID: selectedExplainLensIDs[0])
+            }
             startExplain()
 
         case .ask:
@@ -1298,7 +1396,7 @@ final class TranslationCoordinator {
             systemPrompt = pair.system
             userPrompt = pair.user
         } else if (style == .explainError || style == .keyPointsSummary)
-            && selectedExplainLensIDs == [BuiltInExplainLens.standard.id]
+            && selectedExplainLensIDs == [toolbarConfig.effectiveDefaultLensID]
         {
             cacheMode = "explain:\(style.rawValue)"
             if style == .explainError {
@@ -1867,7 +1965,8 @@ final class TranslationCoordinator {
             if preferSelection, !pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 raw = pureOCRSelectedText
             } else {
-                raw = sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : sourceText
+                let text = pureOCRDisplayText
+                raw = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
             }
         }
 
@@ -1916,7 +2015,7 @@ final class TranslationCoordinator {
         askProviderOverrideID = nil
         pureOCRSelectedText = ""
         smartDecision = nil
-        activePromptStyle = .standard
+        activePromptStyle = Self.promptStyle(forSingleLensID: Defaults[.popupToolbarConfig].effectiveDefaultLensID)
         microDataItems = []
         detectedBarcodes = []
         isLookupMode = false
@@ -2202,6 +2301,7 @@ final class TranslationCoordinator {
     private func releaseScreenshotContext() {
         capturedScreenshot = nil
         ocrResult = nil
+        fullOCRText = ""
         detectedBarcodes = []
         currentSourceKind = .selection
         pureOCRSelectedText = ""
@@ -2224,8 +2324,10 @@ final class TranslationCoordinator {
         askFallbackNotice = nil
         explainPrivacyBadgeKind = .cloudLLM
         askPrivacyBadgeKind = .cloudLLM
+        let defaultLensID = Defaults[.popupToolbarConfig].effectiveDefaultLensID
         activeOCRAction = nil
-        selectedExplainLensIDs = [Defaults[.popupToolbarConfig].effectiveDefaultLensID]
+        selectedExplainLensIDs = [defaultLensID]
+        activePromptStyle = Self.promptStyle(forSingleLensID: defaultLensID)
     }
 
     private func settleInterruptedExplainState() {
@@ -2474,7 +2576,7 @@ final class TranslationCoordinator {
 
         globalError = nil
         smartDecision = nil
-        activePromptStyle = .standard
+        activePromptStyle = Self.promptStyle(forSingleLensID: Defaults[.popupToolbarConfig].effectiveDefaultLensID)
         sourceAttachments = [:]
         providerStates = [:]
         activeSlots = []
@@ -2545,6 +2647,7 @@ final class TranslationCoordinator {
                 engine: .appleVision,
                 durationMs: 0
             )
+            fullOCRText = record.resultText
             sourceText = record.resultText
         }
     }

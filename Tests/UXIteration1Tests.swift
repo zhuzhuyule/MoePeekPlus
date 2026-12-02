@@ -500,10 +500,22 @@ final class UXIteration1Tests: XCTestCase {
             XCTAssertFalse(ActionPromptTemplates.isCustomized(kind))
         }
 
+        let previousToolbarConfig = Defaults[.popupToolbarConfig]
+        defer { Defaults[.popupToolbarConfig] = previousToolbarConfig }
+        Defaults[.popupToolbarConfig] = .default
+
         let customExplain = "CUSTOM_EXPLAIN_SYSTEM_PROMPT"
         ActionPromptTemplates.setCustomPrompt(customExplain, for: .explain)
         XCTAssertTrue(ActionPromptTemplates.isCustomized(.explain))
         XCTAssertEqual(ActionPromptTemplates.explainSystemPrompt, customExplain)
+        ActionPromptTemplates.resetCustomPrompt(for: .explain)
+        XCTAssertFalse(ActionPromptTemplates.isCustomized(.explain))
+        XCTAssertEqual(ActionPromptTemplates.explainSystemPrompt, ActionPromptTemplates.defaultExplainSystemPrompt)
+
+        let customExplainKISS = "CUSTOM_EXPLAIN_KISS_SYSTEM_PROMPT"
+        ActionPromptTemplates.setCustomPrompt(customExplainKISS, for: .explainKISS)
+        XCTAssertTrue(ActionPromptTemplates.isCustomized(.explainKISS))
+        XCTAssertEqual(ActionPromptTemplates.explainKISSSystemPrompt, customExplainKISS)
 
         // Dictionary prompt substitutes {targetLang} even when customized.
         ActionPromptTemplates.setCustomPrompt("Define in {targetLang} concisely.", for: .conciseDictionary)
@@ -512,7 +524,7 @@ final class UXIteration1Tests: XCTestCase {
             "Define in Japanese concisely."
         )
 
-        // Verify TranslationCoordinator actually passes customized prompt at runtime, then reverts on reset.
+        // Verify TranslationCoordinator actually passes customized default-lens (KISS) prompt at runtime, then reverts on reset.
         let spy = PromptCapturingMockProvider()
         let registry = TranslationProviderRegistry(
             providers: [spy],
@@ -530,18 +542,18 @@ final class UXIteration1Tests: XCTestCase {
             if case .completed = coordinator.explainState { return true }
             return false
         }
-        XCTAssertEqual(spy.lastCapturedSystemPrompt, customExplain)
+        XCTAssertEqual(spy.lastCapturedSystemPrompt, customExplainKISS)
 
-        ActionPromptTemplates.resetCustomPrompt(for: .explain)
-        XCTAssertFalse(ActionPromptTemplates.isCustomized(.explain))
-        XCTAssertEqual(ActionPromptTemplates.explainSystemPrompt, ActionPromptTemplates.defaultExplainSystemPrompt)
+        ActionPromptTemplates.resetCustomPrompt(for: .explainKISS)
+        XCTAssertFalse(ActionPromptTemplates.isCustomized(.explainKISS))
+        XCTAssertEqual(ActionPromptTemplates.explainKISSSystemPrompt, ActionPromptTemplates.defaultExplainKISSSystemPrompt)
 
         _ = await coordinator.triggerCapsuleAction(.explain, text: "Swift actors")
         await waitUntil {
             if spy.callCount >= 2, case .completed = coordinator.explainState { return true }
             return false
         }
-        XCTAssertEqual(spy.lastCapturedSystemPrompt, ActionPromptTemplates.defaultExplainSystemPrompt)
+        XCTAssertEqual(spy.lastCapturedSystemPrompt, ActionPromptTemplates.defaultExplainKISSSystemPrompt)
 
         // Batch reset clears remaining customizations.
         XCTAssertTrue(ActionPromptTemplates.hasAnyCustomization)

@@ -69,7 +69,7 @@ struct PopupView: View {
             return coordinator.askTurns.contains(where: { $0.answer.copyableText != nil })
                 || coordinator.askSummaryState.copyableText != nil
         case .pureOCR:
-            return !coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return !coordinator.pureOCRDisplayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
@@ -633,6 +633,8 @@ struct PopupView: View {
                 containerWidth: containerWidth,
                 toolbarConfig: popupToolbarConfig,
                 selectedExplainLensIDs: coordinator.selectedExplainLensIDs,
+                hasScreenshotContext: coordinator.capturedScreenshot != nil,
+                isOCRSpecialActionActive: coordinator.activeOCRAction != nil,
                 onSelectSlot: { slot in
                     coordinator.selectAction(slot)
                 },

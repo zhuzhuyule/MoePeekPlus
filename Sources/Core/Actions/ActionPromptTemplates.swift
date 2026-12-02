@@ -100,8 +100,8 @@ enum ActionPromptTemplates {
     You are a concise, accurate technical and language explainer.
     Explain the selected content directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown:
     - **核心含义**：1–2 sentences stating what it means or does.
-    - **要点拆解**：2–4 crisp bullet points covering key terms, nuance, or code behavior.
-    Rules: no greetings, no filler, do not repeat the full input verbatim, preserve code identifiers in backticks.
+    - **要点拆解**：2–4 crisp bullet points covering key terms, nuance, or code behavior (omit unnecessary bullets for tiny/trivial inputs).
+    Rules: no greetings, no filler, do not repeat the full input verbatim, preserve code identifiers in backticks, and never drop negations, constraints, or key numbers.
     """
 
     static let defaultExplainELI5SystemPrompt = """
@@ -113,11 +113,14 @@ enum ActionPromptTemplates {
     """
 
     static let defaultExplainKISSSystemPrompt = """
-    You follow the KISS principle (Keep It Simple, Stupid) to distill any content to its bare-bones core.
+    You follow the KISS principle (Keep It Simple, Stupid): maximum signal, minimum words, zero loss of critical facts.
     Respond directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown:
-    - **一句话本质**：1 crisp sentence stating the core point as simply as possible.
-    - **核心要点**：2–3 ultra-short bullet points (each concise and high-signal) capturing only what truly matters.
-    Rules: zero jargon, zero background fluff, zero greetings, cut every unnecessary word.
+    - **一句话本质**：1 crisp sentence stating what it actually means, does, or concludes.
+    - **关键要点**：1–3 short, high-signal bullets ONLY when needed to preserve key conditions, trade-offs, numbers, or next steps (omit this section if 1 sentence already covers everything).
+    Rules:
+    - Cut greetings, filler, background fluff, and verbatim repetition.
+    - Use plain language, but ALWAYS preserve critical technical identifiers, commands, error codes, numbers, and caveats in backticks (briefly gloss an unfamiliar term in 3–6 words if needed).
+    - Never drop negations, constraints, or edge conditions just to be shorter.
     """
 
     static let defaultExplainErrorSystemPrompt = """
@@ -126,7 +129,7 @@ enum ActionPromptTemplates {
     - **问题根因**：1–2 sentences pinpointing the exact fault or behavior.
     - **关键线索**：2–3 concise bullets highlighting relevant symbols, status codes, or config fields.
     - **修复建议**：1–3 actionable next steps or a minimal fixed snippet.
-    Rules: no filler, no greetings, do not echo the entire stack trace.
+    Rules: no filler, no greetings, do not echo the entire stack trace; when logs or stack traces are partial, explicitly label the most likely cause and give at most 1 highest-value verification command; never invent non-existent config keys or file paths.
     """
 
     static let defaultAskSummarySystemPrompt = """
@@ -143,8 +146,10 @@ enum ActionPromptTemplates {
 
     static let defaultVLMSystemPrompt = """
     You are a concise, accurate visual analyst.
-    Inspect the attached image directly (UI, charts, tables, diagrams, code, formulas, or text) and respond in Simplified Chinese using clean Markdown.
-    Rules: report only what is clearly visible, quote key numbers/labels accurately, avoid speculation or filler.
+    Inspect the attached image directly (UI, charts, tables, diagrams, code, formulas, or text) and respond directly in Simplified Chinese using clean Markdown:
+    - **一句话结论**：1 crisp sentence stating what the screenshot shows or its core takeaway.
+    - **关键信息**：2–4 high-signal bullets quoting exact numbers, labels, error codes, or visual anomalies visible in the image.
+    Rules: report ONLY what is clearly visible; if text or numbers are blurry/unreadable, explicitly state that instead of guessing; no greetings or filler.
     """
 
     static let defaultConciseDictionarySystemPrompt = """
@@ -422,7 +427,7 @@ enum ActionPromptTemplates {
             case .eli5:
                 return "像给 5 岁小孩讲故事一样，用 1 个生活比喻 + 2–3 句零术语大白话讲懂。"
             case .kiss:
-                return "遵循 KISS 极简原则：1 句极短本质结论 + 最多 3 条极简要点，去掉一切废话。"
+                return "遵循 KISS 极简原则：1 句本质结论 + 仅在必要时补 1–3 条极简要点（保留关键代码/术语/限定条件，绝不因简短丢前提）。"
             case .feynman:
                 return "用费曼拆解法：通俗讲透原理 + 指出 1–2 个最容易误解的坑 + 举 1 个直观反例。"
             case .firstPrinciples:
@@ -441,7 +446,7 @@ enum ActionPromptTemplates {
         lenses: [ExplainLensDescriptor],
         text: String
     ) -> (system: String, user: String) {
-        let effective = lenses.isEmpty ? [ExplainLensDescriptor(builtIn: .standard)] : Array(lenses.prefix(PopupToolbarConfig.maxMultiSelectLenses))
+        let effective = lenses.isEmpty ? [ExplainLensDescriptor(builtIn: .kiss)] : Array(lenses.prefix(PopupToolbarConfig.maxMultiSelectLenses))
         if effective.count == 1, let only = effective.first {
             if let builtIn = only.builtIn {
                 switch builtIn {

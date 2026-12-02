@@ -1289,3 +1289,816 @@ struct Phase25StatusBarAndURLRoutingTests {
         #expect(delegate.panelController.testingPanel?.frame.size == CGSize(width: 440, height: 132))
     }
 }
+
+// MARK: - Plan A (KISS Default + Reinforced Prompts) & OCR Multi-Action Upgrade Tests
+
+private final class UpgradePromptSpyProvider: ParallelModelProvider, @unchecked Sendable {
+    let id: String
+    let displayName: String
+    let iconSystemName: String = "sparkles"
+    var category: ProviderCategory { .llm }
+    let supportsStreaming: Bool = true
+    let isAvailable: Bool = true
+    let supportsVisionImageInput: Bool
+    let modelID: String
+    let modelKey: Defaults.Key<String>
+    let enabledModelsKey: Defaults.Key<Set<String>>
+
+    private let lock = NSLock()
+    private var _callCount: Int = 0
+    private var _lastSystemPrompt: String?
+    private var _lastUserPrompt: String?
+    private var _lastImagePayload: Data?
+
+    var callCount: Int { lock.withLock { _callCount } }
+    var lastSystemPrompt: String? { lock.withLock { _lastSystemPrompt } }
+    var lastUserPrompt: String? { lock.withLock { _lastUserPrompt } }
+    var lastImagePayload: Data? { lock.withLock { _lastImagePayload } }
+
+    @MainActor var isConfigured: Bool { true }
+
+    init(
+        id: String = "upgrade-spy-llm",
+        displayName: String = "Upgrade Spy LLM",
+        modelID: String = "gpt-4o",
+        supportsVisionImageInput: Bool = true
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.modelID = modelID
+        self.supportsVisionImageInput = supportsVisionImageInput
+        self.modelKey = Defaults.Key<String>("test_upgrade_spy_\(id)_model", default: modelID)
+        self.enabledModelsKey = Defaults.Key<Set<String>>("test_upgrade_spy_\(id)_enabled", default: [])
+        Defaults[self.modelKey] = modelID
+    }
+
+    func translateStream(_ text: String, from sourceLang: String?, to targetLang: String) -> AsyncThrowingStream<String, Error> {
+        translateStream(text, from: sourceLang, to: targetLang, model: modelID)
+    }
+
+    func translateStream(_ text: String, from sourceLang: String?, to targetLang: String, model: String) -> AsyncThrowingStream<String, Error> {
+        let sys = TranslationRequestContext.systemPromptOverride
+        let usr = TranslationRequestContext.userPromptOverride ?? text
+        let img = TranslationRequestContext.imagePayload
+        lock.withLock {
+            _callCount += 1
+            _lastSystemPrompt = sys
+            _lastUserPrompt = usr
+            _lastImagePayload = img
+        }
+        return AsyncThrowingStream { continuation in
+            continuation.yield("SpyResult:\(text.prefix(24))")
+            continuation.finish()
+        }
+    }
+
+    @MainActor func makeSettingsView() -> AnyView { AnyView(EmptyView()) }
+}
+
+private struct UpgradeStubOCRProvider: OCRProvider {
+    let engineKind: OCREngineKind = .appleVision
+    let result: OCRResult
+
+    func recognize(screenshot _: CapturedScreenshot) async throws -> OCRResult {
+        result
+    }
+}
+
+@Suite("Plan A (KISS Default) & OCR Multi-Action Upgrade", .serialized)
+@MainActor
+struct KISSAndOCRUpgradeTests {
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        condition: @MainActor () -> Bool
+    ) async {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+    }
+
+    private func findTaggedNSView(withIdentifier id: String, in root: NSView) -> NSView? {
+        if root.identifier?.rawValue == id { return root }
+        for sub in root.subviews {
+            if let found = findTaggedNSView(withIdentifier: id, in: sub) { return found }
+        }
+        return nil
+    }
+
+    @Test func defaultExplainLensIsKISSWithBackwardCompatibleDecodingAndEnhancedPrompts() throws {
+        // 1. Default PopupToolbarConfig uses KISS while preserving all built-in lenses
+        let def = PopupToolbarConfig.default
+        #expect(def.defaultExplainLensID == BuiltInExplainLens.kiss.id)
+        #expect(def.effectiveDefaultLensID == BuiltInExplainLens.kiss.id)
+        #expect(def.enabledBuiltInLenses == BuiltInExplainLens.allCases)
+        #expect(def.resolveLenses(for: []).map(\.id) == [BuiltInExplainLens.kiss.id])
+
+        // 2. Decoding legacy JSON with explicit saved "standard" preserves user preference
+        let savedStandardJSON = #"{"defaultExplainLensID":"standard"}"#
+        let decodedSaved = try JSONDecoder().decode(PopupToolbarConfig.self, from: Data(savedStandardJSON.utf8))
+        #expect(decodedSaved.defaultExplainLensID == BuiltInExplainLens.standard.id)
+        #expect(decodedSaved.effectiveDefaultLensID == BuiltInExplainLens.standard.id)
+
+        // 3. Decoding JSON without `defaultExplainLensID` defaults to KISS
+        let missingKeyJSON = #"{}"#
+        let decodedMissing = try JSONDecoder().decode(PopupToolbarConfig.self, from: Data(missingKeyJSON.utf8))
+        #expect(decodedMissing.defaultExplainLensID == BuiltInExplainLens.kiss.id)
+        #expect(decodedMissing.effectiveDefaultLensID == BuiltInExplainLens.kiss.id)
+
+        // 4. KISS v2 prompt retains backtick/condition/negation guards and matching directive summary
+        let kissPrompt = ActionPromptTemplates.defaultExplainKISSSystemPrompt
+        #expect(kissPrompt.contains("KISS"))
+        #expect(kissPrompt.contains("**一句话本质**"))
+        #expect(kissPrompt.contains("**关键要点**"))
+        #expect(kissPrompt.contains("backticks"))
+        #expect(kissPrompt.contains("Never drop negations, constraints, or edge conditions"))
+        let kissSummary = ActionPromptTemplates.lensDirectiveSummary(for: ExplainLensDescriptor(builtIn: .kiss))
+        #expect(kissSummary.contains("绝不因简短丢前提"))
+
+        // 5. Reinforced Standard / Error / VLM prompts retain required guardrails
+        #expect(ActionPromptTemplates.defaultExplainSystemPrompt.contains("negations, constraints"))
+        #expect(ActionPromptTemplates.defaultExplainSystemPrompt.contains("omit unnecessary bullets"))
+        #expect(ActionPromptTemplates.defaultExplainErrorSystemPrompt.contains("most likely cause"))
+        #expect(ActionPromptTemplates.defaultExplainErrorSystemPrompt.contains("at most 1 highest-value verification command"))
+        #expect(ActionPromptTemplates.defaultExplainErrorSystemPrompt.contains("never invent non-existent config keys or file paths"))
+        #expect(ActionPromptTemplates.defaultVLMSystemPrompt.contains("**一句话结论**"))
+        #expect(ActionPromptTemplates.defaultVLMSystemPrompt.contains("**关键信息**"))
+        #expect(ActionPromptTemplates.defaultVLMSystemPrompt.contains("blurry/unreadable"))
+    }
+
+    @Test func smartModeExplainErrorAndKeyPointsSummaryFireWhenDefaultLensIsKISS() async {
+        let savedToolbar = Defaults[.popupToolbarConfig]
+        let savedPrompts = Defaults[.customActionSystemPrompts]
+        defer {
+            Defaults[.popupToolbarConfig] = savedToolbar
+            Defaults[.customActionSystemPrompts] = savedPrompts
+        }
+        Defaults[.popupToolbarConfig] = .default
+        ActionPromptTemplates.resetAllCustomPrompts()
+
+        let spy = UpgradePromptSpyProvider(id: "spy-smart-kiss", modelID: "gpt-4o")
+        let registry = TranslationProviderRegistry(
+            providers: [spy],
+            enabledProviderIDs: { [spy.id] },
+            providerOrder: { [spy.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase25MockPermissions(),
+            registry: registry
+        )
+        #expect(coordinator.selectedExplainLensIDs == [BuiltInExplainLens.kiss.id])
+        #expect(coordinator.activePromptStyle == .kiss)
+
+        // 1. Smart Mode stack trace -> must fire .explainError prompt even though default lens is KISS
+        let stackTrace = "Fatal error: Unexpectedly found nil while unwrapping an Optional value\nMain.swift:128:15"
+        coordinator.applySmartSelection(
+            document: RichSourceDocument(markdown: stackTrace, attachments: [:]),
+            config: SmartIntentConfig(isEnabled: true, targetLanguage: "zh-Hans")
+        )
+        await waitUntil {
+            if case .completed = coordinator.explainState { return true }
+            return false
+        }
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activePromptStyle == .explainError)
+        #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultExplainErrorSystemPrompt)
+
+        // 2. Manual click on KISS lens overrides .explainError to KISS v2
+        let callsBeforeOverride = spy.callCount
+        coordinator.applyExplainLenses([BuiltInExplainLens.kiss.id])
+        await waitUntil {
+            spy.callCount > callsBeforeOverride && !coordinator.explainState.isStreaming
+        }
+        #expect(coordinator.activePromptStyle == .kiss)
+        #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultExplainKISSSystemPrompt)
+
+        // 3. Smart Mode long Chinese text (>150 chars) -> must fire .keyPointsSummary prompt
+        let longChinese = String(repeating: "在现代分布式系统中，服务降级与熔断机制用于保护核心链路免受级联故障影响。", count: 6)
+        let callsBeforeSummary = spy.callCount
+        coordinator.applySmartSelection(
+            document: RichSourceDocument(markdown: longChinese, attachments: [:]),
+            config: SmartIntentConfig(isEnabled: true, targetLanguage: "zh-Hans")
+        )
+        await waitUntil {
+            spy.callCount > callsBeforeSummary && !coordinator.explainState.isStreaming
+        }
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activePromptStyle == .keyPointsSummary)
+        #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultKeyPointsSummarySystemPrompt)
+
+        // 4. Short Chinese text -> Smart Mode routes to .explain with default KISS lens
+        let callsBeforeShort = spy.callCount
+        coordinator.applySmartSelection(
+            document: RichSourceDocument(markdown: "什么是零拷贝技术？", attachments: [:]),
+            config: SmartIntentConfig(isEnabled: true, targetLanguage: "zh-Hans")
+        )
+        await waitUntil {
+            spy.callCount > callsBeforeShort && !coordinator.explainState.isStreaming
+        }
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activePromptStyle == .kiss)
+        #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultExplainKISSSystemPrompt)
+    }
+
+    @Test func screenshotOCRLandingModesRouteAccuratelyWithBarcodeAndEmptyImageSafety() async {
+        let savedToolbar = Defaults[.popupToolbarConfig]
+        let savedPrompts = Defaults[.customActionSystemPrompts]
+        defer {
+            Defaults[.popupToolbarConfig] = savedToolbar
+            Defaults[.customActionSystemPrompts] = savedPrompts
+        }
+        Defaults[.popupToolbarConfig] = .default
+        ActionPromptTemplates.resetAllCustomPrompts()
+
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0xAA, 0xFF, 0xD9]), pixelWidth: 640, pixelHeight: 400)
+        let smartCfg = SmartIntentConfig(isEnabled: true, foreignLanguageThreshold: 0.80, targetLanguage: "zh-Hans")
+
+        func makeCoordinator(ocrResult: OCRResult, pasteboard: NSPasteboard = .withUniqueName()) -> (TranslationCoordinator, UpgradePromptSpyProvider, NSPasteboard) {
+            let spy = UpgradePromptSpyProvider(id: "spy-ocr-landing-\(UUID().uuidString.prefix(6))", modelID: "gpt-4o")
+            let registry = TranslationProviderRegistry(
+                providers: [spy],
+                enabledProviderIDs: { [spy.id] },
+                providerOrder: { [spy.id] },
+                onDemandProviderIDs: { [] }
+            )
+            let coordinator = TranslationCoordinator(
+                permissionManager: Phase25MockPermissions(),
+                registry: registry,
+                captureScreenshot: { screenshot },
+                ocrProvider: UpgradeStubOCRProvider(result: ocrResult),
+                ocrPasteboard: pasteboard,
+                frontmostBundleIDProvider: { "com.apple.Safari" }
+            )
+            return (coordinator, spy, pasteboard)
+        }
+
+        // 1. `.pureOCR`: even English text lands in `.pureOCR` (zero LLM calls); silentCopy works when enabled
+        do {
+            let (coord, spy, pb) = makeCoordinator(
+                ocrResult: OCRResult(text: "Hello world from an English screenshot", engine: .appleVision, durationMs: 12)
+            )
+            defer { pb.releaseGlobally() }
+            let outcome = await coord.performSmartOCR(
+                silentCopyPreferred: false,
+                applySmartRouting: true,
+                config: smartCfg,
+                landingMode: .pureOCR
+            )
+            #expect(outcome == .presentPopup)
+            #expect(coord.activeAction == .pureOCR)
+            #expect(coord.fullOCRText == "Hello world from an English screenshot")
+            #expect(spy.callCount == 0)
+
+            let silentOutcome = await coord.performSmartOCR(
+                silentCopyPreferred: true,
+                applySmartRouting: true,
+                config: smartCfg,
+                landingMode: .pureOCR
+            )
+            #expect(silentOutcome == .silentCopied(characterCount: 38))
+            #expect(pb.string(forType: .string) == "Hello world from an English screenshot")
+            #expect(coord.capturedScreenshot == nil)
+        }
+
+        // 2. `.explain`: regular text uses KISS default lens; code/error uses `.explainError`
+        do {
+            let (coord, spy, pb) = makeCoordinator(
+                ocrResult: OCRResult(text: "分布式一致性协议介绍", engine: .appleVision, durationMs: 12)
+            )
+            defer { pb.releaseGlobally() }
+            let outcome = await coord.performSmartOCR(
+                silentCopyPreferred: false,
+                applySmartRouting: true,
+                config: smartCfg,
+                landingMode: .explain
+            )
+            await waitUntil { !coord.explainState.isStreaming && coord.explainState != .idle }
+            #expect(outcome == .presentPopup)
+            #expect(coord.activeAction == .explain)
+            #expect(coord.activePromptStyle == .kiss)
+            #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultExplainKISSSystemPrompt)
+        }
+        do {
+            let (coord, spy, pb) = makeCoordinator(
+                ocrResult: OCRResult(text: "TypeError: Cannot read properties of undefined at line 14", engine: .appleVision, durationMs: 12)
+            )
+            defer { pb.releaseGlobally() }
+            let outcome = await coord.performSmartOCR(
+                silentCopyPreferred: false,
+                applySmartRouting: true,
+                config: smartCfg,
+                landingMode: .explain
+            )
+            await waitUntil { !coord.explainState.isStreaming && coord.explainState != .idle }
+            #expect(outcome == .presentPopup)
+            #expect(coord.activeAction == .explain)
+            #expect(coord.activePromptStyle == .explainError)
+            #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultExplainErrorSystemPrompt)
+        }
+
+        // 3. `.translate`: lands in `.translate` even for Chinese text
+        do {
+            let (coord, spy, pb) = makeCoordinator(
+                ocrResult: OCRResult(text: "这是一段中文截图内容", engine: .appleVision, durationMs: 12)
+            )
+            defer { pb.releaseGlobally() }
+            let outcome = await coord.performSmartOCR(
+                silentCopyPreferred: false,
+                applySmartRouting: true,
+                config: smartCfg,
+                landingMode: .translate
+            )
+            await waitUntil { coord.allFinished && spy.callCount > 0 }
+            #expect(outcome == .presentPopup)
+            #expect(coord.activeAction == .translate)
+            #expect(spy.callCount >= 1)
+        }
+
+        // 4. `.smart`: English -> `.translate`, Chinese -> `.pureOCR`, Code -> `.explain` (.explainError)
+        do {
+            let (coord, _, pb) = makeCoordinator(
+                ocrResult: OCRResult(text: "Swift structured concurrency overview", engine: .appleVision, durationMs: 12)
+            )
+            defer { pb.releaseGlobally() }
+            let outcome = await coord.performSmartOCR(
+                silentCopyPreferred: false,
+                applySmartRouting: true,
+                config: smartCfg,
+                landingMode: .smart
+            )
+            #expect(outcome == .presentPopup)
+            #expect(coord.activeAction == .translate)
+        }
+
+        // 5. Safety invariants across ALL 4 landing modes:
+        //    (a) Secret Wi-Fi / TOTP barcode ALWAYS lands in `.pureOCR` and never silent-copies
+        //    (b) Empty image (< 2 effective chars) ALWAYS shows VLM guide (`.ask`, 0 LLM calls)
+        let wifiBarcode = DetectedBarcodeItem.wifi(ssid: "CorpNet", password: "secret", security: "WPA")
+        for mode in ScreenshotOCRLandingMode.allCases {
+            let (barcodeCoord, barcodeSpy, barcodePB) = makeCoordinator(
+                ocrResult: OCRResult(text: "Scan to join Wi-Fi", engine: .appleVision, durationMs: 10, barcodes: [wifiBarcode])
+            )
+            defer { barcodePB.releaseGlobally() }
+            let barcodeOutcome = await barcodeCoord.performSmartOCR(
+                silentCopyPreferred: true,
+                applySmartRouting: true,
+                config: smartCfg,
+                landingMode: mode
+            )
+            #expect(barcodeOutcome == .presentPopup)
+            #expect(barcodeCoord.activeAction == .pureOCR)
+            #expect(barcodeSpy.callCount == 0)
+
+            let (emptyCoord, emptySpy, emptyPB) = makeCoordinator(
+                ocrResult: OCRResult(text: "", engine: .appleVision, durationMs: 10)
+            )
+            defer { emptyPB.releaseGlobally() }
+            let emptyOutcome = await emptyCoord.performSmartOCR(
+                silentCopyPreferred: true,
+                applySmartRouting: true,
+                config: smartCfg,
+                landingMode: mode
+            )
+            #expect(emptyOutcome == .presentEmptyImageGuide)
+            #expect(emptyCoord.activeAction == .ask)
+            #expect(emptyCoord.smartDecision?.suggestVLMDirect == true)
+            #expect(emptySpy.callCount == 0)
+        }
+    }
+
+    @Test func partialSelectionHandoffFromPureOCRPreservesFullOCRTextAcrossRoundTrips() async {
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0xBB, 0xFF, 0xD9]), pixelWidth: 800, pixelHeight: 600)
+        let fullText = "Slice A: Alpha overview\nSlice B: Beta details\nSlice C: Gamma summary"
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let spy = UpgradePromptSpyProvider(id: "spy-full-ocr", modelID: "gpt-4o")
+        let registry = TranslationProviderRegistry(
+            providers: [spy],
+            enabledProviderIDs: { [spy.id] },
+            providerOrder: { [spy.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase25MockPermissions(),
+            registry: registry,
+            captureScreenshot: { screenshot },
+            ocrProvider: UpgradeStubOCRProvider(result: OCRResult(text: fullText, engine: .appleVision, durationMs: 15)),
+            ocrPasteboard: pasteboard
+        )
+
+        let outcome = await coordinator.performPureOCR(silentCopyPreferred: false)
+        #expect(outcome == .presentPopup)
+        #expect(coordinator.fullOCRText == fullText)
+        #expect(coordinator.pureOCRDisplayText == fullText)
+
+        // 1. Highlight Slice A -> handoff to Explain: sourceText narrows, fullOCRText remains intact!
+        coordinator.pureOCRSelectedText = "Slice A: Alpha overview"
+        coordinator.handoffFromPureOCR(to: .explain)
+        await waitUntil { !coordinator.explainState.isStreaming && coordinator.explainState != .idle }
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.sourceText == "Slice A: Alpha overview")
+        #expect(coordinator.fullOCRText == fullText)
+        #expect(coordinator.pureOCRDisplayText == fullText)
+        #expect(coordinator.capturedScreenshot == screenshot)
+
+        // 2. Return to Pure OCR: complete OCR text is still untouched and Copy All copies fullText
+        coordinator.selectAction(.pureOCR)
+        #expect(coordinator.activeAction == .pureOCR)
+        #expect(coordinator.pureOCRDisplayText == fullText)
+        let copiedAll = coordinator.copyActiveResult(preferSelection: false, cleanLineBreaks: false)
+        #expect(copiedAll == fullText)
+
+        // 3. Highlight Slice B -> trigger OCR special action: operates on Slice B while fullOCRText stays intact
+        coordinator.pureOCRSelectedText = "Slice B: Beta details"
+        coordinator.triggerOCRSpecialAction(.tableToMarkdown)
+        await waitUntil { !coordinator.explainState.isStreaming && coordinator.explainState != .idle }
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activeOCRAction == .tableToMarkdown)
+        #expect(coordinator.sourceText == "Slice B: Beta details")
+        #expect(coordinator.fullOCRText == fullText)
+
+        // 4. Return to Pure OCR, clear selection, and hand off to Translate -> restores fullOCRText!
+        coordinator.selectAction(.pureOCR)
+        coordinator.pureOCRSelectedText = ""
+        coordinator.handoffFromPureOCR(to: .translate)
+        await waitUntil { coordinator.allFinished }
+        #expect(coordinator.activeAction == .translate)
+        #expect(coordinator.sourceText == fullText)
+        #expect(coordinator.fullOCRText == fullText)
+
+        // 5. Editing directly inside Pure OCR updates both fullOCRText and sourceText
+        coordinator.selectAction(.pureOCR)
+        coordinator.updatePureOCRText("User edited full OCR text")
+        #expect(coordinator.fullOCRText == "User edited full OCR text")
+        #expect(coordinator.sourceText == "User edited full OCR text")
+
+        // 6. Dismiss clears fullOCRText & screenshot context
+        coordinator.dismiss()
+        #expect(coordinator.fullOCRText.isEmpty)
+        #expect(coordinator.capturedScreenshot == nil)
+    }
+
+    @Test func pureOCRQuickActionStripAndVLMDirectAndActionSlotBarOCRToolsFitNarrowWidths() async throws {
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0xCC, 0xFF, 0xD9]), pixelWidth: 800, pixelHeight: 600)
+        let spy = UpgradePromptSpyProvider(id: "spy-vlm-strip", modelID: "gpt-4o", supportsVisionImageInput: true)
+        let registry = TranslationProviderRegistry(
+            providers: [spy],
+            enabledProviderIDs: { [spy.id] },
+            providerOrder: { [spy.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase25MockPermissions(),
+            registry: registry,
+            captureScreenshot: { screenshot },
+            ocrProvider: UpgradeStubOCRProvider(result: OCRResult(text: "Garbled chart OCR 123%", engine: .appleVision, durationMs: 20)),
+            modelTierConfigProvider: {
+                ModelTierConfig(
+                    fast: ModelRouteTarget(providerID: spy.id),
+                    advanced: ModelRouteTarget(providerID: spy.id),
+                    vision: ModelRouteTarget(providerID: spy.id)
+                )
+            }
+        )
+
+        let outcome = await coordinator.performPureOCR(silentCopyPreferred: false)
+        #expect(outcome == .presentPopup)
+
+        // 1. PureOCRView quick action strip + VLM button + Special actions button render cleanly with zero narrow-width overflow
+        for width in [CGFloat(280), 320, 360, 440] {
+            let hosting = NSHostingView(
+                rootView: PureOCRView(
+                    coordinator: coordinator,
+                    containerWidth: width,
+                    onShowCopyToast: { _ in }
+                )
+                .frame(width: width, height: 260)
+                .preferredColorScheme(.light)
+            )
+            hosting.frame = NSRect(x: 0, y: 0, width: width, height: 260)
+            hosting.layoutSubtreeIfNeeded()
+
+            #expect(hosting.fittingSize.width <= width + 0.5)
+            let strip = try #require(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickActionStrip, in: hosting))
+            let stripRect = strip.convert(strip.bounds, to: hosting)
+            #expect(stripRect.minX >= -0.5)
+            #expect(stripRect.maxX <= width + 0.5)
+            #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickVLMDirectButton, in: hosting) != nil)
+            #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickSpecialActionsButton, in: hosting) != nil)
+        }
+
+        // 2. One-click VLM Direct works even when OCR text is non-empty, sending screenshot imagePayload
+        coordinator.handoffFromPureOCR(to: .ask, forceVLMDirect: true)
+        await waitUntil { !coordinator.askSummaryState.isStreaming && coordinator.askSummaryState != .idle }
+        #expect(coordinator.activeAction == .ask)
+        #expect(coordinator.askInputMode == .vlmDirect)
+        #expect(spy.lastImagePayload == screenshot.jpegData)
+        #expect(coordinator.fullOCRText == "Garbled chart OCR 123%")
+
+        // 3. ActionSlotBarView keeps OCR special tools accessible in `.explain` when screenshot context + OCR special action active
+        let toolbarConfig = PopupToolbarConfig.default
+        #expect(
+            ActionSlotBarView.showsOCRQuickToolsButton(
+                activeSlot: .pureOCR,
+                hasScreenshotContext: true,
+                isOCRSpecialActionActive: false,
+                toolbarConfig: toolbarConfig,
+                hasTriggerHandler: true
+            ) == true
+        )
+        #expect(
+            ActionSlotBarView.showsOCRQuickToolsButton(
+                activeSlot: .explain,
+                hasScreenshotContext: true,
+                isOCRSpecialActionActive: true,
+                toolbarConfig: toolbarConfig,
+                hasTriggerHandler: true
+            ) == true
+        )
+        #expect(
+            ActionSlotBarView.showsOCRQuickToolsButton(
+                activeSlot: .explain,
+                hasScreenshotContext: false,
+                isOCRSpecialActionActive: true,
+                toolbarConfig: toolbarConfig,
+                hasTriggerHandler: true
+            ) == false
+        )
+        #expect(
+            ActionSlotBarView.showsOCRQuickToolsButton(
+                activeSlot: .explain,
+                hasScreenshotContext: true,
+                isOCRSpecialActionActive: false,
+                toolbarConfig: toolbarConfig,
+                hasTriggerHandler: true
+            ) == false
+        )
+
+        for width in [CGFloat(280), 320, 360, 380, 420, 440] {
+            let bar = ActionSlotBarView(
+                activeSlot: .explain,
+                isPinned: false,
+                canCopy: true,
+                copyButtonTitle: "复制",
+                containerWidth: width,
+                toolbarConfig: toolbarConfig,
+                selectedExplainLensIDs: [BuiltInExplainLens.kiss.id],
+                hasScreenshotContext: true,
+                isOCRSpecialActionActive: true,
+                onSelectSlot: { _ in },
+                onApplyExplainLenses: { _ in },
+                onTriggerOCRAction: { _ in },
+                onQuickCopy: {},
+                onRecaptureOCR: {},
+                onOpenHistory: {},
+                onTogglePin: {},
+                onOpenSettings: {}
+            )
+            .preferredColorScheme(.light)
+
+            let hosting = NSHostingView(rootView: bar)
+            hosting.frame = NSRect(x: 0, y: 0, width: width, height: 32)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.fittingSize.width <= width + 0.5)
+            #expect(hosting.fittingSize.height <= 32.5)
+        }
+    }
+
+    // MARK: - QA R1 Regression Tests (P1-1, P1-2, P1-3, P2-1)
+
+    @Test func emptyWhitespaceAndUnknownDefaultExplainLensIDNormalizeAndPreferKISS() throws {
+        // 1. Decoding empty and whitespace-only defaultExplainLensID normalizes to "kiss"
+        for json in [#"{"defaultExplainLensID":""}"#, #"{"defaultExplainLensID":"   "}"#, #"{"defaultExplainLensID":"\n\t "}"#] {
+            let decoded = try JSONDecoder().decode(PopupToolbarConfig.self, from: Data(json.utf8))
+            #expect(decoded.defaultExplainLensID == BuiltInExplainLens.kiss.id)
+            #expect(decoded.effectiveDefaultLensID == BuiltInExplainLens.kiss.id)
+            #expect(decoded.resolveLenses(for: []).map(\.id) == [BuiltInExplainLens.kiss.id])
+        }
+
+        // 2. Direct initializer also trims and normalizes empty/whitespace to "kiss"
+        let initBlank = PopupToolbarConfig(defaultExplainLensID: "   \n ")
+        #expect(initBlank.defaultExplainLensID == BuiltInExplainLens.kiss.id)
+        #expect(initBlank.effectiveDefaultLensID == BuiltInExplainLens.kiss.id)
+
+        // 3. Unknown or disabled defaultExplainLensID prefers enabled KISS over all.first ("standard")
+        let unknownDefault = PopupToolbarConfig(defaultExplainLensID: "custom:deleted-lens")
+        #expect(unknownDefault.effectiveDefaultLensID == BuiltInExplainLens.kiss.id)
+        #expect(unknownDefault.resolveLenses(for: []).map(\.id) == [BuiltInExplainLens.kiss.id])
+
+        let disabledDefault = PopupToolbarConfig(
+            enabledBuiltInLenses: [.standard, .kiss, .feynman],
+            defaultExplainLensID: BuiltInExplainLens.eli5.id
+        )
+        #expect(disabledDefault.effectiveDefaultLensID == BuiltInExplainLens.kiss.id)
+        #expect(disabledDefault.resolveLenses(for: []).map(\.id) == [BuiltInExplainLens.kiss.id])
+
+        // 4. When KISS itself is disabled and defaultExplainLensID is unknown, gracefully falls back to all.first
+        let withoutKISS = PopupToolbarConfig(
+            enabledBuiltInLenses: [.standard, .feynman],
+            defaultExplainLensID: "custom:missing"
+        )
+        #expect(withoutKISS.effectiveDefaultLensID == BuiltInExplainLens.standard.id)
+        #expect(withoutKISS.resolveLenses(for: []).map(\.id) == [BuiltInExplainLens.standard.id])
+    }
+
+    @Test func returningFromPureOCRToExplainClearsStaleOCRActionAndStaleLenses() async {
+        let savedToolbar = Defaults[.popupToolbarConfig]
+        let savedPrompts = Defaults[.customActionSystemPrompts]
+        defer {
+            Defaults[.popupToolbarConfig] = savedToolbar
+            Defaults[.customActionSystemPrompts] = savedPrompts
+        }
+        Defaults[.popupToolbarConfig] = .default
+        ActionPromptTemplates.resetAllCustomPrompts()
+
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0xDD, 0xFF, 0xD9]), pixelWidth: 640, pixelHeight: 400)
+        let spy = UpgradePromptSpyProvider(id: "spy-stale-ocr-action", modelID: "gpt-4o")
+        let registry = TranslationProviderRegistry(
+            providers: [spy],
+            enabledProviderIDs: { [spy.id] },
+            providerOrder: { [spy.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase25MockPermissions(),
+            registry: registry,
+            captureScreenshot: { screenshot },
+            ocrProvider: UpgradeStubOCRProvider(result: OCRResult(text: "ColA | ColB\n1 | 2", engine: .appleVision, durationMs: 12))
+        )
+
+        _ = await coordinator.performPureOCR(silentCopyPreferred: false)
+
+        // 1. Trigger OCR special action on full text -> return to Pure OCR -> inline handoffFromPureOCR(to: .explain)
+        coordinator.triggerOCRSpecialAction(.tableToMarkdown)
+        await waitUntil { !coordinator.explainState.isStreaming && coordinator.explainState != .idle }
+        #expect(coordinator.activeOCRAction == .tableToMarkdown)
+        let callsAfterTable = spy.callCount
+
+        coordinator.selectAction(.pureOCR)
+        coordinator.handoffFromPureOCR(to: .explain)
+        await waitUntil { spy.callCount > callsAfterTable && !coordinator.explainState.isStreaming }
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activeOCRAction == nil)
+        #expect(coordinator.selectedExplainLensIDs == [BuiltInExplainLens.kiss.id])
+        #expect(coordinator.activePromptStyle == .kiss)
+        #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultExplainKISSSystemPrompt)
+
+        // 2. Multi-lens explain -> return to Pure OCR -> inline handoffFromPureOCR(to: .explain) resets to default KISS lens
+        let callsBeforeMulti = spy.callCount
+        coordinator.applyExplainLenses([BuiltInExplainLens.eli5.id, BuiltInExplainLens.critical.id])
+        await waitUntil { spy.callCount > callsBeforeMulti && !coordinator.explainState.isStreaming }
+        #expect(coordinator.selectedExplainLensIDs == [BuiltInExplainLens.eli5.id, BuiltInExplainLens.critical.id])
+
+        coordinator.selectAction(.pureOCR)
+        coordinator.handoffFromPureOCR(to: .explain)
+        await waitUntil { !coordinator.explainState.isStreaming && coordinator.explainState != .idle }
+        #expect(coordinator.activeOCRAction == nil)
+        #expect(coordinator.selectedExplainLensIDs == [BuiltInExplainLens.kiss.id])
+        #expect(coordinator.activePromptStyle == .kiss)
+
+        // 3. OCR special action -> return to Pure OCR -> top-bar selectAction(.explain) clears stale activeOCRAction
+        let callsBeforeReflow = spy.callCount
+        coordinator.triggerOCRSpecialAction(.smartReflow)
+        await waitUntil { spy.callCount > callsBeforeReflow && !coordinator.explainState.isStreaming }
+        #expect(coordinator.activeOCRAction == .smartReflow)
+
+        coordinator.selectAction(.pureOCR)
+        coordinator.selectAction(.explain)
+        await waitUntil { !coordinator.explainState.isStreaming && coordinator.explainState != .idle }
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activeOCRAction == nil)
+        #expect(coordinator.activePromptStyle == .kiss)
+    }
+
+    @Test func resetActionSlotStatesClearsStaleExplainErrorOnPartialSelectionAndPureOCREdit() async {
+        let savedToolbar = Defaults[.popupToolbarConfig]
+        let savedPrompts = Defaults[.customActionSystemPrompts]
+        defer {
+            Defaults[.popupToolbarConfig] = savedToolbar
+            Defaults[.customActionSystemPrompts] = savedPrompts
+        }
+        Defaults[.popupToolbarConfig] = .default
+        ActionPromptTemplates.resetAllCustomPrompts()
+
+        let screenshot = CapturedScreenshot.fromJPEGData(Data([0xFF, 0xD8, 0xEE, 0xFF, 0xD9]), pixelWidth: 640, pixelHeight: 400)
+        let errorOCR = "Fatal error: Unexpectedly found nil at Main.swift:42\n普通说明文字：这是一条业务备注"
+        let spy = UpgradePromptSpyProvider(id: "spy-stale-error-style", modelID: "gpt-4o")
+        let registry = TranslationProviderRegistry(
+            providers: [spy],
+            enabledProviderIDs: { [spy.id] },
+            providerOrder: { [spy.id] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase25MockPermissions(),
+            registry: registry,
+            captureScreenshot: { screenshot },
+            ocrProvider: UpgradeStubOCRProvider(result: OCRResult(text: errorOCR, engine: .appleVision, durationMs: 12))
+        )
+
+        // 1. Smart OCR detects stack trace and runs .explainError
+        let outcome = await coordinator.performSmartOCR(
+            silentCopyPreferred: false,
+            applySmartRouting: true,
+            config: SmartIntentConfig(isEnabled: true, targetLanguage: "zh-Hans"),
+            landingMode: .smart
+        )
+        await waitUntil { !coordinator.explainState.isStreaming && coordinator.explainState != .idle }
+        #expect(outcome == .presentPopup)
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activePromptStyle == .explainError)
+        #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultExplainErrorSystemPrompt)
+
+        // 2. Return to Pure OCR -> highlight plain text slice -> selectAction(.explain) must use KISS (not stale .explainError)
+        let callsBeforePartial = spy.callCount
+        coordinator.selectAction(.pureOCR)
+        coordinator.pureOCRSelectedText = "普通说明文字：这是一条业务备注"
+        coordinator.selectAction(.explain)
+        await waitUntil { spy.callCount > callsBeforePartial && !coordinator.explainState.isStreaming }
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.sourceText == "普通说明文字：这是一条业务备注")
+        #expect(coordinator.activePromptStyle == .kiss)
+        #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultExplainKISSSystemPrompt)
+
+        // 3. Re-enter .explainError via Smart OCR, then edit text in Pure OCR -> selectAction(.explain) uses KISS
+        _ = await coordinator.performSmartOCR(
+            silentCopyPreferred: false,
+            applySmartRouting: true,
+            config: SmartIntentConfig(isEnabled: true, targetLanguage: "zh-Hans"),
+            landingMode: .smart
+        )
+        await waitUntil { !coordinator.explainState.isStreaming && coordinator.explainState != .idle }
+        #expect(coordinator.activePromptStyle == .explainError)
+
+        let callsBeforeEdit = spy.callCount
+        coordinator.selectAction(.pureOCR)
+        coordinator.updatePureOCRText("编辑后的纯中文业务说明")
+        #expect(coordinator.activePromptStyle == .kiss)
+        coordinator.selectAction(.explain)
+        await waitUntil { spy.callCount > callsBeforeEdit && !coordinator.explainState.isStreaming }
+        #expect(coordinator.activePromptStyle == .kiss)
+        #expect(spy.lastSystemPrompt == ActionPromptTemplates.defaultExplainKISSSystemPrompt)
+    }
+
+    @Test func actionSlotBarHidesMultiLensBadgeDuringActiveOCRSpecialAction() {
+        let toolbarConfig = PopupToolbarConfig.default
+        for width in [CGFloat(280), 320, 360, 380, 420, 440] {
+            let singleLensBar = ActionSlotBarView(
+                activeSlot: .explain,
+                isPinned: false,
+                canCopy: true,
+                copyButtonTitle: "复制",
+                containerWidth: width,
+                toolbarConfig: toolbarConfig,
+                selectedExplainLensIDs: [BuiltInExplainLens.kiss.id],
+                hasScreenshotContext: true,
+                isOCRSpecialActionActive: true,
+                onSelectSlot: { _ in },
+                onApplyExplainLenses: { _ in },
+                onTriggerOCRAction: { _ in },
+                onQuickCopy: {},
+                onRecaptureOCR: {},
+                onOpenHistory: {},
+                onTogglePin: {},
+                onOpenSettings: {}
+            )
+            .preferredColorScheme(.light)
+
+            let multiLensWithOCRSpecialBar = ActionSlotBarView(
+                activeSlot: .explain,
+                isPinned: false,
+                canCopy: true,
+                copyButtonTitle: "复制",
+                containerWidth: width,
+                toolbarConfig: toolbarConfig,
+                selectedExplainLensIDs: [BuiltInExplainLens.eli5.id, BuiltInExplainLens.critical.id, BuiltInExplainLens.kiss.id],
+                hasScreenshotContext: true,
+                isOCRSpecialActionActive: true,
+                onSelectSlot: { _ in },
+                onApplyExplainLenses: { _ in },
+                onTriggerOCRAction: { _ in },
+                onQuickCopy: {},
+                onRecaptureOCR: {},
+                onOpenHistory: {},
+                onTogglePin: {},
+                onOpenSettings: {}
+            )
+            .preferredColorScheme(.light)
+
+            let singleHost = NSHostingView(rootView: singleLensBar)
+            singleHost.frame = NSRect(x: 0, y: 0, width: width, height: 32)
+            singleHost.layoutSubtreeIfNeeded()
+
+            let multiHost = NSHostingView(rootView: multiLensWithOCRSpecialBar)
+            multiHost.frame = NSRect(x: 0, y: 0, width: width, height: 32)
+            multiHost.layoutSubtreeIfNeeded()
+
+            #expect(multiHost.fittingSize.width <= width + 0.5)
+            #expect(multiHost.fittingSize.height <= 32.5)
+            // With "×3" suppressed during active OCR special action, width must match single-lens bar
+            #expect(abs(multiHost.fittingSize.width - singleHost.fittingSize.width) <= 0.5)
+        }
+    }
+}

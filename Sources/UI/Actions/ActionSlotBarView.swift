@@ -14,6 +14,8 @@ struct ActionSlotBarView: View {
     let containerWidth: CGFloat
     let toolbarConfig: PopupToolbarConfig
     let selectedExplainLensIDs: [String]
+    let hasScreenshotContext: Bool
+    let isOCRSpecialActionActive: Bool
     let onSelectSlot: (PopupActionSlot) -> Void
     let onApplyExplainLenses: (([String]) -> Void)?
     let onTriggerOCRAction: ((OCRSpecialAction) -> Void)?
@@ -30,7 +32,9 @@ struct ActionSlotBarView: View {
         copyButtonTitle: String,
         containerWidth: CGFloat,
         toolbarConfig: PopupToolbarConfig = .default,
-        selectedExplainLensIDs: [String] = [BuiltInExplainLens.standard.id],
+        selectedExplainLensIDs: [String] = [BuiltInExplainLens.kiss.id],
+        hasScreenshotContext: Bool = false,
+        isOCRSpecialActionActive: Bool = false,
         onSelectSlot: @escaping (PopupActionSlot) -> Void,
         onApplyExplainLenses: (([String]) -> Void)? = nil,
         onTriggerOCRAction: ((OCRSpecialAction) -> Void)? = nil,
@@ -47,6 +51,8 @@ struct ActionSlotBarView: View {
         self.containerWidth = containerWidth
         self.toolbarConfig = toolbarConfig
         self.selectedExplainLensIDs = selectedExplainLensIDs
+        self.hasScreenshotContext = hasScreenshotContext
+        self.isOCRSpecialActionActive = isOCRSpecialActionActive
         self.onSelectSlot = onSelectSlot
         self.onApplyExplainLenses = onApplyExplainLenses
         self.onTriggerOCRAction = onTriggerOCRAction
@@ -89,22 +95,62 @@ struct ActionSlotBarView: View {
     }
 
     private var density: Density {
-        Self.density(for: containerWidth)
+        guard showsOCRQuickToolsButton else {
+            return Self.density(for: containerWidth)
+        }
+        // Account for the extra OCR tools button (and split explain chevron when enabled)
+        // so single-row top bar stays zero-overflow down to 280pt.
+        let extraToolsWidth: CGFloat = (onApplyExplainLenses != nil && toolbarConfig.showExplainDropdown) ? 56 : 32
+        return Self.density(for: containerWidth - extraToolsWidth)
+    }
+
+    private var isUltraCompactWithOCRTools: Bool {
+        showsOCRQuickToolsButton && containerWidth < 305
+    }
+
+    private var utilityIconWidth: CGFloat {
+        isUltraCompactWithOCRTools ? 20 : 24
     }
 
     private var slotHorizontalPadding: CGFloat {
         switch density {
         case .full, .fullSlotsIconCopy: 7
         case .compact: 6
-        case .iconOnly: 6
+        case .iconOnly: isUltraCompactWithOCRTools ? 4.5 : 6
         }
     }
 
-    private var showsOCRQuickToolsButton: Bool {
-        activeSlot == .pureOCR
+    static func showsOCRQuickToolsButton(
+        activeSlot: PopupActionSlot,
+        hasScreenshotContext: Bool,
+        isOCRSpecialActionActive: Bool,
+        toolbarConfig: PopupToolbarConfig,
+        hasTriggerHandler: Bool
+    ) -> Bool {
+        let slotAllowsTools = activeSlot == .pureOCR
+            || (hasScreenshotContext && activeSlot == .explain && isOCRSpecialActionActive)
+        return slotAllowsTools
             && toolbarConfig.showOCRQuickToolsInToolbar
             && !toolbarConfig.enabledOCRActions.isEmpty
-            && onTriggerOCRAction != nil
+            && hasTriggerHandler
+    }
+
+    private var showsOCRQuickToolsButton: Bool {
+        Self.showsOCRQuickToolsButton(
+            activeSlot: activeSlot,
+            hasScreenshotContext: hasScreenshotContext,
+            isOCRSpecialActionActive: isOCRSpecialActionActive,
+            toolbarConfig: toolbarConfig,
+            hasTriggerHandler: onTriggerOCRAction != nil
+        )
+    }
+
+    private var showsOCRQuickToolsTitle: Bool {
+        density == .full && (showsRecaptureButton || containerWidth >= 520)
+    }
+
+    private var showsQuickCopyTitle: Bool {
+        density == .full && (!showsOCRQuickToolsButton || containerWidth >= 510)
     }
 
     private var visibleSlots: [PopupActionSlot] {
@@ -143,7 +189,7 @@ struct ActionSlotBarView: View {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LightThemeTokens.textSecondary)
-                    .frame(width: 24, height: 24)
+                    .frame(width: utilityIconWidth, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -154,7 +200,7 @@ struct ActionSlotBarView: View {
                 Image(systemName: isPinned ? "pin.fill" : "pin")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(isPinned ? LightThemeTokens.pinnedAccent : LightThemeTokens.textSecondary)
-                    .frame(width: 24, height: 24)
+                    .frame(width: utilityIconWidth, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -165,14 +211,14 @@ struct ActionSlotBarView: View {
                 Image(systemName: "gearshape")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LightThemeTokens.textSecondary)
-                    .frame(width: 24, height: 24)
+                    .frame(width: utilityIconWidth, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(String(localized: "打开设置"))
             .background { InteractiveMarker() }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, isUltraCompactWithOCRTools ? 6 : 10)
         .frame(height: 32)
         .focusEffectDisabled()
         .onChange(of: activeSlot) { _, _ in
@@ -232,7 +278,7 @@ struct ActionSlotBarView: View {
                     case .iconOnly:
                         EmptyView()
                     }
-                    if multiCount > 1, density != .iconOnly {
+                    if multiCount > 1, !isOCRSpecialActionActive, density != .iconOnly {
                         Text("×\(multiCount)")
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .foregroundStyle(LightThemeTokens.activePillText)
@@ -305,17 +351,19 @@ struct ActionSlotBarView: View {
             HStack(spacing: 3) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 11.5, weight: .medium))
-                if density == .full {
+                if showsOCRQuickToolsTitle {
                     Text(String(localized: "处理"))
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                if !isUltraCompactWithOCRTools {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                }
             }
             .foregroundStyle(isOCRToolsHovered ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
-            .padding(.horizontal, density == .full ? 6.5 : 5)
+            .padding(.horizontal, showsOCRQuickToolsTitle ? 6.5 : (isUltraCompactWithOCRTools ? 4 : 5))
             .frame(height: 24)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -476,7 +524,7 @@ struct ActionSlotBarView: View {
             Image(systemName: "camera.viewfinder")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(isRecaptureHovered ? LightThemeTokens.textPrimary : LightThemeTokens.textSecondary)
-                .frame(width: 24, height: 24)
+                .frame(width: utilityIconWidth, height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(isRecaptureHovered ? LightThemeTokens.cardBorder.opacity(0.45) : Color.clear)
@@ -494,7 +542,7 @@ struct ActionSlotBarView: View {
             HStack(spacing: 3.5) {
                 Image(systemName: "doc.on.doc")
                     .font(.system(size: 11.5, weight: .medium))
-                if density == .full {
+                if showsQuickCopyTitle {
                     Text(copyButtonTitle)
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
@@ -502,7 +550,7 @@ struct ActionSlotBarView: View {
                 }
             }
             .foregroundStyle(canCopy ? LightThemeTokens.textPrimary : LightThemeTokens.textTertiary)
-            .padding(.horizontal, density == .full ? 7 : 5)
+            .padding(.horizontal, showsQuickCopyTitle ? 7 : (isUltraCompactWithOCRTools ? 3.5 : 5))
             .frame(height: 24)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -691,7 +739,7 @@ private struct ExplainLensMultiSelectPopoverView: View {
     }
 }
 
-private struct OCRSpecialActionsPopoverView: View {
+struct OCRSpecialActionsPopoverView: View {
     let actions: [OCRSpecialAction]
     let onSelect: (OCRSpecialAction) -> Void
 

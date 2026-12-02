@@ -18,6 +18,7 @@ struct GeneralSettingsView: View {
     @Default(.renderMarkdownResults) private var renderMarkdownResults
     @Default(.captureRichText) private var captureRichText
     @Default(.pureOCRSilentCopy) private var pureOCRSilentCopy
+    @Default(.screenshotOCRLandingMode) private var screenshotOCRLandingMode
     @Default(.smartModeEnabled) private var smartModeEnabled
     @Default(.smartModeForeignThreshold) private var smartModeForeignThreshold
     @Default(.smartModeUseAppContext) private var smartModeUseAppContext
@@ -303,6 +304,25 @@ struct GeneralSettingsView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(LightThemeTokens.fallbackBannerText)
                 }
+
+                SettingsLightDivider()
+
+                HStack(spacing: 12) {
+                    Text("截图 OCR 默认动作")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Spacer()
+                    Picker("截图 OCR 默认动作：", selection: $screenshotOCRLandingMode) {
+                        ForEach(ScreenshotOCRLandingMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 240)
+                }
+                Text("控制 ⌥S 截图识别文字后的默认落地页；识别到 Wi-Fi/OTP 二维码或无文字图片时仍优先保留安全/VLM 引导。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
 
                 SettingsLightDivider()
 

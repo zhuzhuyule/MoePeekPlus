@@ -171,6 +171,26 @@ enum SettingsTab: String, CaseIterable, Sendable, Defaults.Serializable {
     case about
 }
 
+// MARK: - Screenshot OCR Landing Mode
+
+enum ScreenshotOCRLandingMode: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Sendable, Defaults.Serializable {
+    case smart
+    case pureOCR
+    case explain
+    case translate
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .smart: String(localized: "智能判断")
+        case .pureOCR: String(localized: "纯 OCR（先看文本，再自选操作）")
+        case .explain: String(localized: "直接解释（默认视角）")
+        case .translate: String(localized: "直接翻译")
+        }
+    }
+}
+
 // MARK: - Menu Bar Right-Click Action
 
 enum MenuBarRightClickAction: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Defaults.Serializable, Sendable {
@@ -391,6 +411,8 @@ extension Defaults.Keys {
     static let captureRichText = Key<Bool>("captureRichText", default: false)
     // Pure OCR preference: copy directly without popup when OCR finds non-empty text (default false)
     static let pureOCRSilentCopy = Key<Bool>("pureOCRSilentCopy", default: false)
+    // Screenshot OCR default landing mode (`⌥S`)
+    static let screenshotOCRLandingMode = Key<ScreenshotOCRLandingMode>("screenshotOCRLandingMode", default: .smart)
 
     // Smart Mode (Phase 1.5 local intent routing)
     static let smartModeEnabled = Key<Bool>("smartModeEnabled", default: true)

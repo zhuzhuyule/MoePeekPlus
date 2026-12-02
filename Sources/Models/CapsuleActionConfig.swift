@@ -468,17 +468,22 @@ struct PopupToolbarConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         showExplainDropdown: Bool = true,
         showOCRQuickToolsInToolbar: Bool = true,
         enabledBuiltInLenses: [BuiltInExplainLens] = BuiltInExplainLens.allCases,
-        defaultExplainLensID: String = BuiltInExplainLens.standard.id,
+        defaultExplainLensID: String = BuiltInExplainLens.kiss.id,
         customExplainLenses: [CustomExplainLens] = [],
         enabledOCRActions: [OCRSpecialAction] = OCRSpecialAction.allCases
     ) {
         self.slots = Self.normalizedSlots(slots)
         self.showExplainDropdown = showExplainDropdown
         self.showOCRQuickToolsInToolbar = showOCRQuickToolsInToolbar
-        self.enabledBuiltInLenses = enabledBuiltInLenses.isEmpty ? [.standard] : Self.deduplicated(enabledBuiltInLenses)
+        self.enabledBuiltInLenses = enabledBuiltInLenses.isEmpty ? [.kiss] : Self.deduplicated(enabledBuiltInLenses)
         self.customExplainLenses = Array(customExplainLenses.prefix(Self.maxCustomExplainLenses))
-        self.defaultExplainLensID = defaultExplainLensID
+        self.defaultExplainLensID = Self.normalizedDefaultLensID(defaultExplainLensID)
         self.enabledOCRActions = Self.deduplicated(enabledOCRActions)
+    }
+
+    private static func normalizedDefaultLensID(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? BuiltInExplainLens.kiss.id : trimmed
     }
 
     static var defaultSlots: [PopupToolbarSlotItem] {
@@ -568,7 +573,7 @@ struct PopupToolbarConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
             }
             .map { ExplainLensDescriptor(custom: $0) }
         let combined = builtIns + customs
-        return combined.isEmpty ? [ExplainLensDescriptor(builtIn: .standard)] : combined
+        return combined.isEmpty ? [ExplainLensDescriptor(builtIn: .kiss)] : combined
     }
 
     /// Resolves an arbitrary list of lens IDs (1...3) into valid descriptors, falling back safely to default lens.
@@ -588,18 +593,26 @@ struct PopupToolbarConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         if !resolved.isEmpty {
             return resolved
         }
-        if let def = lookup[defaultExplainLensID] ?? all.first {
+        let normalizedDefault = Self.normalizedDefaultLensID(defaultExplainLensID)
+        if let def = lookup[normalizedDefault]
+            ?? lookup[BuiltInExplainLens.kiss.id]
+            ?? all.first
+        {
             return [def]
         }
-        return [ExplainLensDescriptor(builtIn: .standard)]
+        return [ExplainLensDescriptor(builtIn: .kiss)]
     }
 
     var effectiveDefaultLensID: String {
         let all = availableExplainLenses
-        if all.contains(where: { $0.id == defaultExplainLensID }) {
-            return defaultExplainLensID
+        let normalizedDefault = Self.normalizedDefaultLensID(defaultExplainLensID)
+        if all.contains(where: { $0.id == normalizedDefault }) {
+            return normalizedDefault
         }
-        return all.first?.id ?? BuiltInExplainLens.standard.id
+        if all.contains(where: { $0.id == BuiltInExplainLens.kiss.id }) {
+            return BuiltInExplainLens.kiss.id
+        }
+        return all.first?.id ?? BuiltInExplainLens.kiss.id
     }
 
     func isBuiltInLensEnabled(_ lens: BuiltInExplainLens) -> Bool {
@@ -649,9 +662,9 @@ struct PopupToolbarConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         self.showOCRQuickToolsInToolbar = (try? c.decodeIfPresent(Bool.self, forKey: .showOCRQuickToolsInToolbar)) ?? true
         let rawLenses = (try? c.decodeIfPresent([BuiltInExplainLens].self, forKey: .enabledBuiltInLenses))
             ?? BuiltInExplainLens.allCases
-        self.enabledBuiltInLenses = rawLenses.isEmpty ? [.standard] : Self.deduplicated(rawLenses)
-        self.defaultExplainLensID = (try? c.decodeIfPresent(String.self, forKey: .defaultExplainLensID))
-            ?? BuiltInExplainLens.standard.id
+        self.enabledBuiltInLenses = rawLenses.isEmpty ? [.kiss] : Self.deduplicated(rawLenses)
+        let rawDefaultLensID = try? c.decodeIfPresent(String.self, forKey: .defaultExplainLensID)
+        self.defaultExplainLensID = Self.normalizedDefaultLensID(rawDefaultLensID)
         let rawCustom = (try? c.decodeIfPresent([CustomExplainLens].self, forKey: .customExplainLenses)) ?? []
         self.customExplainLenses = Array(rawCustom.prefix(Self.maxCustomExplainLenses))
         let rawOCR = (try? c.decodeIfPresent([OCRSpecialAction].self, forKey: .enabledOCRActions))
