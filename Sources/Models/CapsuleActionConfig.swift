@@ -273,3 +273,389 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
         }
     }
 }
+
+// MARK: - Main Popup Top Bar, Explain Multi-Lens Library & OCR Special Actions
+
+/// Built-in explanation lenses available in the main popup's「解释 ▾」split dropdown
+/// (supporting both single-click instant switch and multi-select combined analysis).
+enum BuiltInExplainLens: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Sendable {
+    case standard
+    case eli5
+    case kiss
+    case feynman
+    case firstPrinciples
+    case critical
+    case actionable
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .standard: String(localized: "标准解释")
+        case .eli5: String(localized: "ELI5 · 5岁听懂")
+        case .kiss: String(localized: "KISS · 极简核心")
+        case .feynman: String(localized: "费曼拆解")
+        case .firstPrinciples: String(localized: "第一性原理")
+        case .critical: String(localized: "批判性挑刺")
+        case .actionable: String(localized: "行动清单")
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .standard: String(localized: "标准")
+        case .eli5: "ELI5"
+        case .kiss: "KISS"
+        case .feynman: String(localized: "费曼")
+        case .firstPrinciples: String(localized: "第一性")
+        case .critical: String(localized: "挑刺")
+        case .actionable: String(localized: "行动项")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .standard: String(localized: "核心含义 + 要点拆解")
+        case .eli5: String(localized: "生活比喻 + 零术语大白话")
+        case .kiss: String(localized: "一句话本质 + 极简要点")
+        case .feynman: String(localized: "通俗讲透 + 易错坑 + 1 个反例")
+        case .firstPrinciples: String(localized: "拆到底层假设与因果推导")
+        case .critical: String(localized: "逻辑漏洞 + 隐含前提 + 反面观点")
+        case .actionable: String(localized: "拆出下一步待办与关键节点")
+        }
+    }
+
+    var iconSystemName: String {
+        switch self {
+        case .standard: "lightbulb"
+        case .eli5: "face.smiling"
+        case .kiss: "bolt"
+        case .feynman: "graduationcap"
+        case .firstPrinciples: "cube.transparent"
+        case .critical: "exclamationmark.bubble"
+        case .actionable: "checklist"
+        }
+    }
+}
+
+/// User-defined custom explanation lens persisted in `PopupToolbarConfig`.
+struct CustomExplainLens: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var instruction: String
+    var iconSystemName: String
+    var isEnabled: Bool
+
+    init(
+        id: String = "custom:\(UUID().uuidString)",
+        title: String,
+        instruction: String,
+        iconSystemName: String = "sparkles",
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.title = title
+        self.instruction = instruction
+        self.iconSystemName = iconSystemName
+        self.isEnabled = isEnabled
+    }
+}
+
+/// Unified read-only descriptor representing either a built-in or user custom explain lens.
+struct ExplainLensDescriptor: Equatable, Hashable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let shortTitle: String
+    let subtitle: String
+    let iconSystemName: String
+    let builtIn: BuiltInExplainLens?
+    let customInstruction: String?
+
+    init(builtIn: BuiltInExplainLens) {
+        self.id = builtIn.id
+        self.title = builtIn.title
+        self.shortTitle = builtIn.shortTitle
+        self.subtitle = builtIn.subtitle
+        self.iconSystemName = builtIn.iconSystemName
+        self.builtIn = builtIn
+        self.customInstruction = nil
+    }
+
+    init(custom: CustomExplainLens) {
+        let trimmedTitle = custom.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedInst = custom.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = custom.id
+        self.title = trimmedTitle
+        self.shortTitle = String(trimmedTitle.prefix(6))
+        self.subtitle = String(trimmedInst.prefix(28))
+        self.iconSystemName = custom.iconSystemName
+        self.builtIn = nil
+        self.customInstruction = trimmedInst
+    }
+}
+
+/// Dedicated high-value post-processing actions for Screenshot / Pure OCR content.
+enum OCRSpecialAction: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Sendable {
+    case tableToMarkdown
+    case formulaToLaTeX
+    case restoreCode
+    case extractReceipt
+    case smartReflow
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tableToMarkdown: String(localized: "表格 → Markdown")
+        case .formulaToLaTeX: String(localized: "公式 → LaTeX")
+        case .restoreCode: String(localized: "代码截图还原")
+        case .extractReceipt: String(localized: "票据 / 信息抽取")
+        case .smartReflow: String(localized: "智能排版整理")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .tableToMarkdown: String(localized: "还原表格为标准 Markdown / 可粘贴表格")
+        case .formulaToLaTeX: String(localized: "提取数学公式为 $ / $$ LaTeX 代码")
+        case .restoreCode: String(localized: "修复 OCR 代码缩进与 0/O、1/l 误识")
+        case .extractReceipt: String(localized: "抽取金额、日期、单号、抬头键值对")
+        case .smartReflow: String(localized: "清理 PDF 双栏与碎断行，保留结构")
+        }
+    }
+
+    var iconSystemName: String {
+        switch self {
+        case .tableToMarkdown: "tablecells"
+        case .formulaToLaTeX: "x.squareroot"
+        case .restoreCode: "chevron.left.forwardslash.chevron.right"
+        case .extractReceipt: "doc.text.magnifyingglass"
+        case .smartReflow: "text.alignleft"
+        }
+    }
+}
+
+/// Ordered toggleable tab item for the main popup top bar (`ActionSlotBarView`).
+struct PopupToolbarSlotItem: Codable, Equatable, Hashable, Identifiable, Sendable {
+    let slot: PopupActionSlot
+    var isEnabled: Bool
+
+    var id: PopupActionSlot { slot }
+
+    init(slot: PopupActionSlot, isEnabled: Bool = true) {
+        self.slot = slot
+        self.isEnabled = isEnabled
+    }
+}
+
+/// Persistent configuration for the main popup top bar (including Pure OCR),
+/// the「解释 ▾」multi-lens split dropdown, custom explain lenses, and OCR special actions.
+struct PopupToolbarConfig: Codable, Equatable, Hashable, Sendable, Defaults.Serializable {
+    static let `default` = PopupToolbarConfig()
+    static let maxMultiSelectLenses = 3
+    static let maxCustomExplainLenses = 6
+
+    private(set) var slots: [PopupToolbarSlotItem]
+    var showExplainDropdown: Bool
+    var showOCRQuickToolsInToolbar: Bool
+    var enabledBuiltInLenses: [BuiltInExplainLens]
+    var defaultExplainLensID: String
+    var customExplainLenses: [CustomExplainLens]
+    var enabledOCRActions: [OCRSpecialAction]
+
+    init(
+        slots: [PopupToolbarSlotItem] = PopupToolbarConfig.defaultSlots,
+        showExplainDropdown: Bool = true,
+        showOCRQuickToolsInToolbar: Bool = true,
+        enabledBuiltInLenses: [BuiltInExplainLens] = BuiltInExplainLens.allCases,
+        defaultExplainLensID: String = BuiltInExplainLens.standard.id,
+        customExplainLenses: [CustomExplainLens] = [],
+        enabledOCRActions: [OCRSpecialAction] = OCRSpecialAction.allCases
+    ) {
+        self.slots = Self.normalizedSlots(slots)
+        self.showExplainDropdown = showExplainDropdown
+        self.showOCRQuickToolsInToolbar = showOCRQuickToolsInToolbar
+        self.enabledBuiltInLenses = enabledBuiltInLenses.isEmpty ? [.standard] : Self.deduplicated(enabledBuiltInLenses)
+        self.customExplainLenses = Array(customExplainLenses.prefix(Self.maxCustomExplainLenses))
+        self.defaultExplainLensID = defaultExplainLensID
+        self.enabledOCRActions = Self.deduplicated(enabledOCRActions)
+    }
+
+    static var defaultSlots: [PopupToolbarSlotItem] {
+        PopupActionSlot.allCases.map { PopupToolbarSlotItem(slot: $0, isEnabled: true) }
+    }
+
+    static func normalizedSlots(_ items: [PopupToolbarSlotItem]) -> [PopupToolbarSlotItem] {
+        guard !items.isEmpty else { return defaultSlots }
+        var seen = Set<PopupActionSlot>()
+        var result: [PopupToolbarSlotItem] = []
+        for item in items where seen.insert(item.slot).inserted {
+            result.append(item)
+        }
+        for slot in PopupActionSlot.allCases where seen.insert(slot).inserted {
+            result.append(PopupToolbarSlotItem(slot: slot, isEnabled: false))
+        }
+        if !result.contains(where: \.isEnabled), !result.isEmpty {
+            result[0].isEnabled = true
+        }
+        return result
+    }
+
+    private static func deduplicated<T: Hashable>(_ items: [T]) -> [T] {
+        var seen = Set<T>()
+        return items.filter { seen.insert($0).inserted }
+    }
+
+    var enabledSlots: [PopupActionSlot] {
+        slots.filter(\.isEnabled).map(\.slot)
+    }
+
+    /// Always includes `activeSlot` even if disabled in settings so the current view is never orphaned.
+    func visibleSlots(including activeSlot: PopupActionSlot) -> [PopupActionSlot] {
+        var visible = enabledSlots
+        if !visible.contains(activeSlot) {
+            visible.append(activeSlot)
+        }
+        return visible
+    }
+
+    func isSlotEnabled(_ slot: PopupActionSlot) -> Bool {
+        slots.first(where: { $0.slot == slot })?.isEnabled ?? false
+    }
+
+    func canDisableSlot(_ slot: PopupActionSlot) -> Bool {
+        let enabled = enabledSlots
+        guard enabled.contains(slot) else { return true }
+        return enabled.count > 1
+    }
+
+    @discardableResult
+    mutating func setSlotEnabled(_ isEnabled: Bool, for slot: PopupActionSlot) -> Bool {
+        guard let idx = slots.firstIndex(where: { $0.slot == slot }) else { return false }
+        if !isEnabled && slots[idx].isEnabled && enabledSlots.count <= 1 {
+            return false
+        }
+        slots[idx].isEnabled = isEnabled
+        slots = Self.normalizedSlots(slots)
+        return true
+    }
+
+    mutating func moveSlots(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var list = slots
+        let validSource = IndexSet(source.filter { list.indices.contains($0) })
+        guard !validSource.isEmpty else { return }
+        let clampedDestination = min(max(destination, 0), list.count)
+        let moving = validSource.sorted().map { list[$0] }
+        let removedBefore = validSource.filter { $0 < clampedDestination }.count
+        for idx in validSource.sorted(by: >) {
+            list.remove(at: idx)
+        }
+        let target = min(max(clampedDestination - removedBefore, 0), list.count)
+        list.insert(contentsOf: moving, at: target)
+        slots = Self.normalizedSlots(list)
+    }
+
+    /// All currently enabled explanation lenses (built-in in canonical order + enabled user custom lenses).
+    var availableExplainLenses: [ExplainLensDescriptor] {
+        let builtIns = BuiltInExplainLens.allCases
+            .filter { enabledBuiltInLenses.contains($0) }
+            .map { ExplainLensDescriptor(builtIn: $0) }
+        let customs = customExplainLenses
+            .filter {
+                $0.isEnabled
+                    && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !$0.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            .map { ExplainLensDescriptor(custom: $0) }
+        let combined = builtIns + customs
+        return combined.isEmpty ? [ExplainLensDescriptor(builtIn: .standard)] : combined
+    }
+
+    /// Resolves an arbitrary list of lens IDs (1...3) into valid descriptors, falling back safely to default lens.
+    func resolveLenses(for ids: [String]) -> [ExplainLensDescriptor] {
+        let all = availableExplainLenses
+        let lookup = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+        var seen = Set<String>()
+        var resolved: [ExplainLensDescriptor] = []
+        for id in ids where seen.insert(id).inserted {
+            if let desc = lookup[id] {
+                resolved.append(desc)
+            } else if let builtIn = BuiltInExplainLens(rawValue: id) {
+                resolved.append(ExplainLensDescriptor(builtIn: builtIn))
+            }
+            if resolved.count >= Self.maxMultiSelectLenses { break }
+        }
+        if !resolved.isEmpty {
+            return resolved
+        }
+        if let def = lookup[defaultExplainLensID] ?? all.first {
+            return [def]
+        }
+        return [ExplainLensDescriptor(builtIn: .standard)]
+    }
+
+    var effectiveDefaultLensID: String {
+        let all = availableExplainLenses
+        if all.contains(where: { $0.id == defaultExplainLensID }) {
+            return defaultExplainLensID
+        }
+        return all.first?.id ?? BuiltInExplainLens.standard.id
+    }
+
+    func isBuiltInLensEnabled(_ lens: BuiltInExplainLens) -> Bool {
+        enabledBuiltInLenses.contains(lens)
+    }
+
+    mutating func setBuiltInLens(_ lens: BuiltInExplainLens, enabled: Bool) {
+        var next = enabledBuiltInLenses
+        if enabled {
+            if !next.contains(lens) { next.append(lens) }
+        } else {
+            next.removeAll { $0 == lens }
+            let hasCustomEnabled = customExplainLenses.contains { $0.isEnabled }
+            if next.isEmpty && !hasCustomEnabled {
+                return
+            }
+        }
+        enabledBuiltInLenses = BuiltInExplainLens.allCases.filter { next.contains($0) }
+    }
+
+    func isOCRActionEnabled(_ action: OCRSpecialAction) -> Bool {
+        enabledOCRActions.contains(action)
+    }
+
+    mutating func setOCRAction(_ action: OCRSpecialAction, enabled: Bool) {
+        var next = enabledOCRActions
+        if enabled {
+            if !next.contains(action) { next.append(action) }
+        } else {
+            next.removeAll { $0 == action }
+        }
+        enabledOCRActions = OCRSpecialAction.allCases.filter { next.contains($0) }
+    }
+
+    // MARK: - Defensive Codable
+
+    private enum CodingKeys: String, CodingKey {
+        case slots, showExplainDropdown, showOCRQuickToolsInToolbar
+        case enabledBuiltInLenses, defaultExplainLensID, customExplainLenses, enabledOCRActions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawSlots = (try? c.decode([PopupToolbarSlotItem].self, forKey: .slots)) ?? Self.defaultSlots
+        self.slots = Self.normalizedSlots(rawSlots)
+        self.showExplainDropdown = (try? c.decodeIfPresent(Bool.self, forKey: .showExplainDropdown)) ?? true
+        self.showOCRQuickToolsInToolbar = (try? c.decodeIfPresent(Bool.self, forKey: .showOCRQuickToolsInToolbar)) ?? true
+        let rawLenses = (try? c.decodeIfPresent([BuiltInExplainLens].self, forKey: .enabledBuiltInLenses))
+            ?? BuiltInExplainLens.allCases
+        self.enabledBuiltInLenses = rawLenses.isEmpty ? [.standard] : Self.deduplicated(rawLenses)
+        self.defaultExplainLensID = (try? c.decodeIfPresent(String.self, forKey: .defaultExplainLensID))
+            ?? BuiltInExplainLens.standard.id
+        let rawCustom = (try? c.decodeIfPresent([CustomExplainLens].self, forKey: .customExplainLenses)) ?? []
+        self.customExplainLenses = Array(rawCustom.prefix(Self.maxCustomExplainLenses))
+        let rawOCR = (try? c.decodeIfPresent([OCRSpecialAction].self, forKey: .enabledOCRActions))
+            ?? OCRSpecialAction.allCases
+        self.enabledOCRActions = Self.deduplicated(rawOCR)
+    }
+}

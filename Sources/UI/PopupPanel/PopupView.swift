@@ -27,6 +27,7 @@ struct PopupView: View {
     var onResultLayoutChange: ((PopupResultLayout) -> Void)?
     @Default(.popupFontSize) private var fontSize
     @Default(.popupFontName) private var fontName
+    @Default(.popupToolbarConfig) private var popupToolbarConfig
 
     private let inputMinHeight: CGFloat = 36
     private let contentHorizontalPadding: CGFloat = 14
@@ -616,15 +617,23 @@ struct PopupView: View {
     @ViewBuilder
     private var activeContent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Single-row 30pt 4-slot action bar
+            // Single-row 32pt configurable action bar (with split「解释 ▾」multi-lens & OCR quick tools)
             ActionSlotBarView(
                 activeSlot: coordinator.activeAction,
                 isPinned: coordinator.isPinned,
                 canCopy: canQuickCopy,
                 copyButtonTitle: quickCopyTitle,
                 containerWidth: containerWidth,
+                toolbarConfig: popupToolbarConfig,
+                selectedExplainLensIDs: coordinator.selectedExplainLensIDs,
                 onSelectSlot: { slot in
                     coordinator.selectAction(slot)
+                },
+                onApplyExplainLenses: { lensIDs in
+                    coordinator.applyExplainLenses(lensIDs, config: popupToolbarConfig)
+                },
+                onTriggerOCRAction: { ocrAction in
+                    coordinator.triggerOCRSpecialAction(ocrAction)
                 },
                 onQuickCopy: {
                     if coordinator.copyActiveResult(preferSelection: true, cleanLineBreaks: false) != nil {
@@ -1363,6 +1372,7 @@ private struct TranslateSlotHostView: View {
     @State private var inputHeight: CGFloat = CGFloat(Defaults[.popupInputHeight])
     @Default(.popupFontSize) private var fontSize
     @Default(.popupFontName) private var fontName
+    @Default(.popupToolbarConfig) private var popupToolbarConfig
 
     private let inputMinHeight: CGFloat = 36
     private let contentHorizontalPadding: CGFloat = 14

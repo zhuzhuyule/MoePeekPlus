@@ -10,6 +10,7 @@ struct ExplainResultView: View {
 
     @Default(.popupFontSize) private var fontSize
     @Default(.popupFontName) private var fontName
+    @Default(.popupToolbarConfig) private var toolbarConfig
 
     var body: some View {
         ScrollView {
@@ -157,51 +158,107 @@ struct ExplainResultView: View {
     }
 
     private var loadingHintText: String {
-        switch coordinator.activePromptStyle {
-        case .eli5:
-            String(localized: "正在用 5 岁小孩也能听懂的话解释…")
-        case .kiss:
-            String(localized: "正在用 KISS 极简方式提炼核心…")
-        default:
-            String(localized: "正在生成简明解释…")
+        if let ocrAction = coordinator.activeOCRAction {
+            return String(localized: "正在执行「\(ocrAction.title)」…")
         }
+        let resolved = toolbarConfig.resolveLenses(for: coordinator.selectedExplainLensIDs)
+        if resolved.count > 1 {
+            let names = resolved.map(\.shortTitle).joined(separator: " + ")
+            return String(localized: "正在组合解析（\(names)）…")
+        }
+        if let only = resolved.first {
+            switch only.builtIn {
+            case .eli5:
+                return String(localized: "正在用 5 岁小孩也能听懂的话解释…")
+            case .kiss:
+                return String(localized: "正在用 KISS 极简方式提炼核心…")
+            case .standard:
+                return String(localized: "正在生成简明解释…")
+            default:
+                return String(localized: "正在按「\(only.title)」视角解析…")
+            }
+        }
+        return String(localized: "正在生成简明解释…")
     }
 
     private var explainStyleBar: some View {
-        let activePickerStyle = coordinator.activePromptStyle.normalizedExplainPickerStyle
-        return HStack(spacing: 5) {
-            ForEach(SmartPromptStyle.explainPickerStyles, id: \.self) { style in
-                let isSelected = activePickerStyle == style
-                Button {
-                    coordinator.switchExplainStyle(style)
-                } label: {
-                    Text(style.explainPickerTitle)
-                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(isSelected ? LightThemeTokens.activePillBackground : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder.opacity(0.65),
-                                    lineWidth: 0.75
-                                )
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        let lenses = toolbarConfig.availableExplainLenses
+        let activeIDs = coordinator.selectedExplainLensIDs
+        let isCombo = coordinator.activeOCRAction == nil && activeIDs.count > 1
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                if let ocrAction = coordinator.activeOCRAction {
+                    HStack(spacing: 4) {
+                        Image(systemName: ocrAction.iconSystemName)
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(String(localized: "OCR 专项 · \(ocrAction.title)"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(LightThemeTokens.activePillBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 0.75)
+                    )
+                } else if isCombo {
+                    let comboLabel = toolbarConfig.resolveLenses(for: activeIDs).map(\.shortTitle).joined(separator: " + ")
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(String(localized: "组合：\(comboLabel)"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(LightThemeTokens.activePillBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 0.75)
+                    )
                 }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .help(style.explainPickerTooltip)
-                .background { InteractiveMarker() }
+
+                ForEach(lenses) { lens in
+                    let isSelected = coordinator.activeOCRAction == nil && !isCombo && activeIDs.first == lens.id
+                    Button {
+                        coordinator.applyExplainLenses([lens.id], config: toolbarConfig)
+                    } label: {
+                        Text(lens.shortTitle)
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(isSelected ? LightThemeTokens.activePillBackground : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder.opacity(0.65),
+                                        lineWidth: 0.75
+                                    )
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .help(lens.subtitle.isEmpty ? lens.title : "\(lens.title) — \(lens.subtitle)")
+                    .background { InteractiveMarker() }
+                }
             }
-            Spacer(minLength: 0)
+            .padding(.horizontal, 10)
+            .padding(.top, 7)
+            .padding(.bottom, 2)
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 7)
-        .padding(.bottom, 2)
     }
 }

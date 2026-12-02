@@ -130,6 +130,7 @@ private enum SmartPreviewScenario: String, CaseIterable, Identifiable {
 struct CapsuleCustomizationView: View {
     @Default(.capsuleActionConfig) private var capsuleConfig
     @Default(.smartCapsuleConfig) private var smartConfig
+    @Default(.popupToolbarConfig) private var popupToolbarConfig
     @Default(.searchEngineConfig) private var persistedSearchConfig
     @Default(.menuBarRightClickAction) private var menuBarRightClickAction
     @Default(.clipboardMonitorEnabled) private var clipboardMonitorEnabled
@@ -141,6 +142,9 @@ struct CapsuleCustomizationView: View {
     @State private var newCustomKind: CustomCapsuleActionKind = .openURL
     @State private var newCustomPayload = ""
     @State private var customActionError: String?
+    @State private var newLensTitle = ""
+    @State private var newLensInstruction = ""
+    @State private var customLensError: String?
     @State private var searchState: SearchEngineSettingsState = SearchEngineSettingsState(
         persistedConfig: Defaults[.searchEngineConfig]
     )
@@ -162,6 +166,7 @@ struct CapsuleCustomizationView: View {
             VStack(alignment: .leading, spacing: 16) {
                 previewSection
                 actionListSection
+                popupToolbarAndLensesSection
                 smartTrailingSection
                 searchEngineSection
                 menuBarAndClipboardSection
@@ -827,5 +832,355 @@ struct CapsuleCustomizationView: View {
             .padding(12)
             .lightCardSurface(cornerRadius: 8)
         }
+    }
+
+    // MARK: - Main Popup Top Bar (incl. OCR), Multi-Lens Explain & OCR Special Actions
+
+    private var popupToolbarAndLensesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(String(localized: "主弹窗顶栏（含 OCR 页面）、解释视角与专项处理"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+
+                Spacer()
+
+                Button(String(localized: "恢复默认")) {
+                    popupToolbarConfig = .default
+                    customLensError = nil
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                // 1. Reorderable top-bar slots (minimum-1 guard)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(String(localized: "顶栏槽位开关与排序（拖拽调整顺序，影响翻译 / 解释 / 询问 / 纯 OCR 弹窗）"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+
+                    List {
+                        ForEach(popupToolbarConfig.slots) { item in
+                            let isLastEnabled = item.isEnabled && !popupToolbarConfig.canDisableSlot(item.slot)
+                            HStack(spacing: 10) {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(LightThemeTokens.textTertiary)
+                                    .frame(width: 14)
+
+                                Image(systemName: item.slot.iconSystemName)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(item.isEnabled ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
+                                    .frame(width: 18)
+
+                                Text(item.slot.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(item.isEnabled ? LightThemeTokens.textPrimary : LightThemeTokens.textSecondary)
+
+                                Spacer()
+
+                                if isLastEnabled {
+                                    Text(String(localized: "至少保留 1 项"))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(LightThemeTokens.textTertiary)
+                                }
+
+                                Toggle("", isOn: Binding(
+                                    get: { popupToolbarConfig.isSlotEnabled(item.slot) },
+                                    set: { newValue in
+                                        var updated = popupToolbarConfig
+                                        if updated.setSlotEnabled(newValue, for: item.slot) {
+                                            popupToolbarConfig = updated
+                                        }
+                                    }
+                                ))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .labelsHidden()
+                                .disabled(isLastEnabled)
+                            }
+                            .frame(height: 34)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
+                            .listRowBackground(LightThemeTokens.cardBackground)
+                        }
+                        .onMove { source, destination in
+                            var updated = popupToolbarConfig
+                            updated.moveSlots(fromOffsets: source, toOffset: destination)
+                            popupToolbarConfig = updated
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .scrollDisabled(true)
+                    .frame(height: CGFloat(popupToolbarConfig.slots.count) * 34 + 4)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+
+                SettingsLightDivider()
+
+                // 2. Top-bar dropdown & default lens switches
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(localized: "「解释」按钮启用分段下拉（支持多选组合 ≤3 种视角）"))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Text(String(localized: "点左侧直出默认解释，点右侧 ▾ 可单选秒切或勾选多项合并输出"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(LightThemeTokens.textTertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $popupToolbarConfig.showExplainDropdown)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
+                    }
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(localized: "默认解释视角"))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Text(String(localized: "直接点击「解释」主按钮时默认采用的思维视角"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(LightThemeTokens.textTertiary)
+                        }
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { popupToolbarConfig.effectiveDefaultLensID },
+                            set: { popupToolbarConfig.defaultExplainLensID = $0 }
+                        )) {
+                            ForEach(popupToolbarConfig.availableExplainLenses) { lens in
+                                Text(lens.title).tag(lens.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 176)
+                    }
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(localized: "纯 OCR 顶栏显示「✨ 处理 ▾」专项入口"))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Text(String(localized: "截完图直接一键转 Markdown 表格、LaTeX 公式、代码修复或票据抽取"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(LightThemeTokens.textTertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $popupToolbarConfig.showOCRQuickToolsInToolbar)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
+                    }
+                }
+
+                SettingsLightDivider()
+
+                // 3. Built-in 7 Explain lenses toggles
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(String(localized: "内置解释视角库（勾选后出现在「解释 ▾」下拉与卡片切换条）"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                        ForEach(BuiltInExplainLens.allCases) { lens in
+                            HStack(spacing: 6) {
+                                Image(systemName: lens.iconSystemName)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LightThemeTokens.activePillText)
+                                    .frame(width: 15)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(lens.title)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(LightThemeTokens.textPrimary)
+                                        .lineLimit(1)
+                                    Text(lens.subtitle)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(LightThemeTokens.textTertiary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Toggle("", isOn: Binding(
+                                    get: { popupToolbarConfig.isBuiltInLensEnabled(lens) },
+                                    set: { newVal in
+                                        var updated = popupToolbarConfig
+                                        updated.setBuiltInLens(lens, enabled: newVal)
+                                        popupToolbarConfig = updated
+                                    }
+                                ))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .labelsHidden()
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(LightThemeTokens.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                    }
+                }
+
+                SettingsLightDivider()
+
+                // 4. Custom user-defined Explain lenses (up to 6)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(String(localized: "自定义解释视角（最多 \(PopupToolbarConfig.maxCustomExplainLenses) 个，可参与多选组合）"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        Spacer()
+                        Text("\(popupToolbarConfig.customExplainLenses.count)/\(PopupToolbarConfig.maxCustomExplainLenses)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(LightThemeTokens.textTertiary)
+                    }
+
+                    if !popupToolbarConfig.customExplainLenses.isEmpty {
+                        VStack(spacing: 6) {
+                            ForEach(popupToolbarConfig.customExplainLenses) { lens in
+                                HStack(spacing: 8) {
+                                    Image(systemName: lens.iconSystemName)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(LightThemeTokens.activePillText)
+                                        .frame(width: 16)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(lens.title)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(LightThemeTokens.textPrimary)
+                                        Text(lens.instruction)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(LightThemeTokens.textTertiary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Toggle("", isOn: Binding(
+                                        get: { lens.isEnabled },
+                                        set: { newVal in
+                                            var updated = popupToolbarConfig
+                                            if let idx = updated.customExplainLenses.firstIndex(where: { $0.id == lens.id }) {
+                                                updated.customExplainLenses[idx].isEnabled = newVal
+                                                popupToolbarConfig = updated
+                                            }
+                                        }
+                                    ))
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                                    .labelsHidden()
+
+                                    Button {
+                                        var updated = popupToolbarConfig
+                                        updated.customExplainLenses.removeAll { $0.id == lens.id }
+                                        popupToolbarConfig = updated
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(LightThemeTokens.textTertiary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(String(localized: "删除该自定义视角"))
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(LightThemeTokens.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                        }
+                    }
+
+                    if popupToolbarConfig.customExplainLenses.count < PopupToolbarConfig.maxCustomExplainLenses {
+                        HStack(spacing: 6) {
+                            TextField(String(localized: "视角名称（如：产品经理拆解）"), text: $newLensTitle)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 170)
+
+                            TextField(String(localized: "输入该视角的解释指令（如：从用户价值、成本与风险三点分析）"), text: $newLensInstruction)
+                                .textFieldStyle(.roundedBorder)
+
+                            Button(String(localized: "添加")) {
+                                addCustomExplainLens()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    }
+
+                    if let customLensError {
+                        Text(customLensError)
+                            .font(.system(size: 11))
+                            .foregroundStyle(LightThemeTokens.errorText)
+                    }
+                }
+
+                SettingsLightDivider()
+
+                // 5. Screenshot / OCR Special Actions toggles
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(String(localized: "OCR 专项处理动作（在纯 OCR 顶栏「✨ 处理 ▾」中展示）"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                        ForEach(OCRSpecialAction.allCases) { action in
+                            HStack(spacing: 6) {
+                                Image(systemName: action.iconSystemName)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(LightThemeTokens.activePillText)
+                                    .frame(width: 15)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(action.title)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(LightThemeTokens.textPrimary)
+                                        .lineLimit(1)
+                                    Text(action.subtitle)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(LightThemeTokens.textTertiary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Toggle("", isOn: Binding(
+                                    get: { popupToolbarConfig.isOCRActionEnabled(action) },
+                                    set: { newVal in
+                                        var updated = popupToolbarConfig
+                                        updated.setOCRAction(action, enabled: newVal)
+                                        popupToolbarConfig = updated
+                                    }
+                                ))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .labelsHidden()
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(LightThemeTokens.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .lightCardSurface(cornerRadius: 8)
+        }
+    }
+
+    private func addCustomExplainLens() {
+        let title = newLensTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inst = newLensInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            customLensError = String(localized: "请输入自定义视角名称。")
+            return
+        }
+        guard !inst.isEmpty else {
+            customLensError = String(localized: "请输入该视角的解释指令。")
+            return
+        }
+        var updated = popupToolbarConfig
+        updated.customExplainLenses.append(CustomExplainLens(title: title, instruction: inst))
+        popupToolbarConfig = updated
+        newLensTitle = ""
+        newLensInstruction = ""
+        customLensError = nil
     }
 }

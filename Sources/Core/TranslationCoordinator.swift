@@ -149,6 +149,10 @@ final class TranslationCoordinator {
 
     private(set) var smartDecision: SmartIntentDecision?
     private(set) var activePromptStyle: SmartPromptStyle = .standard
+    /// Active explanation lens IDs (1 = single perspective, 2...3 = multi-select combined explanation).
+    private(set) var selectedExplainLensIDs: [String] = [BuiltInExplainLens.standard.id]
+    /// Non-nil when displaying a Screenshot / OCR special post-processing action inside the Explain card.
+    private(set) var activeOCRAction: OCRSpecialAction?
     private(set) var microDataItems: [LocalMicroDataItem] = []
     private(set) var detectedBarcodes: [DetectedBarcodeItem] = []
     /// True ONLY when the active session originated from a live text selection in another app,
@@ -405,7 +409,10 @@ final class TranslationCoordinator {
             canReplaceSelection = true
             isLookupMode = false
             prepareActionSession(with: text, slot: .explain)
-            activePromptStyle = .standard
+            activeOCRAction = nil
+            let defaultLensID = Defaults[.popupToolbarConfig].effectiveDefaultLensID
+            selectedExplainLensIDs = [defaultLensID]
+            activePromptStyle = Self.promptStyle(forSingleLensID: defaultLensID)
             startExplain()
             return nil
         case .ask:
@@ -436,16 +443,77 @@ final class TranslationCoordinator {
         canReplaceSelection = true
         isLookupMode = false
         prepareActionSession(with: text, slot: .explain)
+        activeOCRAction = nil
         activePromptStyle = style
+        selectedExplainLensIDs = [Self.lensID(for: style)]
         startExplain(forceRefresh: false)
     }
 
     /// Switches explanation mode (`标准` / `ELI5` / `KISS`) inside the「解释」slot.
     /// Hits `sessionCache` instantaneously when the selected style has already been generated for this text.
     func switchExplainStyle(_ style: SmartPromptStyle) {
-        guard activePromptStyle != style else { return }
+        let targetID = Self.lensID(for: style)
+        guard activeOCRAction != nil || activePromptStyle != style || selectedExplainLensIDs != [targetID] else { return }
+        activeOCRAction = nil
         activePromptStyle = style
+        selectedExplainLensIDs = [targetID]
         startExplain(forceRefresh: false)
+    }
+
+    /// Applies 1...3 selected explanation lenses (single-lens instant switch or multi-select combined analysis).
+    /// Seamlessly carries over any highlighted selection when invoked directly from Pure OCR.
+    func applyExplainLenses(
+        _ lensIDs: [String],
+        config: PopupToolbarConfig = Defaults[.popupToolbarConfig],
+        forceRefresh: Bool = false
+    ) {
+        if activeAction == .pureOCR {
+            applyPureOCRSelectionHandoffIfNeeded()
+        }
+        let resolved = config.resolveLenses(for: lensIDs)
+        let normalizedIDs = resolved.map(\.id)
+        activeOCRAction = nil
+        selectedExplainLensIDs = normalizedIDs
+        activePromptStyle = normalizedIDs.count == 1
+            ? Self.promptStyle(forSingleLensID: normalizedIDs[0])
+            : .standard
+        activeAction = .explain
+        globalError = nil
+        if phase == .idle, !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            phase = .active
+        }
+        startExplain(forceRefresh: forceRefresh, toolbarConfig: config)
+    }
+
+    /// Runs a Screenshot / OCR special post-processing action (Table→Markdown, Formula→LaTeX, Code restore, etc.)
+    /// on the current OCR selection (if highlighted) or full text, streaming cleanly into the Explain result card.
+    func triggerOCRSpecialAction(_ action: OCRSpecialAction, forceRefresh: Bool = false) {
+        if activeAction == .pureOCR {
+            applyPureOCRSelectionHandoffIfNeeded()
+        }
+        activeOCRAction = action
+        activeAction = .explain
+        globalError = nil
+        if phase == .idle, !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            phase = .active
+        }
+        startExplain(forceRefresh: forceRefresh)
+    }
+
+    private static func lensID(for style: SmartPromptStyle) -> String {
+        switch style {
+        case .eli5: BuiltInExplainLens.eli5.id
+        case .kiss: BuiltInExplainLens.kiss.id
+        default: BuiltInExplainLens.standard.id
+        }
+    }
+
+    private static func promptStyle(forSingleLensID id: String) -> SmartPromptStyle {
+        switch id {
+        case BuiltInExplainLens.eli5.id: .eli5
+        case BuiltInExplainLens.kiss.id: .kiss
+        default: .standard
+        }
     }
 
     /// Triggered by a built-in targeted translation preset inside the floating capsule「更多」menu
@@ -1191,7 +1259,10 @@ final class TranslationCoordinator {
 
     // MARK: - Explain & Ask Streaming
 
-    func startExplain(forceRefresh: Bool = false) {
+    func startExplain(
+        forceRefresh: Bool = false,
+        toolbarConfig: PopupToolbarConfig = Defaults[.popupToolbarConfig]
+    ) {
         let trimmed = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             cancelExplainTask()
@@ -1214,11 +1285,52 @@ final class TranslationCoordinator {
         let modelID = VisionCapabilityChecker.modelID(for: provider)
         explainModelName = Self.formattedAskModelName(provider: provider, modelID: modelID)
         explainPrivacyBadgeKind = PrivacyBadgeKind.forProvider(provider, isVLMDirect: false)
+
         let style = activePromptStyle
+        let resolvedLenses = toolbarConfig.resolveLenses(for: selectedExplainLensIDs)
+        let cacheMode: String
+        let systemPrompt: String
+        let userPrompt: String
+
+        if let ocrAction = activeOCRAction {
+            cacheMode = "explain:ocr:\(ocrAction.rawValue)"
+            let pair = ActionPromptTemplates.ocrSpecialActionPrompts(for: ocrAction, text: trimmed)
+            systemPrompt = pair.system
+            userPrompt = pair.user
+        } else if (style == .explainError || style == .keyPointsSummary)
+            && selectedExplainLensIDs == [BuiltInExplainLens.standard.id]
+        {
+            cacheMode = "explain:\(style.rawValue)"
+            if style == .explainError {
+                systemPrompt = ActionPromptTemplates.explainErrorSystemPrompt
+                userPrompt = ActionPromptTemplates.explainErrorUserPrompt(for: trimmed)
+            } else {
+                systemPrompt = ActionPromptTemplates.keyPointsSummarySystemPrompt
+                userPrompt = ActionPromptTemplates.keyPointsSummaryUserPrompt(for: trimmed)
+            }
+        } else if resolvedLenses.count == 1, let singleBuiltIn = resolvedLenses[0].builtIn,
+                  singleBuiltIn == .standard || singleBuiltIn == .eli5 || singleBuiltIn == .kiss
+        {
+            let effectiveStyle: SmartPromptStyle = switch singleBuiltIn {
+            case .eli5: .eli5
+            case .kiss: .kiss
+            default: .standard
+            }
+            cacheMode = "explain:\(effectiveStyle.rawValue)"
+            let pair = ActionPromptTemplates.multiLensExplainPrompts(lenses: resolvedLenses, text: trimmed)
+            systemPrompt = pair.system
+            userPrompt = pair.user
+        } else {
+            cacheMode = "explain:lenses:\(resolvedLenses.map(\.id).joined(separator: "+"))"
+            let pair = ActionPromptTemplates.multiLensExplainPrompts(lenses: resolvedLenses, text: trimmed)
+            systemPrompt = pair.system
+            userPrompt = pair.user
+        }
+
         let cacheKey = SessionResultCache.Key(
             contentHash: SessionResultCache.contentHash(for: trimmed),
             action: .explain,
-            modeOrLangPair: "explain:\(style.rawValue)",
+            modeOrLangPair: cacheMode,
             modelID: modelID
         )
 
@@ -1248,26 +1360,6 @@ final class TranslationCoordinator {
         inFlightExplainKey = cacheKey
         lastExplainKey = cacheKey
         explainState = .loading
-
-        let systemPrompt: String
-        let userPrompt: String
-        switch style {
-        case .eli5:
-            systemPrompt = ActionPromptTemplates.explainELI5SystemPrompt
-            userPrompt = ActionPromptTemplates.explainELI5UserPrompt(for: trimmed)
-        case .kiss:
-            systemPrompt = ActionPromptTemplates.explainKISSSystemPrompt
-            userPrompt = ActionPromptTemplates.explainKISSUserPrompt(for: trimmed)
-        case .explainError:
-            systemPrompt = ActionPromptTemplates.explainErrorSystemPrompt
-            userPrompt = ActionPromptTemplates.explainErrorUserPrompt(for: trimmed)
-        case .keyPointsSummary:
-            systemPrompt = ActionPromptTemplates.keyPointsSummarySystemPrompt
-            userPrompt = ActionPromptTemplates.keyPointsSummaryUserPrompt(for: trimmed)
-        case .standard, .conciseDictionary:
-            systemPrompt = ActionPromptTemplates.explainSystemPrompt
-            userPrompt = ActionPromptTemplates.explainUserPrompt(for: trimmed)
-        }
 
         explainTask = Task { [weak self] in
             guard let self else { return }
@@ -2132,6 +2224,8 @@ final class TranslationCoordinator {
         askFallbackNotice = nil
         explainPrivacyBadgeKind = .cloudLLM
         askPrivacyBadgeKind = .cloudLLM
+        activeOCRAction = nil
+        selectedExplainLensIDs = [Defaults[.popupToolbarConfig].effectiveDefaultLensID]
     }
 
     private func settleInterruptedExplainState() {

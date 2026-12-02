@@ -824,6 +824,83 @@ struct Phase25DynamicCapsuleTests {
         #expect(ActionPromptTemplates.explainKISSSystemPrompt.contains("KISS"))
     }
 
+    @Test @MainActor func popupToolbarConfigMultiLensComboAndOCRSpecialActions() throws {
+        // 1. PopupToolbarConfig ordering, minimum-1 guard, visibleSlots(including:) & Codable round-trip
+        var cfg = PopupToolbarConfig.default
+        #expect(cfg.enabledSlots == [.translate, .explain, .ask, .pureOCR])
+        cfg.moveSlots(fromOffsets: IndexSet(integer: 3), toOffset: 0)
+        #expect(cfg.enabledSlots.first == .pureOCR)
+
+        let offTranslate = cfg.setSlotEnabled(false, for: .translate)
+        let offAsk = cfg.setSlotEnabled(false, for: .ask)
+        let offOCR = cfg.setSlotEnabled(false, for: .pureOCR)
+        #expect(offTranslate)
+        #expect(offAsk)
+        #expect(offOCR)
+        // Cannot disable the last remaining enabled slot (.explain)
+        let offLast = cfg.setSlotEnabled(false, for: .explain)
+        #expect(offLast == false)
+        #expect(cfg.enabledSlots == [.explain])
+        // Even if .pureOCR is hidden in settings, activeSlot .pureOCR stays visible while active
+        #expect(cfg.visibleSlots(including: .pureOCR) == [.explain, .pureOCR])
+
+        // Custom explain lens + multi-select cap (max 3)
+        let customLens = CustomExplainLens(
+            id: "custom:pm-lens",
+            title: "PM 视角",
+            instruction: "从用户价值、研发成本和上线风险拆解"
+        )
+        cfg.customExplainLenses = [customLens]
+        let encoded = try JSONEncoder().encode(cfg)
+        let decoded = try JSONDecoder().decode(PopupToolbarConfig.self, from: encoded)
+        #expect(decoded.customExplainLenses == [customLens])
+        #expect(decoded.enabledSlots == [.explain])
+
+        let resolvedCombo = decoded.resolveLenses(for: [
+            BuiltInExplainLens.eli5.id,
+            BuiltInExplainLens.critical.id,
+            customLens.id,
+            BuiltInExplainLens.actionable.id, // exceeds max 3 -> truncated
+        ])
+        #expect(resolvedCombo.count == PopupToolbarConfig.maxMultiSelectLenses)
+        #expect(resolvedCombo.map(\.id) == [BuiltInExplainLens.eli5.id, BuiltInExplainLens.critical.id, customLens.id])
+
+        // 2. Multi-lens combined prompt merges all 3 sections into ONE request
+        let combined = ActionPromptTemplates.multiLensExplainPrompts(lenses: resolvedCombo, text: "分布式事务两阶段提交")
+        #expect(combined.system.contains("### ELI5"))
+        #expect(combined.system.contains("### 批判性挑刺"))
+        #expect(combined.system.contains("### PM 视角"))
+        #expect(combined.user.contains("3 个组合视角"))
+
+        // 3. All 5 OCR special actions build non-empty, targeted prompts
+        for action in OCRSpecialAction.allCases {
+            let prompt = ActionPromptTemplates.ocrSpecialActionPrompts(for: action, text: "A | B\n1 | 2")
+            #expect(!prompt.system.isEmpty)
+            #expect(prompt.user.contains("A | B"))
+        }
+
+        // 4. Coordinator applies multi-lens combo and OCR special action cleanly from Pure OCR selection
+        let registry = TranslationProviderRegistry(
+            providers: [Phase25MockProvider(id: "mock", displayName: "Mock", responseText: "Done")],
+            enabledProviderIDs: { ["mock"] },
+            providerOrder: { [] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: Phase25MockPermissions(),
+            registry: registry
+        )
+        coordinator.triggerStyledExplain(text: "初始全文", style: .standard)
+        coordinator.applyExplainLenses([BuiltInExplainLens.eli5.id, BuiltInExplainLens.kiss.id], config: decoded)
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activeOCRAction == nil)
+        #expect(coordinator.selectedExplainLensIDs == [BuiltInExplainLens.eli5.id, BuiltInExplainLens.kiss.id])
+
+        coordinator.triggerOCRSpecialAction(.tableToMarkdown)
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.activeOCRAction == .tableToMarkdown)
+    }
+
     @Test func capsuleSearchActionOpensValidatedURLAndDismissesWithoutOpeningPopup() {
         let uniquePB = NSPasteboard.withUniqueName()
         defer { uniquePB.releaseGlobally() }

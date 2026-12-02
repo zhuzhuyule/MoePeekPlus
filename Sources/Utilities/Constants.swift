@@ -464,4 +464,7 @@ extension Defaults.Keys {
 
     // Smart trailing capsule slot & "More" menu configuration
     static let smartCapsuleConfig = Key<SmartCapsuleConfig>("smartCapsuleConfig", default: .default)
+
+    // Main popup top bar (including OCR), multi-lens Explain dropdown & OCR special actions
+    static let popupToolbarConfig = Key<PopupToolbarConfig>("popupToolbarConfig", default: .default)
 }

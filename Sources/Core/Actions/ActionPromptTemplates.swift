@@ -355,4 +355,195 @@ enum ActionPromptTemplates {
         \(text)
         """
     }
+
+    // MARK: - Multi-Lens Explain Library & Combined Multi-Select Prompt Builder
+
+    static let defaultExplainFeynmanSystemPrompt = """
+    You apply the Feynman Technique to make complex concepts crystal clear.
+    Respond directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown:
+    - **通俗讲透**：2–3 clear sentences explaining the core mechanism in plain language.
+    - **最容易误解的坑**：1–2 bullet points identifying common misconceptions.
+    - **直观反例 / 边界**：1 concrete counter-example or boundary case where it breaks down or does not apply.
+    Rules: no greetings, no filler, stay strictly grounded and accurate.
+    """
+
+    static let defaultExplainFirstPrinciplesSystemPrompt = """
+    You apply First Principles thinking to deconstruct the selected content down to fundamental truths.
+    Respond directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown:
+    - **底层公理 / 前提假设**：2–3 bullets stripping away surface jargon to the root facts or assumptions.
+    - **因果推导链**：2–3 concise steps reconstructing why the conclusion follows (or where the chain breaks).
+    Rules: sharp, logical, no greetings or fluff.
+    """
+
+    static let defaultExplainCriticalSystemPrompt = """
+    You act as a sharp, fair Devil's Advocate critically auditing the selected content.
+    Respond directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown:
+    - **隐含前提**：1–2 unstated assumptions this claim relies on.
+    - **逻辑漏洞 / 盲点**：2–3 concrete gaps, biases, or edge cases.
+    - **反面视角**：1–2 sentences presenting the strongest counter-argument.
+    Rules: objective and analytical, no greetings, no moralizing filler.
+    """
+
+    static let defaultExplainActionableSystemPrompt = """
+    You extract concrete, executable actions from the selected text (specs, emails, notes, docs, or notices).
+    Respond directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown:
+    - **核心目标**：1 sentence stating the expected outcome.
+    - **行动清单**：2–5 crisp Markdown checklist items (`- [ ] ...`) specifying who/what/when where present.
+    - **关键限制 / 截止点**：only include if deadlines, dependencies, or constraints appear in the text.
+    Rules: zero filler, never invent deadlines not in the text.
+    """
+
+    static func systemPrompt(for lens: ExplainLensDescriptor) -> String {
+        if let builtIn = lens.builtIn {
+            switch builtIn {
+            case .standard: return explainSystemPrompt
+            case .eli5: return explainELI5SystemPrompt
+            case .kiss: return explainKISSSystemPrompt
+            case .feynman: return defaultExplainFeynmanSystemPrompt
+            case .firstPrinciples: return defaultExplainFirstPrinciplesSystemPrompt
+            case .critical: return defaultExplainCriticalSystemPrompt
+            case .actionable: return defaultExplainActionableSystemPrompt
+            }
+        }
+        let customInst = lens.customInstruction ?? ""
+        return """
+        You are a concise, accurate analyst. Respond directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown.
+        Follow this custom perspective strictly:
+        \(customInst)
+        Rules: no greetings, no filler, do not repeat the full input verbatim.
+        """
+    }
+
+    static func lensDirectiveSummary(for lens: ExplainLensDescriptor) -> String {
+        if let builtIn = lens.builtIn {
+            switch builtIn {
+            case .standard:
+                return "给出核心含义（1–2 句）与 2–3 条要点拆解。"
+            case .eli5:
+                return "像给 5 岁小孩讲故事一样，用 1 个生活比喻 + 2–3 句零术语大白话讲懂。"
+            case .kiss:
+                return "遵循 KISS 极简原则：1 句极短本质结论 + 最多 3 条极简要点，去掉一切废话。"
+            case .feynman:
+                return "用费曼拆解法：通俗讲透原理 + 指出 1–2 个最容易误解的坑 + 举 1 个直观反例。"
+            case .firstPrinciples:
+                return "用第一性原理：拆出底层前提假设，再用 2–3 步因果链推导出本质。"
+            case .critical:
+                return "以批判性审视视角：指出隐含前提、逻辑漏洞/盲点以及最有力的反面观点。"
+            case .actionable:
+                return "提炼为可执行行动清单：1 句目标 + Markdown 待办项（`- [ ]`），不编造原文没有的截止时间。"
+            }
+        }
+        return lens.customInstruction ?? "按该自定义视角简明分析。"
+    }
+
+    /// Builds single-lens or combined multi-lens (2–3 perspectives in ONE LLM call) prompts.
+    static func multiLensExplainPrompts(
+        lenses: [ExplainLensDescriptor],
+        text: String
+    ) -> (system: String, user: String) {
+        let effective = lenses.isEmpty ? [ExplainLensDescriptor(builtIn: .standard)] : Array(lenses.prefix(PopupToolbarConfig.maxMultiSelectLenses))
+        if effective.count == 1, let only = effective.first {
+            if let builtIn = only.builtIn {
+                switch builtIn {
+                case .standard:
+                    return (explainSystemPrompt, explainUserPrompt(for: text))
+                case .eli5:
+                    return (explainELI5SystemPrompt, explainELI5UserPrompt(for: text))
+                case .kiss:
+                    return (explainKISSSystemPrompt, explainKISSUserPrompt(for: text))
+                default:
+                    break
+                }
+            }
+            return (
+                systemPrompt(for: only),
+                """
+                请按「\(only.title)」视角分析以下内容：
+
+                \(text)
+                """
+            )
+        }
+
+        let sectionSpec = effective.enumerated().map { idx, lens in
+            "\(idx + 1). `### \(lens.title)` — \(lensDirectiveSummary(for: lens))"
+        }.joined(separator: "\n")
+
+        let system = """
+        You are a sharp, structured analyst delivering a multi-perspective explanation in ONE concise response.
+        Respond directly in Simplified Chinese (unless the input explicitly asks for English) using clean Markdown.
+        Output EXACTLY the requested `###` sections in order, keeping each section crisp, non-repetitive, and high-signal:
+        \(sectionSpec)
+        Rules: no greetings, no intro/outro summary, do not repeat the same sentence across sections, do not echo the raw input verbatim.
+        """
+        let titles = effective.map(\.title).joined(separator: " + ")
+        let user = """
+        请同时从以下 \(effective.count) 个组合视角（\(titles)）分段解释以下内容：
+
+        \(text)
+        """
+        return (system, user)
+    }
+
+    // MARK: - Screenshot / OCR Special Post-Processing Prompts
+
+    static func ocrSpecialActionPrompts(
+        for action: OCRSpecialAction,
+        text: String
+    ) -> (system: String, user: String) {
+        switch action {
+        case .tableToMarkdown:
+            return (
+                """
+                You convert raw OCR text from tables into clean, aligned GitHub-Flavored Markdown tables.
+                Rules:
+                - Output ONLY the clean Markdown table (plus a 1-line note ONLY if a column value was ambiguous/missing).
+                - Preserve all numbers, units, and headers faithfully; never invent values.
+                - No greetings or filler.
+                """,
+                "请将以下 OCR 识别出的表格内容还原为标准 Markdown 表格：\n\n\(text)"
+            )
+        case .formulaToLaTeX:
+            return (
+                """
+                You convert OCR text of mathematical or scientific formulas into clean, valid LaTeX.
+                Rules:
+                - Output display equations inside `$$ ... $$` (or inline `$...$` when part of prose) and briefly list symbol corrections only if obvious OCR glitches were fixed.
+                - Never fabricate terms not implied by the OCR text. No greetings or filler.
+                """,
+                "请将以下 OCR 文本中的数学公式还原为标准 LaTeX：\n\n\(text)"
+            )
+        case .restoreCode:
+            return (
+                """
+                You repair OCR-extracted source code or terminal commands (fixing broken indentation, `0/O`, `1/l/I`, smart quotes, and stray spaces).
+                Rules:
+                - Output the repaired code inside a properly language-tagged Markdown fenced code block.
+                - Preserve original logic and identifiers strictly; if you fixed obvious OCR typos, append at most 2 short bullets below the code block.
+                - No greetings or filler.
+                """,
+                "请修复以下截图 OCR 识别出的代码缩进与常见字符误识，并输出标准代码块：\n\n\(text)"
+            )
+        case .extractReceipt:
+            return (
+                """
+                You extract structured key-value fields from OCR text of receipts, invoices, orders, tracking labels, or business cards.
+                Respond directly in Simplified Chinese using a clean Markdown table (`| 字段 | 内容 |`) containing only fields actually present (such as 商户/抬头、金额、币种、日期时间、单号/发票号、联系方式、地址).
+                Rules: never guess or fabricate missing fields; no greetings or filler.
+                """,
+                "请从以下 OCR 文本中抽取结构化关键信息字段：\n\n\(text)"
+            )
+        case .smartReflow:
+            return (
+                """
+                You clean up messy OCR text from PDFs, multi-column pages, or screenshots.
+                Rules:
+                - Remove broken mid-sentence line wraps, hyphenation artifacts, and stray page headers/footers while preserving genuine paragraphs, headings, and bullet/numbered lists.
+                - Keep original language and wording intact (do NOT translate or summarize).
+                - Output ONLY the cleaned Markdown text with zero preamble or commentary.
+                """,
+                "请整理以下 OCR 文本的排版、合并误断行并保留原有段落与列表结构（不要翻译或改写原意）：\n\n\(text)"
+            )
+        }
+    }
 }
