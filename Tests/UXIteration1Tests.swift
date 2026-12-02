@@ -589,34 +589,34 @@ final class UXIteration1Tests: XCTestCase {
     func testOpenAITTSURLNormalizationAndSecurityValidation() {
         // Public HTTPS presets & variations
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts/v1")?.absoluteString,
-            "https://gw.ause.cc/tts/v1/audio/speech"
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://tts.example.com/tts/v1")?.absoluteString,
+            "https://tts.example.com/tts/v1/audio/speech"
         )
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts-audio8-oai/v1/")?.absoluteString,
-            "https://gw.ause.cc/tts-audio8-oai/v1/audio/speech"
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://tts.example.com/tts-audio8-oai/v1/")?.absoluteString,
+            "https://tts.example.com/tts-audio8-oai/v1/audio/speech"
         )
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts")?.absoluteString,
-            "https://gw.ause.cc/tts/v1/audio/speech"
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://tts.example.com/tts")?.absoluteString,
+            "https://tts.example.com/tts/v1/audio/speech"
         )
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts/v1/audio/speech")?.absoluteString,
-            "https://gw.ause.cc/tts/v1/audio/speech"
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://tts.example.com/tts/v1/audio/speech")?.absoluteString,
+            "https://tts.example.com/tts/v1/audio/speech"
         )
 
         // LAN / Tailscale HTTP (with /v1, without /v1, already /audio/speech)
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://100.64.0.15:18090/v1")?.absoluteString,
-            "http://100.64.0.15:18090/v1/audio/speech"
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://100.64.0.2:18090/v1")?.absoluteString,
+            "http://100.64.0.2:18090/v1/audio/speech"
         )
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://100.64.0.15:18090")?.absoluteString,
-            "http://100.64.0.15:18090/v1/audio/speech"
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://100.64.0.2:18090")?.absoluteString,
+            "http://100.64.0.2:18090/v1/audio/speech"
         )
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://100.64.0.15:18090/audio/speech")?.absoluteString,
-            "http://100.64.0.15:18090/audio/speech"
+            OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://100.64.0.2:18090/audio/speech")?.absoluteString,
+            "http://100.64.0.2:18090/audio/speech"
         )
 
         // Strictly reject unsafe schemes, empty host, and control chars
@@ -628,11 +628,11 @@ final class UXIteration1Tests: XCTestCase {
             "ftp://example.com/v1",
             "data:audio/mp3;base64,AAAA",
             "http:///v1",
-            "https://gw.ause.cc/tts/v1\r\nX-Injected: 1",
-            "https://gw.ause.cc/tts/v1\n",
-            "https://gw.ause.cc/tts/v1\0",
-            "https://gw.ause.cc/tts/v1%0d%0aInjected",
-            "https://gw.ause.cc/tts/v1%00",
+            "https://tts.example.com/tts/v1\r\nX-Injected: 1",
+            "https://tts.example.com/tts/v1\n",
+            "https://tts.example.com/tts/v1\0",
+            "https://tts.example.com/tts/v1%0d%0aInjected",
+            "https://tts.example.com/tts/v1%00",
         ]
         for bad in invalidURLs {
             XCTAssertNil(
@@ -643,7 +643,7 @@ final class UXIteration1Tests: XCTestCase {
     }
 
     func testOpenAITTSAudioValidationAndErrorRedaction() async throws {
-        let validURL = URL(string: "https://gw.ause.cc/tts/v1/audio/speech")!
+        let validURL = URL(string: "https://tts.example.com/tts/v1/audio/speech")!
 
         // 1. Valid audio response succeeds
         let okResponse = HTTPURLResponse(
@@ -775,14 +775,14 @@ final class UXIteration1Tests: XCTestCase {
             secretStore: secretStore,
             apiKeyAccount: KeychainSecretStore.openAITTSAPIKeyAccount,
             audioPlayerFactory: { mockPlayer },
-            baseURLProvider: { "http://100.64.0.15:18090" },
+            baseURLProvider: { "http://100.64.0.2:18090" },
             modelProvider: { "tts-1" },
             voiceProvider: { "yunxi" },
             timeoutSeconds: 2.0
         )
 
         try await openAITTS.speak("Hello LAN TTS", language: "en", accent: .american, rate: 1.0)
-        XCTAssertEqual(capturedURL.get(), "http://100.64.0.15:18090/v1/audio/speech")
+        XCTAssertEqual(capturedURL.get(), "http://100.64.0.2:18090/v1/audio/speech")
         XCTAssertEqual(capturedAuth.get(), "Bearer \(ttsSecret)")
         XCTAssertEqual(mockPlayer.playedPayloads.count, 1)
 
@@ -930,7 +930,7 @@ final class UXIteration1Tests: XCTestCase {
         let gatewayTarget = ModelRouteTarget(
             providerID: ModelRouteTarget.customEndpointProviderID,
             modelOverride: "claude-sonnet-4-5-20250929",
-            customBaseURL: "http://100.64.0.15:18090/v1",
+            customBaseURL: "http://100.64.0.2:18090/v1",
             customProviderKind: .anthropic
         )
         let gwRes = ModelTierRouter.resolve(
@@ -977,9 +977,9 @@ final class UXIteration1Tests: XCTestCase {
             secretStore.deleteSecret(forKey: account)
         }
 
-        let speechURL = try XCTUnwrap(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts/v1"))
+        let speechURL = try XCTUnwrap(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://tts.example.com/tts/v1"))
         let request = try OpenAICompatibleTTSProvider.buildRequest(
-            baseURL: "https://gw.ause.cc/tts/v1",
+            baseURL: "https://tts.example.com/tts/v1",
             model: "tts-1",
             voice: "yunxi",
             text: "Hello streaming guard",
@@ -1089,7 +1089,7 @@ final class UXIteration1Tests: XCTestCase {
             secretStore: secretStore,
             apiKeyAccount: account,
             audioPlayerFactory: { mockPlayer },
-            baseURLProvider: { "https://gw.ause.cc/tts/v1" },
+            baseURLProvider: { "https://tts.example.com/tts/v1" },
             modelProvider: { "tts-1" },
             voiceProvider: { "yunxi" },
             timeoutSeconds: 0.15
@@ -1153,7 +1153,7 @@ final class UXIteration1Tests: XCTestCase {
             secretStore: secretStore,
             apiKeyAccount: "cancel_acct",
             audioPlayerFactory: { SilentMockTTSAudioPlayer() },
-            baseURLProvider: { "https://gw.ause.cc/tts/v1" },
+            baseURLProvider: { "https://tts.example.com/tts/v1" },
             modelProvider: { "tts-1" },
             voiceProvider: { "yunxi" },
             timeoutSeconds: 10.0
@@ -1352,19 +1352,19 @@ final class UXIteration1Tests: XCTestCase {
         )
         XCTAssertEqual(
             GeneralSettingsView.OCREngineSelection.resolve(strategy: .gatewayFirst, preset: .indra),
-            .indra
+            .custom
         )
         XCTAssertEqual(
             GeneralSettingsView.OCREngineSelection.resolve(strategy: .gatewayFirst, preset: .rapidOCR),
-            .rapidOCR
+            .custom
         )
         XCTAssertEqual(
             GeneralSettingsView.OCREngineSelection.resolve(strategy: .gatewayFirst, preset: .custom),
             .custom
         )
         XCTAssertEqual(GeneralSettingsView.OCREngineSelection.appleVision.routingTarget.strategy, .appleVisionOnly)
-        XCTAssertEqual(GeneralSettingsView.OCREngineSelection.indra.routingTarget.preset, .indra)
-        XCTAssertEqual(GeneralSettingsView.OCREngineSelection.rapidOCR.routingTarget.preset, .rapidOCR)
+        XCTAssertEqual(GeneralSettingsView.OCREngineSelection.vlmModel.routingTarget.strategy, .vlmFirst)
+        XCTAssertEqual(GeneralSettingsView.OCREngineSelection.custom.routingTarget.strategy, .gatewayFirst)
         XCTAssertEqual(GeneralSettingsView.OCREngineSelection.custom.routingTarget.preset, .custom)
 
         // 3. P2-01: Robust HTML detection (UTF-8 BOM, invalid UTF-8 tail bytes, XML+XHTML, application/xhtml+xml)
@@ -1377,7 +1377,7 @@ final class UXIteration1Tests: XCTestCase {
         let xhtmlPayload = Data("<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body>Denied</body></html>".utf8)
         XCTAssertTrue(OpenAICompatibleTTSProvider.looksLikeHTMLPayload(xhtmlPayload))
 
-        let speechURL = try XCTUnwrap(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts/v1"))
+        let speechURL = try XCTUnwrap(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://tts.example.com/tts/v1"))
         let xhtmlResp = try XCTUnwrap(
             HTTPURLResponse(
                 url: speechURL,
@@ -1399,37 +1399,37 @@ final class UXIteration1Tests: XCTestCase {
         XCTAssertNil(ProviderEndpointURL.normalizedAPIKey("   \t\r\n  "))
 
         // 5. P2-03: TTS URL internal whitespace & embedded credentials rejection
-        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts v1"))
-        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://gw.ause.cc/tts\u{00A0}v1"))
-        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://user:pass@gw.ause.cc/tts/v1"))
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://tts.example.com/tts v1"))
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://tts.example.com/tts\u{00A0}v1"))
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "https://user:pass@tts.example.com/tts/v1"))
         XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://token@127.0.0.1:8080/v1"))
     }
 
     func testOpenAITTSDiscoveryURLResolutionAndParsers() {
         // 1. Discovery URL normalization matches resolvedSpeechURL guardrails
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://gw.ause.cc/tts/v1")?.absoluteString,
-            "https://gw.ause.cc/tts/v1/models"
+            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://tts.example.com/tts/v1")?.absoluteString,
+            "https://tts.example.com/tts/v1/models"
         )
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://gw.ause.cc/tts")?.absoluteString,
-            "https://gw.ause.cc/tts/v1/models"
+            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://tts.example.com/tts")?.absoluteString,
+            "https://tts.example.com/tts/v1/models"
         )
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://gw.ause.cc/tts/v1/audio/speech")?.absoluteString,
-            "https://gw.ause.cc/tts/v1/models"
+            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://tts.example.com/tts/v1/audio/speech")?.absoluteString,
+            "https://tts.example.com/tts/v1/models"
         )
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "http://100.64.0.15:18090/audio/speech")?.absoluteString,
-            "http://100.64.0.15:18090/models"
+            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "http://100.64.0.2:18090/audio/speech")?.absoluteString,
+            "http://100.64.0.2:18090/models"
         )
         XCTAssertEqual(
-            OpenAICompatibleTTSProvider.resolvedVoiceDiscoveryURLs(from: "https://gw.ause.cc/tts/v1").map(\.absoluteString),
-            ["https://gw.ause.cc/tts/v1/audio/voices", "https://gw.ause.cc/tts/v1/voices"]
+            OpenAICompatibleTTSProvider.resolvedVoiceDiscoveryURLs(from: "https://tts.example.com/tts/v1").map(\.absoluteString),
+            ["https://tts.example.com/tts/v1/audio/voices", "https://tts.example.com/tts/v1/voices"]
         )
         XCTAssertNil(OpenAICompatibleTTSProvider.resolvedModelsURL(from: "file:///etc/passwd"))
-        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://user:pass@gw.ause.cc/tts/v1"))
-        XCTAssertTrue(OpenAICompatibleTTSProvider.resolvedVoiceDiscoveryURLs(from: "https://gw.ause.cc/tts/v1\r\n").isEmpty)
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://user:pass@tts.example.com/tts/v1"))
+        XCTAssertTrue(OpenAICompatibleTTSProvider.resolvedVoiceDiscoveryURLs(from: "https://tts.example.com/tts/v1\r\n").isEmpty)
 
         // 2. Models parser & TTS classifier
         let mixedModelsJSON = Data(#"{"object":"list","data":[{"id":"gpt-4o"},{"id":"tts-1"},{"id":"tts-1-hd"},{"id":"whisper-1"},{"id":"kokoro-v1"},{"id":"tts-1"}]}"#.utf8)
@@ -1488,7 +1488,7 @@ final class UXIteration1Tests: XCTestCase {
 
         var autoFilledModel: String?
         var autoFilledVoice: String?
-        await manager.discover(baseURL: "https://gw.ause.cc/tts/v1", apiKey: testSecret) { model, voice in
+        await manager.discover(baseURL: "https://tts.example.com/tts/v1", apiKey: testSecret) { model, voice in
             autoFilledModel = model
             autoFilledVoice = voice
         }
@@ -1525,7 +1525,7 @@ final class UXIteration1Tests: XCTestCase {
             return (resp, Data("Invalid key \(testSecret)".utf8))
         }
         manager.clear()
-        await manager.discover(baseURL: "https://gw.ause.cc/tts/v1", apiKey: testSecret)
+        await manager.discover(baseURL: "https://tts.example.com/tts/v1", apiKey: testSecret)
         XCTAssertTrue(manager.statusIsError)
         XCTAssertTrue(manager.statusMessage?.contains("401") == true)
         XCTAssertFalse(manager.statusMessage?.contains(testSecret) == true)
@@ -1543,7 +1543,7 @@ final class UXIteration1Tests: XCTestCase {
             secretStore: secretStore,
             apiKeyAccount: "notice_acct",
             audioPlayerFactory: { SilentMockTTSAudioPlayer() },
-            baseURLProvider: { "https://gw.ause.cc/tts/v1" },
+            baseURLProvider: { "https://tts.example.com/tts/v1" },
             modelProvider: { "tts-1" },
             voiceProvider: { "yunxi" },
             timeoutSeconds: 2.0
@@ -1584,7 +1584,7 @@ final class UXIteration1Tests: XCTestCase {
             )!
             return (resp, Data("<!DOCTYPE html><html><body>Login</body></html>".utf8))
         }
-        await manager.discover(baseURL: "https://gw.ause.cc/tts/v1", apiKey: "")
+        await manager.discover(baseURL: "https://tts.example.com/tts/v1", apiKey: "")
         XCTAssertTrue(manager.statusIsError)
         XCTAssertTrue(manager.discoveredAllModels.isEmpty)
         XCTAssertTrue(manager.discoveredVoices.isEmpty)
@@ -1603,7 +1603,7 @@ final class UXIteration1Tests: XCTestCase {
             return (resp, Data("{}".utf8))
         }
         manager.clear()
-        await manager.discover(baseURL: "https://gw.ause.cc/tts/v1", apiKey: "")
+        await manager.discover(baseURL: "https://tts.example.com/tts/v1", apiKey: "")
         XCTAssertTrue(manager.statusIsError)
         XCTAssertTrue(manager.discoveredAllModels.isEmpty)
 
@@ -1614,15 +1614,15 @@ final class UXIteration1Tests: XCTestCase {
         }
         manager.clear()
         var autoFillCalled = false
-        let task = manager.startDiscovery(baseURL: "https://gw.ause.cc/tts/v1", apiKey: "") { _, _ in
+        let task = manager.startDiscovery(baseURL: "https://tts.example.com/tts/v1", apiKey: "") { _, _ in
             autoFillCalled = true
         }
         XCTAssertTrue(manager.isDiscovering)
         // Same-URL clearIfBaseURLChanged must NOT cancel the active discovery
-        manager.clearIfBaseURLChanged("https://gw.ause.cc/tts/v1")
+        manager.clearIfBaseURLChanged("https://tts.example.com/tts/v1")
         XCTAssertTrue(manager.isDiscovering)
         // Changing to a different URL immediately cancels and clears
-        manager.clearIfBaseURLChanged("https://gw.ause.cc/tts-audio8-oai/v1")
+        manager.clearIfBaseURLChanged("https://tts.example.com/tts-audio8-oai/v1")
         XCTAssertFalse(manager.isDiscovering)
         await task?.value
         XCTAssertFalse(autoFillCalled, "Cancelled discovery must never invoke onAutoFillIfEmpty")

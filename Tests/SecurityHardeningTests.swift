@@ -248,7 +248,7 @@ final class SecurityHardeningTests: XCTestCase {
             "http://10.0.0.8:11434",
             "http://100.64.0.1:11434",
             "http://macstudio.local:11434",
-            "https://gw.ause.cc/v1",
+            "http://172.16.0.10:8000/v1",
         ]
         for url in nonLoopbackPrivateURLs {
             XCTAssertFalse(ProviderEndpointURL.isLoopbackHost(url), "Must NOT classify as loopback: \(url)")
@@ -289,7 +289,7 @@ final class SecurityHardeningTests: XCTestCase {
             ("http://[::1]:11434", .localModel, .localModel),
             ("http://192.168.1.50:11434", .selfHostedGateway(label: nil), .vlmImageOutbound),
             ("http://100.64.0.1:11434", .selfHostedGateway(label: nil), .vlmImageOutbound),
-            ("https://gw.ause.cc/v1", .selfHostedGateway(label: nil), .vlmImageOutbound),
+            ("http://macstudio.local:11434", .selfHostedGateway(label: nil), .vlmImageOutbound),
             ("https://api.openai.com/v1", .cloudLLM, .vlmImageOutbound),
         ]
 

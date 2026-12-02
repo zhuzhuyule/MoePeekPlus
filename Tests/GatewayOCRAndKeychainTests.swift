@@ -40,9 +40,10 @@ final class GatewayOCRAndKeychainTests: XCTestCase {
     func testGatewayOCRBuildsMultipartWithTokenAndParsesMultipleFormats() async throws {
         let screenshot = sampleScreenshot()
         let session = makeMockSession()
+        let testEndpoint = "https://ocr.example.com/v1/ocr"
 
         MockOCRURLProtocol.setHandler { request in
-            XCTAssertEqual(request.url?.absoluteString, OCRGatewayPreset.indraDefaultURL)
+            XCTAssertEqual(request.url?.absoluteString, testEndpoint)
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Gw-Token"), "gw-secret-token")
             let contentType = request.value(forHTTPHeaderField: "Content-Type") ?? ""
@@ -64,7 +65,7 @@ final class GatewayOCRAndKeychainTests: XCTestCase {
         }
 
         let provider = GatewayOCRProvider(
-            endpointURLString: OCRGatewayPreset.indraDefaultURL,
+            endpointURLString: testEndpoint,
             engineKind: .gatewayIndra,
             gatewayToken: "gw-secret-token",
             session: session
@@ -117,10 +118,11 @@ final class GatewayOCRAndKeychainTests: XCTestCase {
 
     func testOCRServiceRouterFallsBackToAppleVisionOnHTTP500AndTimeout() async throws {
         let local = StubLocalOCRProvider(output: "fallback vision text")
+        let photoEndpoint = "https://ocr.example.com/v1/ocr/photo"
 
-        // Case 1: HTTP 500 from RapidOCR gateway
+        // Case 1: HTTP 500 from custom OCR gateway
         MockOCRURLProtocol.setHandler { request in
-            XCTAssertEqual(request.url?.absoluteString, OCRGatewayPreset.rapidOCRDefaultURL)
+            XCTAssertEqual(request.url?.absoluteString, photoEndpoint)
             let response = HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
             return (response, Data("upstream error".utf8))
         }
@@ -128,8 +130,8 @@ final class GatewayOCRAndKeychainTests: XCTestCase {
         let router500 = OCRServiceRouter(
             localProvider: local,
             strategyProvider: { .gatewayFirst },
-            presetProvider: { .rapidOCR },
-            customURLProvider: { "" },
+            presetProvider: { .custom },
+            customURLProvider: { photoEndpoint },
             tokenProvider: { "tok" },
             session: makeMockSession()
         )
@@ -173,9 +175,10 @@ final class GatewayOCRAndKeychainTests: XCTestCase {
             )!
             return (response, oversizedData)
         }
+        let oversizedEndpoint = "https://ocr.example.com/v1/ocr"
         let oversizedProvider = GatewayOCRProvider(
-            endpointURLString: OCRGatewayPreset.indraDefaultURL,
-            engineKind: .gatewayIndra,
+            endpointURLString: oversizedEndpoint,
+            engineKind: .gatewayCustom,
             gatewayToken: "tok",
             session: makeMockSession()
         )
@@ -188,8 +191,8 @@ final class GatewayOCRAndKeychainTests: XCTestCase {
         let routerOversized = OCRServiceRouter(
             localProvider: local,
             strategyProvider: { .gatewayFirst },
-            presetProvider: { .indra },
-            customURLProvider: { "" },
+            presetProvider: { .custom },
+            customURLProvider: { oversizedEndpoint },
             tokenProvider: { "tok" },
             session: makeMockSession()
         )

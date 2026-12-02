@@ -151,93 +151,87 @@ struct OpenAITTSVoiceOption: Identifiable, Hashable, Sendable {
 }
 
 enum OpenAITTSPreset: String, CaseIterable, Identifiable, Sendable {
-    case edgeTTS
-    case audio8
+    case openai
+    case localGateway
     case custom
 
-    static let edgeTTSBaseURL = "https://gw.ause.cc/tts/v1"
-    static let audio8BaseURL = "https://gw.ause.cc/tts-audio8-oai/v1"
+    static let openAIBaseURL = "https://api.openai.com/v1"
+    static let localGatewayBaseURL = "http://127.0.0.1:8880/v1"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .edgeTTS: "gw.ause.cc Edge-TTS"
-        case .audio8: "gw.ause.cc Audio8"
+        case .openai: "OpenAI TTS"
+        case .localGateway: String(localized: "本地兼容网关 (Kokoro / Edge-TTS)")
         case .custom: String(localized: "自定义")
         }
     }
 
     var baseURL: String? {
         switch self {
-        case .edgeTTS: Self.edgeTTSBaseURL
-        case .audio8: Self.audio8BaseURL
+        case .openai: Self.openAIBaseURL
+        case .localGateway: Self.localGatewayBaseURL
         case .custom: nil
         }
     }
 
     var suggestedVoice: String? {
         switch self {
-        case .edgeTTS: "yunxi"
-        case .audio8: "zh_default"
+        case .openai: "coral"
+        case .localGateway: "alloy"
         case .custom: nil
         }
     }
 
     var suggestedModels: [String] {
         switch self {
-        case .edgeTTS:
-            ["tts-1", "tts-1-hd"]
-        case .audio8:
-            ["tts-1", "tts-1-hd"]
+        case .openai:
+            ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
+        case .localGateway:
+            ["kokoro", "tts-1"]
         case .custom:
-            ["tts-1", "tts-1-hd", "gpt-4o-mini-tts"]
+            ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
         }
     }
 
+    private static let openAIStandardVoices: [OpenAITTSVoiceOption] = [
+        OpenAITTSVoiceOption(id: "alloy", displayName: "Alloy", detail: "中性均衡 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "ash", displayName: "Ash", detail: "沉稳男声 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "ballad", displayName: "Ballad", detail: "柔和叙事 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "coral", displayName: "Coral", detail: "清晰明快 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "echo", displayName: "Echo", detail: "低沉男声 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "fable", displayName: "Fable", detail: "英式叙事 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "nova", displayName: "Nova", detail: "自然女声 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "onyx", displayName: "Onyx", detail: "浑厚男声 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "sage", displayName: "Sage", detail: "知性冷静 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "shimmer", displayName: "Shimmer", detail: "轻柔女声 · OpenAI 标准"),
+        OpenAITTSVoiceOption(id: "verse", displayName: "Verse", detail: "生动朗读 · OpenAI 标准"),
+    ]
+
     var suggestedVoices: [OpenAITTSVoiceOption] {
         switch self {
-        case .edgeTTS:
+        case .openai, .custom:
+            Self.openAIStandardVoices
+        case .localGateway:
             [
-                OpenAITTSVoiceOption(id: "yunxi", displayName: "云希 (yunxi)", detail: "中文男声 · 自然流畅"),
-                OpenAITTSVoiceOption(id: "xiaoxiao", displayName: "晓晓 (xiaoxiao)", detail: "中文女声 · 温暖清晰"),
-                OpenAITTSVoiceOption(id: "yunyang", displayName: "云扬 (yunyang)", detail: "中文男声 · 播音新闻"),
-                OpenAITTSVoiceOption(id: "xiaoyi", displayName: "晓伊 (xiaoyi)", detail: "中文女声 · 活泼轻快"),
-                OpenAITTSVoiceOption(id: "jenny", displayName: "Jenny (jenny)", detail: "美式英语女声"),
-                OpenAITTSVoiceOption(id: "guy", displayName: "Guy (guy)", detail: "美式英语男声"),
-                OpenAITTSVoiceOption(id: "aria", displayName: "Aria (aria)", detail: "美式英语女声 · 表现力"),
-                OpenAITTSVoiceOption(id: "nanami", displayName: "Nanami (nanami)", detail: "日语女声"),
-            ]
-        case .audio8:
-            [
-                OpenAITTSVoiceOption(id: "zh_default", displayName: "中文默认 (zh_default)", detail: "Audio8 中文推荐"),
-                OpenAITTSVoiceOption(id: "en_default", displayName: "英文默认 (en_default)", detail: "Audio8 英文推荐"),
-                OpenAITTSVoiceOption(id: "alloy", displayName: "Alloy (alloy)", detail: "OpenAI 兼容别名"),
-                OpenAITTSVoiceOption(id: "nova", displayName: "Nova (nova)", detail: "OpenAI 兼容别名"),
-            ]
-        case .custom:
-            [
-                OpenAITTSVoiceOption(id: "alloy", displayName: "Alloy", detail: "中性均衡 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "ash", displayName: "Ash", detail: "沉稳男声 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "ballad", displayName: "Ballad", detail: "柔和叙事 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "coral", displayName: "Coral", detail: "清晰明快 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "echo", displayName: "Echo", detail: "低沉男声 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "fable", displayName: "Fable", detail: "英式叙事 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "nova", displayName: "Nova", detail: "自然女声 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "onyx", displayName: "Onyx", detail: "浑厚男声 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "sage", displayName: "Sage", detail: "知性冷静 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "shimmer", displayName: "Shimmer", detail: "轻柔女声 · OpenAI 标准"),
-                OpenAITTSVoiceOption(id: "verse", displayName: "Verse", detail: "生动朗读 · OpenAI 标准"),
+                OpenAITTSVoiceOption(id: "alloy", displayName: "Alloy", detail: "通用默认 · 兼容别名"),
+                OpenAITTSVoiceOption(id: "coral", displayName: "Coral", detail: "清晰明快 · 兼容别名"),
+                OpenAITTSVoiceOption(id: "nova", displayName: "Nova", detail: "自然女声 · 兼容别名"),
+                OpenAITTSVoiceOption(id: "shimmer", displayName: "Shimmer", detail: "轻柔女声 · 兼容别名"),
+                OpenAITTSVoiceOption(id: "echo", displayName: "Echo", detail: "低沉男声 · 兼容别名"),
+                OpenAITTSVoiceOption(id: "yunxi", displayName: "云希 (yunxi)", detail: "Edge-TTS 中文男声"),
+                OpenAITTSVoiceOption(id: "xiaoxiao", displayName: "晓晓 (xiaoxiao)", detail: "Edge-TTS 中文女声"),
             ]
         }
     }
 
     var guideDescription: String {
         switch self {
-        case .edgeTTS:
-            String(localized: "Edge-TTS 兼容网关：填写 Key 后可点「拉取模型与音色」同步网关实时列表，也支持短别名（yunxi / xiaoxiao）或完整 Azure 音色名。")
-        case .audio8:
-            String(localized: "Audio8 语音网关：填写 Key 后可点「拉取模型与音色」获取该网关可用模型与音色清单。")
+        case .openai:
+            String(localized: "OpenAI 官方语音接口：填写 API Key 后可使用 gpt-4o-mini-tts / tts-1，支持点击「拉取模型与音色」同步列表。")
+        case .localGateway:
+            String(localized: "本地 OpenAI 兼容语音服务（如 Kokoro-FastAPI / OpenAI-Edge-TTS）：本机直连零外发，点击「拉取模型与音色」探测可用列表。")
         case .custom:
             String(localized: "支持任意 OpenAI / OneAPI / Kokoro / CosyVoice 兼容网关：点击「拉取模型与音色」将自动探测 /models 与 /audio/voices（或 /voices）。")
         }
@@ -247,11 +241,11 @@ enum OpenAITTSPreset: String, CaseIterable, Identifiable, Sendable {
         let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .lowercased()
-        if trimmed == edgeTTSBaseURL.lowercased() {
-            return .edgeTTS
+        if trimmed == openAIBaseURL.lowercased() {
+            return .openai
         }
-        if trimmed == audio8BaseURL.lowercased() {
-            return .audio8
+        if trimmed == localGatewayBaseURL.lowercased() {
+            return .localGateway
         }
         return .custom
     }
@@ -1681,7 +1675,7 @@ struct OpenAICompatibleTTSSettingsView: View {
                         }
                     }
                 }
-                TextField("https://gw.ause.cc/tts/v1 或 http://100.64.0.15:18090/v1", text: $baseURL)
+                TextField("https://api.openai.com/v1 或 http://127.0.0.1:8880/v1", text: $baseURL)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
 
@@ -2003,11 +1997,11 @@ struct OpenAICompatibleTTSSettingsView: View {
             }
             baseURL = presetURL
             if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                model = "tts-1"
+                model = preset.suggestedModels.first ?? "tts-1"
             }
             if let suggested = preset.suggestedVoice {
                 let currentVoice = voice.trimmingCharacters(in: .whitespacesAndNewlines)
-                if currentVoice.isEmpty || currentVoice == "alloy" || currentVoice == "yunxi" || currentVoice == "zh_default" {
+                if currentVoice.isEmpty || currentVoice == "alloy" || currentVoice == "coral" || currentVoice == "yunxi" {
                     voice = suggested
                 }
             }

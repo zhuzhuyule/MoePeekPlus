@@ -445,7 +445,7 @@ extension Defaults.Keys {
 
     // Phase 2 Self-Hosted OCR Gateway (HQ-89)
     static let ocrRoutingStrategy = Key<OCRRoutingStrategy>("ocrRoutingStrategy", default: .appleVisionOnly)
-    static let ocrGatewayPreset = Key<OCRGatewayPreset>("ocrGatewayPreset", default: .indra)
+    static let ocrGatewayPreset = Key<OCRGatewayPreset>("ocrGatewayPreset", default: .custom)
     static let ocrGatewayCustomURL = Key<String>("ocrGatewayCustomURL", default: "")
 
     // Popup panel last dragged position (used when popupRememberPosition is enabled).

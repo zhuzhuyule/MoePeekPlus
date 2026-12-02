@@ -193,13 +193,13 @@ enum ProviderEndpointURL {
     }
 
     /// Returns `true` when the URL targets a non-loopback private/LAN/Tailscale/`.local` endpoint
-    /// or known self-hosted gateways (`gw.ause.cc`, `llm.ause.cc`).
+    /// (RFC1918 LAN, Tailscale CGNAT `100.64.0.0/10`, `0.0.0.0`, or `.local`).
     static func isSelfHostedOrPrivateEndpoint(_ raw: String) -> Bool {
-        guard let host = normalizedHost(raw) else { return false }
+        guard normalizedHost(raw) != nil else { return false }
         if isLoopbackHost(raw) {
             return false
         }
-        return host == "gw.ause.cc" || host == "llm.ause.cc" || isLocalOrPrivateNetwork(raw)
+        return isLocalOrPrivateNetwork(raw)
     }
 
     /// Returns true if the URL targets localhost, loopback, `.local`, RFC1918 LAN, or Tailscale CGNAT (`100.64.0.0/10`).

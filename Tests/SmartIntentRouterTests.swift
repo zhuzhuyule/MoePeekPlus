@@ -226,8 +226,8 @@ struct SmartIntentRouterTests {
         #expect(hexItems.contains(.hexColor(raw: "#2563EB", normalizedHex: "#2563EB", red: 37, green: 99, blue: 235)))
         #expect(hexItems.contains(.hexColor(raw: "#0f8", normalizedHex: "#00FF88", red: 0, green: 255, blue: 136)))
 
-        let urlItems = LocalMicroDataDetector.detect(in: "Docs: https://gw.ause.cc/ocr/v1/ocr, check it!")
-        #expect(urlItems.contains(.url(raw: "https://gw.ause.cc/ocr/v1/ocr", normalizedURL: "https://gw.ause.cc/ocr/v1/ocr")))
+        let urlItems = LocalMicroDataDetector.detect(in: "Docs: https://ocr.example.com/v1/ocr, check it!")
+        #expect(urlItems.contains(.url(raw: "https://ocr.example.com/v1/ocr", normalizedURL: "https://ocr.example.com/v1/ocr")))
 
         let pathItems = LocalMicroDataDetector.detect(in: "Log saved at /Users/zac/logs/app.log and ~/Library/Preferences/test.plist")
         #expect(pathItems.contains(where: {

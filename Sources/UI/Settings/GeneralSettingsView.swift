@@ -52,8 +52,6 @@ struct GeneralSettingsView: View {
     enum OCREngineSelection: String, CaseIterable, Identifiable, Sendable {
         case appleVision
         case vlmModel
-        case indra
-        case rapidOCR
         case custom
 
         var id: String { rawValue }
@@ -62,24 +60,18 @@ struct GeneralSettingsView: View {
             switch self {
             case .appleVision: String(localized: "Apple Vision（本机默认）")
             case .vlmModel: String(localized: "自定义视觉模型（VLM OCR）")
-            case .indra: String(localized: "Indra OCR（gw.ause.cc）")
-            case .rapidOCR: String(localized: "RapidOCR（gw.ause.cc）")
             case .custom: String(localized: "自定义 OCR 网关")
             }
         }
 
-        static func resolve(strategy: OCRRoutingStrategy, preset: OCRGatewayPreset) -> OCREngineSelection {
+        static func resolve(strategy: OCRRoutingStrategy, preset _: OCRGatewayPreset) -> OCREngineSelection {
             switch strategy {
             case .appleVisionOnly:
                 return .appleVision
             case .vlmFirst:
                 return .vlmModel
             case .gatewayFirst:
-                switch preset {
-                case .indra: return .indra
-                case .rapidOCR: return .rapidOCR
-                case .custom: return .custom
-                }
+                return .custom
             }
         }
 
@@ -87,8 +79,6 @@ struct GeneralSettingsView: View {
             switch self {
             case .appleVision: (.appleVisionOnly, nil)
             case .vlmModel: (.vlmFirst, nil)
-            case .indra: (.gatewayFirst, .indra)
-            case .rapidOCR: (.gatewayFirst, .rapidOCR)
             case .custom: (.gatewayFirst, .custom)
             }
         }
@@ -376,6 +366,21 @@ struct GeneralSettingsView: View {
                 switch ocrRoutingStrategy {
                 case .gatewayFirst:
                     VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text("自定义 Endpoint URL")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Spacer()
+                            if !ocrGatewayCustomURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                PrivacyBadgeView(kind: PrivacyBadgeKind.forEndpointURL(ocrGatewayCustomURL))
+                            }
+                        }
+                        TextField("http://127.0.0.1:8000/ocr 或 https://ocr.example.com/v1/ocr", text: $ocrGatewayCustomURL)
+                            .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled()
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
                         Text("网关 Token（Keychain）")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(LightThemeTokens.textPrimary)
@@ -397,36 +402,8 @@ struct GeneralSettingsView: View {
                     SettingsLightDivider()
 
                     DisclosureGroup(isExpanded: $isOCRAdvancedExpanded) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            if ocrGatewayPreset == .custom {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text("自定义 Endpoint URL")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(LightThemeTokens.textPrimary)
-                                        Spacer()
-                                        if !ocrGatewayCustomURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                            PrivacyBadgeView(kind: PrivacyBadgeKind.forEndpointURL(ocrGatewayCustomURL))
-                                        }
-                                    }
-                                    TextField("http://127.0.0.1:8000/ocr", text: $ocrGatewayCustomURL)
-                                        .textFieldStyle(.roundedBorder)
-                                        .autocorrectionDisabled()
-                                }
-                            } else if let presetURL = ocrGatewayPreset.defaultEndpointURLString {
-                                HStack(spacing: 8) {
-                                    Text("当前预设接口地址")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(LightThemeTokens.textPrimary)
-                                    Spacer()
-                                    Text(presetURL)
-                                        .font(.system(.caption, design: .monospaced))
-                                        .foregroundStyle(LightThemeTokens.textSecondary)
-                                        .textSelection(.enabled)
-                                }
-                            }
-
-                            Text("若网关超时或返回错误，将自动无缝回退至本机 Apple Vision 并给出轻提示。")
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("支持接收 multipart/form-data（字段名 file）的任意自建 OCR 接口；若网关超时、未配置或返回错误，将自动无缝回退至本机 Apple Vision 并给出轻提示。")
                                 .font(.system(size: 11))
                                 .foregroundStyle(LightThemeTokens.textSecondary)
                         }

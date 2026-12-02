@@ -371,7 +371,7 @@ struct Phase25DynamicCapsuleTests {
         #expect(cleanedBili?.removedCount == 1)
 
         #expect(LocalMicroDataDetector.detectAllURLs(in: "MoePeekPlus.app build.sh libfoo.so icon.ai").isEmpty)
-        #expect(LocalMicroDataDetector.detectAllURLs(in: "gw.ause.cc").map(\.absoluteString) == ["https://gw.ause.cc"])
+        #expect(LocalMicroDataDetector.detectAllURLs(in: "api.example.cc").map(\.absoluteString) == ["https://api.example.cc"])
         #expect(LocalMicroDataDetector.evaluateSimpleMath("0 * -1")?.formattedResult == "0")
 
         let encodedRes = SmartTrailingResolver.resolve(for: "%E4%B8%AD%E6%96%87")
@@ -937,7 +937,7 @@ struct Phase25DynamicCapsuleTests {
         #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "http://peek.example.com/api")!) == false)
         #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "https://127.0.0.1/api")!) == false)
         #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "https://192.168.1.10/api")!) == false)
-        #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "https://100.64.0.15/api")!) == false)
+        #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "https://100.64.0.2/api")!) == false)
         #expect(OfficialConfigProvisioner.isAllowedProvisioningURL(URL(string: "https://peek.example.com/api/v1/provision")!) == true)
 
         // 4. Local JSON manifest validation rejects plaintext LLM baseURL
@@ -2100,5 +2100,60 @@ struct KISSAndOCRUpgradeTests {
             // With "×3" suppressed during active OCR special action, width must match single-lens bar
             #expect(abs(multiHost.fittingSize.width - singleHost.fittingSize.width) <= 0.5)
         }
+    }
+
+    @Test func openSourceSanitizationGuardHasZeroPrivateGatewaysInDefaultsPresetsAndClassification() throws {
+        // Construct forbidden private host fragments dynamically so the repo contains zero raw literals.
+        let forbiddenHosts = [
+            "gw." + "ause.cc",
+            "llm." + "ause.cc",
+            "100.64." + "0.15",
+        ]
+
+        // 1. OCR defaults & presets have zero private gateways and preserve Codable backward compatibility
+        #expect(Defaults.Keys.ocrGatewayPreset.defaultValue == .custom)
+        for preset in OCRGatewayPreset.allCases {
+            #expect(preset.defaultEndpointURLString == nil)
+            for forbidden in forbiddenHosts {
+                #expect(!preset.displayName.localizedCaseInsensitiveContains(forbidden))
+            }
+        }
+        let decodedIndra = try JSONDecoder().decode(OCRGatewayPreset.self, from: Data(#""indra""#.utf8))
+        let decodedRapid = try JSONDecoder().decode(OCRGatewayPreset.self, from: Data(#""rapidOCR""#.utf8))
+        #expect(decodedIndra == .indra)
+        #expect(decodedRapid == .rapidOCR)
+        #expect(decodedIndra.defaultEndpointURLString == nil)
+        #expect(decodedRapid.defaultEndpointURLString == nil)
+        #expect(GeneralSettingsView.OCREngineSelection.allCases == [.appleVision, .vlmModel, .custom])
+        #expect(GeneralSettingsView.OCREngineSelection.resolve(strategy: .gatewayFirst, preset: decodedIndra) == .custom)
+        #expect(GeneralSettingsView.OCREngineSelection.resolve(strategy: .gatewayFirst, preset: decodedRapid) == .custom)
+
+        // 2. OpenAI-compatible TTS presets use only clean public / loopback endpoints
+        #expect(OpenAITTSPreset.allCases == [.openai, .localGateway, .custom])
+        #expect(OpenAITTSPreset.openai.baseURL == "https://api.openai.com/v1")
+        #expect(OpenAITTSPreset.openai.suggestedVoice == "coral")
+        #expect(OpenAITTSPreset.openai.suggestedModels == ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"])
+        #expect(OpenAITTSPreset.localGateway.baseURL == "http://127.0.0.1:8880/v1")
+        #expect(OpenAITTSPreset.localGateway.suggestedVoice == "alloy")
+        #expect(OpenAITTSPreset.localGateway.suggestedModels == ["kokoro", "tts-1"])
+        #expect(OpenAITTSPreset.custom.baseURL == nil)
+        #expect(OpenAITTSPreset.matching(baseURL: "https://api.openai.com/v1/") == .openai)
+        #expect(OpenAITTSPreset.matching(baseURL: "http://127.0.0.1:8880/v1") == .localGateway)
+        for preset in OpenAITTSPreset.allCases {
+            for forbidden in forbiddenHosts {
+                #expect(!preset.label.localizedCaseInsensitiveContains(forbidden))
+                #expect(!(preset.baseURL ?? "").localizedCaseInsensitiveContains(forbidden))
+                #expect(!preset.guideDescription.localizedCaseInsensitiveContains(forbidden))
+            }
+        }
+
+        // 3. ProviderEndpointURL classifies strictly by network locality (no hardcoded domains)
+        let privateHostA = "https://" + forbiddenHosts[0] + "/v1"
+        let privateHostB = "https://" + forbiddenHosts[1] + "/v1"
+        #expect(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint(privateHostA) == false)
+        #expect(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint(privateHostB) == false)
+        #expect(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://192.168.1.10:8000/v1") == true)
+        #expect(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://100.64.0.2:8080/v1") == true)
+        #expect(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://127.0.0.1:8000/v1") == false)
     }
 }

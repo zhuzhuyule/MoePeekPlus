@@ -254,7 +254,7 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
         {
           "id": "custom_legacy_v1",
           "name": "Legacy Gateway",
-          "defaultBaseURL": "https://llm.ause.cc/v1",
+          "defaultBaseURL": "https://llm.example.com/v1",
           "defaultModel": "xop35qwen2b"
         }
         """.data(using: .utf8)!
@@ -267,7 +267,7 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
         // New JSON with `supportsVision: true` round-trips cleanly
         let modern = CustomProviderDefinition(
             name: "Self-Hosted VLM",
-            defaultBaseURL: "https://llm.ause.cc/v1",
+            defaultBaseURL: "https://llm.example.com/v1",
             defaultModel: "xop35qwen2b",
             supportsVision: true
         )
@@ -303,8 +303,8 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
     @MainActor
     func testExplicitVLMToggleAllowsCustomAliasAndRejectsLocalCLIUnconditionally() {
         let customDef = CustomProviderDefinition(
-            name: "Ause VLM",
-            defaultBaseURL: "https://llm.ause.cc/v1",
+            name: "Example VLM",
+            defaultBaseURL: "https://llm.example.com/v1",
             defaultModel: "xop35qwen2b",
             supportsVision: false
         )
@@ -363,7 +363,7 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
             modelOverride: "gpt-4o",
             endpointOverride: ParallelEndpointOverride(
                 entryID: UUID(),
-                baseURL: "https://llm.ause.cc/v1",
+                baseURL: "https://llm.example.com/v1",
                 apiKeyAccount: "test-acct",
                 providerKind: .openAICompatible
             ),
@@ -389,8 +389,8 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
     @MainActor
     func testModelTierRouterResolveVisionCoversExplicitCustomIndependentEndpointAutoFallbackAndBlocksLocalCLI() throws {
         let customDef = CustomProviderDefinition(
-            name: "Ause VLM",
-            defaultBaseURL: "https://llm.ause.cc/v1",
+            name: "Example VLM",
+            defaultBaseURL: "https://llm.example.com/v1",
             defaultModel: "xop35qwen2b",
             supportsVision: true
         )
@@ -447,14 +447,14 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
         let indepTarget = ModelRouteTarget(
             providerID: ModelRouteTarget.customVisionEndpointProviderID,
             modelOverride: "xop35qwen2b",
-            customBaseURL: "https://llm.ause.cc/v1",
+            customBaseURL: "https://llm.example.com/v1",
             customProviderKind: .openAICompatible,
-            customDisplayName: "自建 Ause 视觉接口"
+            customDisplayName: "自建视觉接口"
         )
         let indepRes = ModelTierRouter.resolveVision(config: ModelTierConfig(vision: indepTarget), in: registry)
         let indepSlot = try XCTUnwrap(indepRes.provider as? ModelSlotProvider)
         XCTAssertEqual(indepSlot.endpointOverride?.apiKeyAccount, KeychainSecretStore.visionRouteAPIKeyAccount)
-        XCTAssertEqual(indepSlot.endpointOverride?.baseURL, "https://llm.ause.cc/v1")
+        XCTAssertEqual(indepSlot.endpointOverride?.baseURL, "https://llm.example.com/v1")
         XCTAssertTrue(indepSlot.explicitVisionEnabled)
         XCTAssertTrue(VisionCapabilityChecker.supportsVision(provider: indepSlot, modelID: "xop35qwen2b"))
         XCTAssertNil(UserDefaults.standard.string(forKey: KeychainSecretStore.visionRouteAPIKeyAccount), "Vision route secret must never be stored in plaintext UserDefaults")
@@ -711,13 +711,14 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
     }
 
     func testPrivacyBadgeAndSelfHostedEndpointClassificationAndOCREngineSelectionMapping() {
-        // Endpoint classification including self-hosted llm.ause.cc & private LAN (non-loopback)
-        XCTAssertTrue(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("https://llm.ause.cc/v1"))
-        XCTAssertTrue(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("https://gw.ause.cc/ocr"))
+        // Endpoint classification strictly by network locality (private LAN / Tailscale CGNAT / .local vs loopback vs public)
         XCTAssertTrue(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://192.168.1.50:8080/v1"))
+        XCTAssertTrue(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://100.64.0.2:8080/v1"))
+        XCTAssertTrue(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://studio.local:8080/v1"))
         XCTAssertTrue(ProviderEndpointURL.isLoopbackHost("http://127.0.0.1:11434/v1"))
         XCTAssertFalse(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("http://127.0.0.1:11434/v1"))
         XCTAssertFalse(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("https://api.openai.com/v1"))
+        XCTAssertFalse(ProviderEndpointURL.isSelfHostedOrPrivateEndpoint("https://llm.example.com/v1"))
 
         // PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL:)
         XCTAssertEqual(
@@ -725,7 +726,11 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
             .localModel
         )
         XCTAssertEqual(
-            PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL: "https://llm.ause.cc/v1"),
+            PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL: "http://192.168.1.50:8000/v1"),
+            .selfHostedGateway(label: String(localized: "自有网关 · VLM"))
+        )
+        XCTAssertEqual(
+            PrivacyBadgeKind.forOCREngine(.vlmModel, endpointURL: "http://100.64.0.2:8080/v1"),
             .selfHostedGateway(label: String(localized: "自有网关 · VLM"))
         )
         XCTAssertEqual(
@@ -1214,20 +1219,20 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
             "gpt-4o"
         )
 
-        // PHASE4-P2-02: Unified VLM privacy badge for self-hosted llm.ause.cc without altering forProvider(..., isVLMDirect: true)
-        let auseProvider = OpenAICompatibleProvider(
-            id: "custom_ause_badge_test",
-            displayName: "Ause LLM",
-            defaultBaseURL: "https://llm.ause.cc/v1",
+        // PHASE4-P2-02: Unified VLM privacy badge for private LAN self-hosted gateway without altering forProvider(..., isVLMDirect: true)
+        let selfHostedProvider = OpenAICompatibleProvider(
+            id: "custom_selfhosted_badge_test",
+            displayName: "Self-Hosted LLM",
+            defaultBaseURL: "http://192.168.1.50:8000/v1",
             defaultModel: "xop35qwen2b"
         )
         let unifiedBadge = PrivacyBadgeKind.forOCREngine(
             .vlmModel,
-            endpointURL: PrivacyBadgeKind.endpointURL(for: auseProvider)
+            endpointURL: PrivacyBadgeKind.endpointURL(for: selfHostedProvider)
         )
         XCTAssertEqual(unifiedBadge, .selfHostedGateway(label: String(localized: "自有网关 · VLM")))
         // Existing forProvider(..., isVLMDirect: true) contract remains untouched
-        XCTAssertEqual(PrivacyBadgeKind.forProvider(auseProvider, isVLMDirect: true), .vlmImageOutbound)
+        XCTAssertEqual(PrivacyBadgeKind.forProvider(selfHostedProvider, isVLMDirect: true), .vlmImageOutbound)
     }
 
     @MainActor
@@ -1471,7 +1476,7 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
         )
         XCTAssertEqual(
             PureOCRDisplayPolicy.outboundPrivacyBadgeKind(
-                for: OCRResult(text: "Self-hosted VLM", engine: .vlmModel, durationMs: 200, endpointURL: "https://llm.ause.cc/v1")
+                for: OCRResult(text: "Self-hosted VLM", engine: .vlmModel, durationMs: 200, endpointURL: "http://100.64.0.2:8080/v1")
             ),
             .selfHostedGateway(label: String(localized: "自有网关 · VLM"))
         )

@@ -342,7 +342,7 @@ enum LocalMicroDataDetector {
     ]
 
     /// TLDs that commonly collide with filenames (`.app`, `.sh`, `.so`, `.ai`, `.cc`, `.run`, `.pro`, `.im`, `.page`).
-    /// Only recognized as bare URLs when accompanied by a `/` path, `www.` prefix, or ≥3 domain labels (e.g. `gw.ause.cc`).
+    /// Only recognized as bare URLs when accompanied by a `/` path, `www.` prefix, or ≥3 domain labels (e.g. `api.example.cc`).
     private static let pathOrSubdomainRequiredTLDs: Set<String> = [
         "app", "sh", "so", "ai", "cc", "run", "pro", "im", "page",
     ]

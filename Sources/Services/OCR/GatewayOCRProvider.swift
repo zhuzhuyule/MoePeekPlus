@@ -16,29 +16,22 @@ enum OCRRoutingStrategy: String, CaseIterable, Codable, Sendable, Defaults.Seria
     }
 }
 
-/// Built-in presets for self-hosted OCR gateways (HQ-89) plus custom HTTP/HTTPS endpoint support.
+/// Built-in presets for self-hosted OCR gateways plus custom HTTP/HTTPS endpoint support.
+/// Legacy cases (`indra`, `rapidOCR`) are preserved for Codable backward compatibility and fall back to custom URL.
 enum OCRGatewayPreset: String, CaseIterable, Codable, Sendable, Defaults.Serializable {
     case indra
     case rapidOCR
     case custom
 
-    static let indraDefaultURL = "https://gw.ause.cc/ocr/v1/ocr"
-    static let rapidOCRDefaultURL = "https://gw.ause.cc/ocr-photo/v1/ocr/photo"
-
     var displayName: String {
         switch self {
-        case .indra: String(localized: "Indra 文档 OCR (gw.ause.cc)")
-        case .rapidOCR: String(localized: "RapidOCR 拍照 OCR (gw.ause.cc)")
-        case .custom: String(localized: "自定义 OCR 网关 URL")
+        case .indra, .rapidOCR, .custom:
+            String(localized: "自定义 OCR 网关 URL")
         }
     }
 
     var defaultEndpointURLString: String? {
-        switch self {
-        case .indra: Self.indraDefaultURL
-        case .rapidOCR: Self.rapidOCRDefaultURL
-        case .custom: nil
-        }
+        nil
     }
 
     var engineKind: OCREngineKind {

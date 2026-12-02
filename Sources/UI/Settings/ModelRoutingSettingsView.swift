@@ -408,7 +408,7 @@ struct ModelRoutingSettingsView: View {
                 .foregroundStyle(LightThemeTokens.textPrimary)
                 .frame(width: 72, alignment: .leading)
 
-            TextField("https://llm.ause.cc/v1 或 http://127.0.0.1:11434/v1", text: baseURLBinding)
+            TextField("https://api.openai.com/v1 或 http://127.0.0.1:11434/v1", text: baseURLBinding)
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
         }

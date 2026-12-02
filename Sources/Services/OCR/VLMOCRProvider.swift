@@ -16,7 +16,7 @@ enum VLMOCRError: LocalizedError, Sendable, Equatable {
 }
 
 /// Pure OCR provider backed by the user's configured Vision / VLM model
-/// (custom OpenAI-compatible gateway, self-hosted `llm.ause.cc`, Ollama/LM Studio, or cloud VLM).
+/// (custom OpenAI-compatible gateway, self-hosted `gateway.example.com`, Ollama/LM Studio, or cloud VLM).
 /// Strictly blocks `.localCLI` (ACP) providers before sending any image bytes.
 struct VLMOCRProvider: OCRProvider {
     typealias VisionProviderResolver = @MainActor @Sendable () -> (any TranslationProvider)?
