@@ -47,19 +47,12 @@ private final class TriggerCapsuleContainerView: NSView {
     }
 }
 
-/// Borderless non-activating panel that can become key ONLY when explicitly clicked open,
-/// allowing local key monitors to swallow `1–8` / `↑↓` / `Enter` / `Esc` without leaking keystrokes
-/// into the frontmost application — while suppressing AppKit's automatic button first-responder
-/// selection so no blue focus ring ever appears on menu rows.
-private final class MoreMenuKeyablePanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-
-    override func becomeKey() {
-        super.becomeKey()
-        if firstResponder !== self {
-            makeFirstResponder(nil)
-        }
-    }
+/// Borderless, strictly non-activating and non-key floating panel (matching `TriggerIconPanel`).
+/// Because it can never become key, AppKit/SwiftUI can never draw a system focus ring on menu rows
+/// or steal focus / cause flicker in the frontmost application.
+private final class MoreMenuPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
 
 // MARK: - TriggerIconController
@@ -372,10 +365,8 @@ final class TriggerIconController: NSObject {
             if isMoreMenuClickLocked {
                 closeMoreMenu()
             } else {
+                // Simply lock the already-open menu in place: zero focus change, zero UI mutation, zero flicker.
                 isMoreMenuClickLocked = true
-                moreMenuViewModel?.showsShortcutBadges = true
-                moreMenuPanel?.makeKey()
-                moreMenuPanel?.makeFirstResponder(nil)
             }
         } else {
             openMoreMenu(clickLocked: true)
@@ -393,7 +384,7 @@ final class TriggerIconController: NSObject {
         let menuVM = SmartMoreMenuViewModel(
             resolution: viewModel.smartResolution,
             highlightedIndex: nil,
-            showsShortcutBadges: clickLocked
+            showsShortcutBadges: false
         )
         moreMenuViewModel = menuVM
         isMoreMenuClickLocked = clickLocked
@@ -411,19 +402,42 @@ final class TriggerIconController: NSObject {
             self?.executeSmartAction(action)
         }
 
-        let hosting = NSHostingView(rootView: menuView)
-        hosting.layoutSubtreeIfNeeded()
-        let fitting = hosting.fittingSize
-        let panelSize = NSSize(
-            width: max(260, ceil(fitting.width)),
-            height: max(48, ceil(fitting.height))
+        let shadowPad: CGFloat = 4
+        let initialSize = NSSize(width: 264, height: 120)
+        let menuPanel = MoreMenuPanel(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
         )
+        menuPanel.isOpaque = false
+        menuPanel.backgroundColor = .clear
+        menuPanel.hasShadow = false
+        menuPanel.level = .floating
+        menuPanel.hidesOnDeactivate = false
+        menuPanel.isMovableByWindowBackground = false
+        menuPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        LightThemeTokens.applySystemAppearance(to: menuPanel)
 
-        let container = TriggerCapsuleContainerView(frame: NSRect(origin: .zero, size: panelSize))
+        let container = TriggerCapsuleContainerView(frame: NSRect(origin: .zero, size: initialSize))
+        let hosting = NSHostingView(rootView: menuView)
         hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
         hosting.frame = container.bounds
         container.addSubview(hosting)
+        menuPanel.contentView = container
+
+        // Measure AFTER attaching to the panel so Retina backing scale & font metrics are exact,
+        // preventing any subpixel clipping of the top/bottom HD patch borders.
+        hosting.layoutSubtreeIfNeeded()
+        let fitting = hosting.fittingSize
+        let panelSize = NSSize(
+            width: max(256 + shadowPad * 2, ceil(fitting.width)),
+            height: max(48 + shadowPad * 2, ceil(fitting.height))
+        )
+        menuPanel.setContentSize(panelSize)
+        container.frame = NSRect(origin: .zero, size: panelSize)
+        hosting.frame = container.bounds
 
         container.onMouseEntered = { [weak self] in
             guard let self else { return }
@@ -440,25 +454,8 @@ final class TriggerIconController: NSObject {
             }
         }
 
-        let menuPanel = MoreMenuKeyablePanel(
-            contentRect: NSRect(origin: .zero, size: panelSize),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        menuPanel.isOpaque = false
-        menuPanel.backgroundColor = .clear
-        menuPanel.hasShadow = false
-        menuPanel.level = .floating
-        menuPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        menuPanel.autorecalculatesKeyViewLoop = false
-        menuPanel.initialFirstResponder = nil
-        LightThemeTokens.applySystemAppearance(to: menuPanel)
-        menuPanel.contentView = container
-
         // Position tightly anchored below (or above) the trailing edge of the capsule;
         // on compact screens where clamping would overlap the capsule vertically, place beside the capsule instead.
-        let shadowPad: CGFloat = 2
         let capsuleVisualRect = capsulePanel.frame.insetBy(
             dx: TriggerCapsuleMetrics.shadowPadding,
             dy: TriggerCapsuleMetrics.shadowPadding
@@ -500,10 +497,6 @@ final class TriggerIconController: NSObject {
         menuPanel.setFrameOrigin(NSPoint(x: visualX - shadowPad, y: visualY - shadowPad))
         menuPanel.alphaValue = 1
         menuPanel.order(.below, relativeTo: capsulePanel.windowNumber)
-        if clickLocked {
-            menuPanel.makeKey()
-            menuPanel.makeFirstResponder(nil)
-        }
 
         moreMenuPanel = menuPanel
         moreMenuContainer = container

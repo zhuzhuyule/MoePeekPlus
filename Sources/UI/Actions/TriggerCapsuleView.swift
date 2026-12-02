@@ -376,7 +376,7 @@ struct TriggerCapsuleView: View {
                 onHoverMoreButton(hovering)
             }
         }
-        .help(String(localized: "更多快捷操作（悬停或点击展开，支持 1–8 快选）"))
+        .help(String(localized: "更多快捷操作（悬停或点击展开）"))
     }
 }
 
@@ -393,7 +393,7 @@ final class SmartMoreMenuViewModel {
     init(
         resolution: SmartTrailingResolution,
         highlightedIndex: Int? = nil,
-        showsShortcutBadges: Bool = true
+        showsShortcutBadges: Bool = false
     ) {
         self.resolution = resolution
         self.highlightedIndex = highlightedIndex
@@ -487,7 +487,7 @@ struct SmartMoreMenuView: View {
     var body: some View {
         if includesShadowPadding {
             menuCard
-                .padding(2)
+                .padding(4)
         } else {
             menuCard
         }
@@ -495,62 +495,56 @@ struct SmartMoreMenuView: View {
 
     private func menuRow(action: SmartTrailingAction, index: Int) -> some View {
         let isHighlighted = viewModel.highlightedIndex == index
-        return Button {
-            guard !isPreview else { return }
-            onSelect(action)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: action.iconSystemName)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
-                    .frame(width: 18)
+        return HStack(spacing: 8) {
+            Image(systemName: action.iconSystemName)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
+                .frame(width: 18)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(action.title)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textPrimary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(action.title)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textPrimary)
+                    .lineLimit(1)
+                if let subtitle = action.subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(LightThemeTokens.textTertiary)
                         .lineLimit(1)
-                    if let subtitle = action.subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(LightThemeTokens.textTertiary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                }
-
-                Spacer(minLength: 6)
-
-                if index < SmartTrailingResolver.maxMoreItems {
-                    Text("\(index + 1)")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(isHighlighted ? LightThemeTokens.activePillBorder.opacity(0.28) : LightThemeTokens.subtleSurface)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(isHighlighted ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder, lineWidth: 0.75)
-                        )
-                        .opacity(viewModel.showsShortcutBadges ? 1 : 0)
-                        .accessibilityHidden(!viewModel.showsShortcutBadges)
+                        .truncationMode(.middle)
                 }
             }
-            .frame(minHeight: 20)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isHighlighted ? LightThemeTokens.activePillBackground : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+            Spacer(minLength: 6)
+
+            if viewModel.showsShortcutBadges, index < SmartTrailingResolver.maxMoreItems {
+                Text("\(index + 1)")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
+                    .frame(width: 18, height: 18)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(isHighlighted ? LightThemeTokens.activePillBorder.opacity(0.28) : LightThemeTokens.subtleSurface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(isHighlighted ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder, lineWidth: 0.75)
+                    )
+            }
         }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .transaction { $0.animation = nil }
+        .frame(minHeight: 20)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6.5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHighlighted ? LightThemeTokens.activePillBackground : Color.clear)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .onTapGesture {
+            guard !isPreview else { return }
+            onSelect(action)
+        }
         .onHover { hovering in
             if hovering {
                 viewModel.highlightedIndex = index
@@ -558,6 +552,7 @@ struct SmartMoreMenuView: View {
                 viewModel.highlightedIndex = nil
             }
         }
+        .transaction { $0.animation = nil }
     }
 }
 
