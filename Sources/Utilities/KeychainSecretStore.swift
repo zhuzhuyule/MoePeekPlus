@@ -220,7 +220,7 @@ final class KeychainSecretStore: @unchecked Sendable {
                     defaults.removeObject(forKey: legacyKey)
                     memoryCache.withLock { $0[account] = legacyValue }
                 } else {
-                    memoryCache.withLock { $0.removeValue(forKey: account) }
+                    _ = memoryCache.withLock { $0.removeValue(forKey: account) }
                 }
                 return legacyValue
             }
@@ -271,7 +271,7 @@ final class KeychainSecretStore: @unchecked Sendable {
                 }
                 memoryCache.withLock { $0[account] = value }
             } else {
-                memoryCache.withLock { $0.removeValue(forKey: account) }
+                _ = memoryCache.withLock { $0.removeValue(forKey: account) }
             }
         }
     }
@@ -313,7 +313,7 @@ final class KeychainSecretStore: @unchecked Sendable {
             defaults.removeObject(forKey: legacyDefaultsKey)
             memoryCache.withLock { $0[account] = legacyValue }
         } else {
-            memoryCache.withLock { $0.removeValue(forKey: account) }
+            _ = memoryCache.withLock { $0.removeValue(forKey: account) }
         }
         return saved
     }

@@ -473,6 +473,32 @@ struct Phase25StatusBarAndURLRoutingTests {
         #expect(lookupOpened == 1)
     }
 
+    @Test func statusBarIconInheritsSystemMenuBarAppearanceAndUsesTemplateImage() {
+        let resolved = StatusBarController.resolveStatusBarImage(style: .filled)
+        #expect(resolved != nil)
+        #expect(resolved?.isTemplate == true)
+
+        let controller = StatusBarController(
+            installStatusItem: true,
+            actions: StatusBarController.Actions(
+                onScreenshotOCR: {},
+                onOpenLookup: {},
+                onTranslateClipboardOnce: {},
+                onToggleClipboardMonitor: {},
+                onOpenHistory: {},
+                onOpenSettings: {},
+                onQuit: {}
+            )
+        )
+        defer { controller.tearDown() }
+
+        // Button must NOT override appearance to .aqua so macOS tints the template icon
+        // white on dark menu bars and black on light menu bars automatically.
+        #expect(controller.testingStatusButtonAppearance == nil)
+        controller.refreshStatusBarIcon()
+        #expect(controller.testingStatusButtonAppearance == nil)
+    }
+
     @Test func appDelegateRoutesMoePeekPlusLookupURLToLookupPopupWithRequestedMode() throws {
         let registry = TranslationProviderRegistry(
             providers: [Phase25MockProvider(id: "mock", displayName: "Mock", responseText: "n. 机缘巧合")],

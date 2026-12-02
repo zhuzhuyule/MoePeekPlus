@@ -14,6 +14,8 @@ final class TTSCoordinator {
     private(set) var playbackState: PlaybackState = .idle
     /// The text currently being spoken, used to scope UI state per-button.
     private(set) var currentText: String?
+    /// Sanitized notice shown when a custom TTS provider fails and falls back to Apple TTS.
+    private(set) var lastFallbackNotice: String?
     private var speakTask: Task<Void, Never>?
     private var activePlaybackProvider: (any TTSProvider)?
     private var speakGeneration: UInt64 = 0
@@ -29,6 +31,7 @@ final class TTSCoordinator {
         speakGeneration &+= 1
         let generation = speakGeneration
         currentText = text
+        lastFallbackNotice = nil
 
         speakTask = Task { [weak self] in
             guard let self else { return }
@@ -52,6 +55,7 @@ final class TTSCoordinator {
                    let apple = registry.provider(withID: AppleTTSProvider.providerID)
                 {
                     print("[TTS] \(provider.displayName) failed: \(sanitizedError), falling back to Apple TTS")
+                    lastFallbackNotice = String(localized: "\(provider.displayName) 请求失败（\(sanitizedError)），已自动回退至 Apple 系统朗读")
                     activePlaybackProvider = apple
                     do {
                         try await performSpeak(apple, text: text, language: language, generation: generation)
@@ -83,6 +87,7 @@ final class TTSCoordinator {
         activePlaybackProvider?.stop()
         activePlaybackProvider = nil
         currentText = nil
+        lastFallbackNotice = nil
         playbackState = .idle
     }
 

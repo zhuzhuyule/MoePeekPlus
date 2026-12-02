@@ -1393,6 +1393,230 @@ final class UXIteration1Tests: XCTestCase {
         XCTAssertNil(OpenAICompatibleTTSProvider.resolvedSpeechURL(from: "http://token@127.0.0.1:8080/v1"))
     }
 
+    func testOpenAITTSDiscoveryURLResolutionAndParsers() {
+        // 1. Discovery URL normalization matches resolvedSpeechURL guardrails
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://gw.ause.cc/tts/v1")?.absoluteString,
+            "https://gw.ause.cc/tts/v1/models"
+        )
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://gw.ause.cc/tts")?.absoluteString,
+            "https://gw.ause.cc/tts/v1/models"
+        )
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://gw.ause.cc/tts/v1/audio/speech")?.absoluteString,
+            "https://gw.ause.cc/tts/v1/models"
+        )
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedModelsURL(from: "http://100.64.0.15:18090/audio/speech")?.absoluteString,
+            "http://100.64.0.15:18090/models"
+        )
+        XCTAssertEqual(
+            OpenAICompatibleTTSProvider.resolvedVoiceDiscoveryURLs(from: "https://gw.ause.cc/tts/v1").map(\.absoluteString),
+            ["https://gw.ause.cc/tts/v1/audio/voices", "https://gw.ause.cc/tts/v1/voices"]
+        )
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedModelsURL(from: "file:///etc/passwd"))
+        XCTAssertNil(OpenAICompatibleTTSProvider.resolvedModelsURL(from: "https://user:pass@gw.ause.cc/tts/v1"))
+        XCTAssertTrue(OpenAICompatibleTTSProvider.resolvedVoiceDiscoveryURLs(from: "https://gw.ause.cc/tts/v1\r\n").isEmpty)
+
+        // 2. Models parser & TTS classifier
+        let mixedModelsJSON = Data(#"{"object":"list","data":[{"id":"gpt-4o"},{"id":"tts-1"},{"id":"tts-1-hd"},{"id":"whisper-1"},{"id":"kokoro-v1"},{"id":"tts-1"}]}"#.utf8)
+        let parsedModels = OpenAICompatibleTTSProvider.parseModelsResponse(mixedModelsJSON)
+        XCTAssertEqual(parsedModels, ["gpt-4o", "kokoro-v1", "tts-1", "tts-1-hd", "whisper-1"])
+        let ttsOnly = parsedModels.filter { OpenAICompatibleTTSProvider.isLikelyTTSModel($0) }
+        XCTAssertEqual(ttsOnly, ["kokoro-v1", "tts-1", "tts-1-hd"])
+
+        // 3. Voices parser supports string array, object array, and dictionary map
+        let objectVoicesJSON = Data(#"{"voices":[{"ShortName":"zh-CN-YunxiNeural","FriendlyName":"云希","Locale":"zh-CN","Gender":"Male"},{"id":"xiaoxiao","name":"晓晓","locale":"zh-CN"}]}"#.utf8)
+        let objVoices = OpenAICompatibleTTSProvider.parseVoicesResponse(objectVoicesJSON)
+        XCTAssertEqual(objVoices.map(\.id), ["zh-CN-YunxiNeural", "xiaoxiao"])
+        XCTAssertEqual(objVoices.first?.displayName, "云希")
+        XCTAssertEqual(objVoices.first?.detail, "zh-CN · Male")
+        XCTAssertTrue(objVoices.allSatisfy(\.isFromGateway))
+
+        let stringVoicesJSON = Data(#"{"voices":["alloy","nova","alloy"]}"#.utf8)
+        XCTAssertEqual(OpenAICompatibleTTSProvider.parseVoicesResponse(stringVoicesJSON).map(\.id), ["alloy", "nova"])
+
+        let mapVoicesJSON = Data(#"{"voices":{"yunxi":"zh-CN-YunxiNeural","zh_default":"Default ZH"}}"#.utf8)
+        let mapVoices = OpenAICompatibleTTSProvider.parseVoicesResponse(mapVoicesJSON)
+        XCTAssertEqual(mapVoices.map(\.id), ["yunxi", "zh_default"])
+        XCTAssertEqual(mapVoices.first?.detail, "zh-CN-YunxiNeural")
+    }
+
+    func testOpenAITTSDiscoveryManagerHappyPathFallbackAndAuthRedaction() async throws {
+        let session = makeMockSession()
+        defer {
+            MockUXURLProtocol.reset()
+            session.invalidateAndCancel()
+        }
+
+        let manager = OpenAITTSDiscoveryManager(session: session, timeout: .seconds(5))
+        let testSecret = "sk-tts-discover-secret-99887766"
+
+        // 1. Happy path: /models returns mixed list, /audio/voices returns 404, fallback /voices returns voices
+        let capturedAuth = LockedBox<String?>(nil)
+        MockUXURLProtocol.handler = { request in
+            capturedAuth.set(request.value(forHTTPHeaderField: "Authorization"))
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/models") {
+                let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(#"{"data":[{"id":"gpt-4o"},{"id":"tts-1"},{"id":"gpt-4o-mini-tts"}]}"#.utf8))
+            }
+            if path.hasSuffix("/audio/voices") {
+                let resp = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(#"{"error":"not found"}"#.utf8))
+            }
+            if path.hasSuffix("/voices") {
+                let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(#"{"voices":[{"id":"yunxi","name":"云希","locale":"zh-CN"},{"id":"xiaoxiao","name":"晓晓","locale":"zh-CN"}]}"#.utf8))
+            }
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (resp, Data())
+        }
+
+        var autoFilledModel: String?
+        var autoFilledVoice: String?
+        await manager.discover(baseURL: "https://gw.ause.cc/tts/v1", apiKey: testSecret) { model, voice in
+            autoFilledModel = model
+            autoFilledVoice = voice
+        }
+
+        XCTAssertFalse(manager.isDiscovering)
+        XCTAssertFalse(manager.statusIsError)
+        XCTAssertEqual(capturedAuth.get(), "Bearer \(testSecret)")
+        XCTAssertEqual(manager.discoveredTTSModels, ["gpt-4o-mini-tts", "tts-1"])
+        XCTAssertEqual(manager.discoveredAllModels, ["gpt-4o", "gpt-4o-mini-tts", "tts-1"])
+        XCTAssertEqual(manager.discoveredVoices.map(\.id), ["yunxi", "xiaoxiao"])
+        XCTAssertEqual(autoFilledModel, "gpt-4o-mini-tts")
+        XCTAssertEqual(autoFilledVoice, "yunxi")
+
+        // 2. Standard OpenAI gateway: /models succeeds, both voice endpoints return 404 -> non-error success
+        MockUXURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/models") {
+                let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data(#"{"data":[{"id":"tts-1"},{"id":"tts-1-hd"}]}"#.utf8))
+            }
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (resp, Data())
+        }
+
+        await manager.discover(baseURL: "https://api.openai.com/v1", apiKey: testSecret)
+        XCTAssertFalse(manager.statusIsError)
+        XCTAssertEqual(manager.discoveredTTSModels, ["tts-1", "tts-1-hd"])
+        XCTAssertTrue(manager.discoveredVoices.isEmpty)
+        XCTAssertNotNil(manager.statusMessage)
+
+        // 3. HTTP 401 on gateway -> reports auth error without leaking API key
+        MockUXURLProtocol.handler = { request in
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data("Invalid key \(testSecret)".utf8))
+        }
+        manager.clear()
+        await manager.discover(baseURL: "https://gw.ause.cc/tts/v1", apiKey: testSecret)
+        XCTAssertTrue(manager.statusIsError)
+        XCTAssertTrue(manager.statusMessage?.contains("401") == true)
+        XCTAssertFalse(manager.statusMessage?.contains(testSecret) == true)
+
+        // 4. TTSCoordinator fallback sets sanitized lastFallbackNotice and clears on stop()
+        let fallbackSecret = "sk-fallback-secret-11223344"
+        MockUXURLProtocol.handler = { request in
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
+            return (resp, Data("Unauthorized token \(fallbackSecret)".utf8))
+        }
+        let secretStore = KeychainSecretStore(service: "com.moepeekplus.test.tts.notice.\(UUID().uuidString)", backend: InMemorySecretBackend())
+        secretStore.setSecret(fallbackSecret, forKey: "notice_acct")
+        let openAITTS = OpenAICompatibleTTSProvider(
+            session: session,
+            secretStore: secretStore,
+            apiKeyAccount: "notice_acct",
+            audioPlayerFactory: { SilentMockTTSAudioPlayer() },
+            baseURLProvider: { "https://gw.ause.cc/tts/v1" },
+            modelProvider: { "tts-1" },
+            voiceProvider: { "yunxi" },
+            timeoutSeconds: 2.0
+        )
+        let savedTTSProvider = Defaults[.ttsProvider]
+        defer { Defaults[.ttsProvider] = savedTTSProvider }
+        Defaults[.ttsProvider] = OpenAICompatibleTTSProvider.providerID
+        let mockApple = SilentMockAppleTTSProvider()
+        let coordinator = TTSCoordinator(registry: TTSProviderRegistry(providers: [mockApple, openAITTS]))
+
+        coordinator.speak("Fallback notice test", language: "zh-Hans")
+        await waitUntil(timeoutSeconds: 2.0) {
+            mockApple.speakCount == 1 && coordinator.playbackState == .idle
+        }
+        let notice = try XCTUnwrap(coordinator.lastFallbackNotice)
+        XCTAssertTrue(notice.contains("401"))
+        XCTAssertFalse(notice.contains(fallbackSecret), "Fallback notice must never leak API keys")
+        coordinator.stop()
+        XCTAssertNil(coordinator.lastFallbackNotice)
+    }
+
+    func testOpenAITTSDiscoveryHTMLRejectionOversizeAbortAndSameTickCancel() async throws {
+        let session = makeMockSession()
+        defer {
+            MockUXURLProtocol.reset()
+            session.invalidateAndCancel()
+        }
+
+        let manager = OpenAITTSDiscoveryManager(session: session, timeout: .seconds(5))
+
+        // 1. HTTP 200 HTML payload rejected cleanly
+        MockUXURLProtocol.handler = { request in
+            let resp = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "text/html; charset=utf-8"]
+            )!
+            return (resp, Data("<!DOCTYPE html><html><body>Login</body></html>".utf8))
+        }
+        await manager.discover(baseURL: "https://gw.ause.cc/tts/v1", apiKey: "")
+        XCTAssertTrue(manager.statusIsError)
+        XCTAssertTrue(manager.discoveredAllModels.isEmpty)
+        XCTAssertTrue(manager.discoveredVoices.isEmpty)
+
+        // 2. Oversized > 2 MiB response rejected cleanly without OOM
+        MockUXURLProtocol.handler = { request in
+            let resp = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: [
+                    "Content-Type": "application/json",
+                    "Content-Length": String(OpenAICompatibleTTSProvider.maxDiscoveryBytes + 4096),
+                ]
+            )!
+            return (resp, Data("{}".utf8))
+        }
+        manager.clear()
+        await manager.discover(baseURL: "https://gw.ause.cc/tts/v1", apiKey: "")
+        XCTAssertTrue(manager.statusIsError)
+        XCTAssertTrue(manager.discoveredAllModels.isEmpty)
+
+        // 3. Same-tick startDiscovery -> cancel() leaves state clean and never invokes onAutoFillIfEmpty
+        MockUXURLProtocol.handler = { request in
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (resp, Data(#"{"data":[{"id":"tts-1"}]}"#.utf8))
+        }
+        manager.clear()
+        var autoFillCalled = false
+        let task = manager.startDiscovery(baseURL: "https://gw.ause.cc/tts/v1", apiKey: "") { _, _ in
+            autoFillCalled = true
+        }
+        XCTAssertTrue(manager.isDiscovering)
+        // Same-URL clearIfBaseURLChanged must NOT cancel the active discovery
+        manager.clearIfBaseURLChanged("https://gw.ause.cc/tts/v1")
+        XCTAssertTrue(manager.isDiscovering)
+        // Changing to a different URL immediately cancels and clears
+        manager.clearIfBaseURLChanged("https://gw.ause.cc/tts-audio8-oai/v1")
+        XCTAssertFalse(manager.isDiscovering)
+        await task?.value
+        XCTAssertFalse(autoFillCalled, "Cancelled discovery must never invoke onAutoFillIfEmpty")
+        XCTAssertTrue(manager.discoveredAllModels.isEmpty)
+    }
+
     // MARK: - Helpers
 
     private func makeMockSession() -> URLSession {

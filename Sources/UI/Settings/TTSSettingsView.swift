@@ -8,6 +8,8 @@ struct TTSSettingsView: View {
     let coordinator: TTSCoordinator
 
     @Default(.ttsProvider) private var selectedProviderID
+    @Default(.ttsOpenAIModel) private var openAIModel
+    @Default(.ttsOpenAIVoice) private var openAIVoice
     @Default(.ttsAccent) private var accent
     @Default(.ttsSpeechRate) private var speechRate
     @Default(.ttsAutoPlaySource) private var autoPlaySource
@@ -18,6 +20,22 @@ struct TTSSettingsView: View {
     @State private var isLanguageRatesExpanded = false
     @State private var testText = "Hello, 你好世界"
     @State private var testLanguage = "en"
+
+    private var isCustomOpenAITTSSelected: Bool {
+        selectedProviderID == OpenAICompatibleTTSProvider.providerID
+    }
+
+    private var activeEngineSummary: String {
+        let active = registry.provider(withID: selectedProviderID) ?? registry.activeProvider
+        if active.id == OpenAICompatibleTTSProvider.providerID {
+            let resolvedModel = openAIModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedVoice = openAIVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+            let modelText = resolvedModel.isEmpty ? "tts-1" : resolvedModel
+            let voiceText = resolvedVoice.isEmpty ? "alloy" : resolvedVoice
+            return String(localized: "当前引擎：\(active.displayName) · 模型 \(modelText) · 音色 \(voiceText)")
+        }
+        return String(localized: "当前引擎：\(active.displayName)")
+    }
 
     var body: some View {
         SettingsLightCanvas {
@@ -51,18 +69,27 @@ struct TTSSettingsView: View {
             // MARK: - Preferences
 
             SettingsLightSection(String(localized: "Preferences")) {
-                HStack(spacing: 12) {
-                    Text("English Accent")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(LightThemeTokens.textPrimary)
-                    Spacer()
-                    Picker("English Accent", selection: $accent) {
-                        ForEach(TTSAccent.allCases, id: \.self) { accent in
-                            Text(accent.displayName).tag(accent)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 12) {
+                        Text("English Accent")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        Spacer()
+                        Picker("English Accent", selection: $accent) {
+                            ForEach(TTSAccent.allCases, id: \.self) { accent in
+                                Text(accent.displayName).tag(accent)
+                            }
                         }
+                        .labelsHidden()
+                        .frame(width: 180)
                     }
-                    .labelsHidden()
-                    .frame(width: 180)
+
+                    if isCustomOpenAITTSSelected {
+                        Text("仅在 Apple 系统朗读（或自定义网关异常自动回退）时生效；自定义 TTS 音色请直接在上方 Voice 选择。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 SettingsLightDivider()
@@ -171,6 +198,11 @@ struct TTSSettingsView: View {
             // MARK: - Test
 
             SettingsLightSection(String(localized: "Test")) {
+                Text(activeEngineSummary)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Test text")
                         .font(.system(size: 12, weight: .semibold))
@@ -221,6 +253,27 @@ struct TTSSettingsView: View {
                             .foregroundStyle(LightThemeTokens.errorText)
                             .lineLimit(2)
                     }
+                }
+
+                if let fallbackNotice = coordinator.lastFallbackNotice {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                            .padding(.top, 1)
+                        Text(fallbackNotice)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(LightThemeTokens.fallbackBannerBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(LightThemeTokens.fallbackBannerBorder, lineWidth: 1)
+                    )
                 }
             }
         }

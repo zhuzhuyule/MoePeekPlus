@@ -154,7 +154,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            button.appearance = NSAppearance(named: .aqua)
+            // Keep button.appearance = nil so template icons automatically adapt to
+            // macOS light/dark menu bar and wallpaper vibrancy (while the dropdown menu stays Aqua).
+            button.appearance = nil
             button.target = self
             button.action = #selector(handleStatusItemButtonClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -182,8 +184,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func refreshStatusBarIcon() {
         guard let button = statusItem?.button else { return }
-        button.appearance = NSAppearance(named: .aqua)
+        button.appearance = nil
         button.image = Self.resolveStatusBarImage()
+    }
+
+    /// Exposed for unit tests to verify status item button appearance inheritance.
+    var testingStatusButtonAppearance: NSAppearance? {
+        statusItem?.button?.appearance
     }
 
     static func resolveStatusBarImage(
