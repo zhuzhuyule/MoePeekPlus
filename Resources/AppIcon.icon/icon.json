@@ -1,31 +1,31 @@
 {
   "fill" : {
-    "automatic-gradient" : "extended-srgb:0.00000,0.53333,1.00000,1.00000"
+    "automatic-gradient" : "extended-srgb:0.14509,0.38824,0.92157,1.00000"
   },
   "groups" : [
     {
       "layers" : [
         {
-          "glass" : false,
+          "glass" : true,
           "hidden" : false,
-          "image-name" : "MoePeek.png",
-          "name" : "MoePeek",
+          "image-name" : "MoePeekPlusMark.png",
+          "name" : "MoePeekPlusMark",
           "position" : {
-            "scale" : 0.7,
+            "scale" : 0.78,
             "translation-in-points" : [
-              -4.8828125,
-              0.140625
+              0,
+              0
             ]
           }
         }
       ],
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 0.5
+        "opacity" : 0.42
       },
       "translucency" : {
         "enabled" : true,
-        "value" : 0.5
+        "value" : 0.45
       }
     }
   ],

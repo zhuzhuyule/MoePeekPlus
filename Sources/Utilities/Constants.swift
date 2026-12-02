@@ -460,4 +460,7 @@ extension Defaults.Keys {
     static let ttsOpenAIBaseURL = Key<String>("tts_openai_baseURL", default: "")
     static let ttsOpenAIModel = Key<String>("tts_openai_model", default: "tts-1")
     static let ttsOpenAIVoice = Key<String>("tts_openai_voice", default: "yunxi")
+
+    // Smart trailing capsule slot & "More" menu configuration
+    static let smartCapsuleConfig = Key<SmartCapsuleConfig>("smartCapsuleConfig", default: .default)
 }

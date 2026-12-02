@@ -10,6 +10,7 @@ struct ProviderResultCard: View {
     let isCopyFeedbackActive: Bool
     let copyFeedbackGeneration: Int
     var onCopy: (() -> Void)?
+    var onReplaceSelection: (() -> Void)?
     var onTranslate: (() -> Void)?
     var onRetry: (() -> Void)?
     var attachments: [String: SourceImageAttachment] = [:]
@@ -197,7 +198,7 @@ struct ProviderResultCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if offersMarkdown || (canSpeak && ttsCoordinator != nil) || onCopy != nil {
+            if offersMarkdown || (canSpeak && ttsCoordinator != nil) || (isCompleted && onReplaceSelection != nil) || onCopy != nil {
                 HStack {
                     Spacer()
 
@@ -235,6 +236,16 @@ struct ProviderResultCard: View {
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                         .help("Speak")
+                    }
+
+                    if isCompleted, let onReplaceSelection {
+                        Button(action: onReplaceSelection) {
+                            Image(systemName: "arrow.uturn.left.circle")
+                                .font(.popup(name: fontName, size: CGFloat(fontSize - 2)))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help(String(localized: "替换原文：将译文直接粘贴替换当前选区"))
                     }
 
                     if let onCopy {

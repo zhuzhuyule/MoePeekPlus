@@ -260,13 +260,138 @@ struct Phase25DynamicCapsuleTests {
         let controller = TriggerIconController(
             pasteboard: uniquePB,
             suppressWindowOrdering: true,
-            capsuleConfigProvider: { config }
+            capsuleConfigProvider: { config },
+            smartCapsuleConfigProvider: { .disabled }
         )
         defer { controller.dismissSilently() }
 
         controller.show(text: "dynamic capsule", near: NSPoint(x: 300, y: 300), context: .selection)
         controller.triggerExpandForTesting()
         #expect(controller.testingPanelFrame?.size == TriggerCapsuleMetrics.expandedWindowSize(forActionCount: 6))
+    }
+
+    @Test func smartTrailingSlotAppendsAfterFixedActionsWithURLQRChineseCodecAndOptionDualMode() {
+        let urlText = "https://zh.wikipedia.org/wiki/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD?utm_source=x&fbclid=abc"
+        var smartCfg = SmartCapsuleConfig.default
+        smartCfg.customActions = [
+            CustomCapsuleAction(title: "Perplexity", kind: .openURL, payload: "https://www.perplexity.ai/search?q=%s"),
+            CustomCapsuleAction(title: "英文润色", kind: .aiPrompt, payload: "润色为专业英文"),
+        ]
+
+        let resolution = SmartTrailingResolver.resolve(for: urlText, config: smartCfg)
+        #expect(resolution.primary?.title == "打开链接")
+        #expect(resolution.moreItems.contains(where: { $0.id == "qr-code" }))
+        #expect(resolution.moreItems.contains(where: { $0.id == "decode-chinese-url" }))
+        #expect(resolution.moreItems.contains(where: { $0.id == "clean-url" }))
+        #expect(resolution.moreItems.contains(where: { $0.title == "Perplexity" }))
+        #expect(resolution.moreItems.contains(where: { $0.title == "英文润色" }))
+
+        // Verify bare domain, safe URL rejection, math, color, JSON, Base64, QR image & Vision QR merge
+        let bareRes = SmartTrailingResolver.resolve(for: "github.com/zhuzhuyule/FxPeek")
+        if case let .openURL(u) = bareRes.primary?.operation {
+            #expect(u.absoluteString == "https://github.com/zhuzhuyule/FxPeek")
+        } else {
+            Issue.record("Expected bare domain to resolve to openURL")
+        }
+        #expect(LocalMicroDataDetector.detectAllURLs(in: "v1.2.3 javascript:alert(1)").isEmpty)
+        #expect(LocalMicroDataDetector.evaluateSimpleMath("1280 * 0.85")?.formattedResult == "1088")
+        #expect(LocalMicroDataDetector.evaluateSimpleMath("(42 + 18) / 3")?.formattedResult == "20")
+        #expect(LocalMicroDataDetector.evaluateSimpleMath("2026-12-02") == nil)
+        #expect(LocalMicroDataDetector.formatPrettyJSON(#"{"b":1,"a":2}"#)?.contains("\"a\" : 2") == true)
+        #expect(LocalMicroDataDetector.decodeReadableBase64("SGVsbG8gTW9lUGVla1BsdXM=") == "Hello MoePeekPlus")
+        #expect(QRCodeImageRenderer.renderQRCode(for: "https://github.com/zhuzhuyule/FxPeek") != nil)
+        #expect(AppleVisionOCRProvider.mergeTextAndQRPayloads(text: "", qrPayloads: ["https://example.com"]) == "https://example.com")
+        #expect(StatusBarController.makeBrandTemplateImage()?.isTemplate == true)
+
+        // End-to-end TriggerIconController smart trailing width + execution + Option dual-mode
+        let uniquePB = NSPasteboard.withUniqueName()
+        defer { uniquePB.releaseGlobally() }
+
+        var openedURLs: [URL] = []
+        var qrPayloads: [String] = []
+        var customPrompts: [String] = []
+        let controller = TriggerIconController(
+            pasteboard: uniquePB,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            searchConfigProvider: { SearchEngineConfig.custom("https://duckduckgo.com/?q=%s") },
+            smartCapsuleConfigProvider: { smartCfg },
+            urlOpener: { url in
+                openedURLs.append(url)
+                return true
+            },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+        controller.onQRCodeRequested = { payload, _ in qrPayloads.append(payload) }
+        controller.onCustomPromptRequested = { _, instruction, _ in customPrompts.append(instruction) }
+
+        controller.show(text: urlText, near: NSPoint(x: 320, y: 320), context: .selection)
+        controller.triggerExpandForTesting()
+        let baseWidth = TriggerCapsuleMetrics.expandedWindowSize(forActionCount: 4).width
+        #expect((controller.testingPanelFrame?.width ?? 0) > baseWidth)
+
+        if let primary = controller.viewModel.smartResolution.primary {
+            controller.triggerSmartActionForTesting(primary)
+        }
+        #expect(openedURLs.count == 1)
+
+        controller.show(text: urlText, near: NSPoint(x: 320, y: 320), context: .selection)
+        if let qrAction = controller.viewModel.smartResolution.moreItems.first(where: { $0.id == "qr-code" }) {
+            controller.triggerSmartActionForTesting(qrAction)
+        }
+        #expect(qrPayloads.count == 1)
+
+        controller.show(text: urlText, near: NSPoint(x: 320, y: 320), context: .selection)
+        if let promptAction = controller.viewModel.smartResolution.moreItems.first(where: { $0.title == "英文润色" }) {
+            controller.triggerSmartActionForTesting(promptAction)
+        }
+        #expect(customPrompts == ["润色为专业英文"])
+
+        // Option (⌥) dual-mode Copy strips tracking params; Option Search wraps in quotes
+        controller.show(text: urlText, near: NSPoint(x: 320, y: 320), context: .selection)
+        controller.triggerCopyAndDismissForTesting(optionPressed: true)
+        #expect(uniquePB.string(forType: .string) == "https://zh.wikipedia.org/wiki/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD")
+
+        controller.show(text: "MoePeekPlus", near: NSPoint(x: 320, y: 320), context: .selection)
+        controller.triggerSearchForTesting(optionPressed: true)
+        #expect(openedURLs.last?.absoluteString.contains("%22MoePeekPlus%22") == true)
+
+        // Audit regressions: multi-line URL list vs wrapped single URL, tracking param precision,
+        // filename TLD guard, negative-zero math, deduplicated Chinese decode, and safe Terminal directory guard
+        let multiLineURLs = LocalMicroDataDetector.detectAllURLs(in: "https://example.com/a\nhttps://github.com/b")
+        #expect(multiLineURLs.map(\.absoluteString) == ["https://example.com/a", "https://github.com/b"])
+
+        let wrappedSingle = LocalMicroDataDetector.detectAllURLs(in: "https://example.com/long/\npath/segment")
+        #expect(wrappedSingle.map(\.absoluteString) == ["https://example.com/long/path/segment"])
+
+        let bilibiliURL = URL(string: "https://www.bilibili.com/video/BV1xx?p=2&utm_source=copy")!
+        let cleanedBili = LocalMicroDataDetector.cleanTrackingURL(bilibiliURL)
+        #expect(cleanedBili?.cleaned == "https://www.bilibili.com/video/BV1xx?p=2")
+        #expect(cleanedBili?.removedCount == 1)
+
+        #expect(LocalMicroDataDetector.detectAllURLs(in: "MoePeekPlus.app build.sh libfoo.so icon.ai").isEmpty)
+        #expect(LocalMicroDataDetector.detectAllURLs(in: "gw.ause.cc").map(\.absoluteString) == ["https://gw.ause.cc"])
+        #expect(LocalMicroDataDetector.evaluateSimpleMath("0 * -1")?.formattedResult == "0")
+
+        let encodedRes = SmartTrailingResolver.resolve(for: "%E4%B8%AD%E6%96%87")
+        #expect(encodedRes.primary?.id == "decode-chinese-url")
+        #expect(!encodedRes.moreItems.contains(where: { $0.id == "decode-chinese-url" }))
+
+        // Safe Terminal directory guard must reject non-directory / package parents (e.g. /Applications/Safari.app/x)
+        let fakeScript = FileManager.default.temporaryDirectory.appendingPathComponent("evil-\(UUID().uuidString).command")
+        FileManager.default.createFile(atPath: fakeScript.path, contents: Data("#!/bin/sh\n".utf8))
+        defer { try? FileManager.default.removeItem(at: fakeScript) }
+        let blockedExec = LocalMicroDataDetector.safeTerminalDirectoryURL(
+            for: fakeScript.path + "/nonexistent",
+            isPackageCheck: { _ in false }
+        )
+        #expect(blockedExec == nil, "Non-directory executable parent must never be opened in Terminal")
+        let blockedPackage = LocalMicroDataDetector.safeTerminalDirectoryURL(
+            for: "/Applications/MoePeekPlus.app/nonexistent",
+            isPackageCheck: { $0.hasSuffix(".app") }
+        )
+        #expect(blockedPackage == nil, "App bundle package must never be opened in Terminal")
     }
 
     @Test func capsuleSearchActionOpensValidatedURLAndDismissesWithoutOpeningPopup() {

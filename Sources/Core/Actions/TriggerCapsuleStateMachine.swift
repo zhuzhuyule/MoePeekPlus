@@ -15,6 +15,8 @@ enum TriggerCapsuleMetrics {
     static let perActionWidth: CGFloat = 60
     static let capsuleHorizontalChrome: CGFloat = 8
     static let overflowWarningThreshold: Int = 5
+    static let smartTrailingDividerExtra: CGFloat = 6
+    static let smartMoreButtonWidth: CGFloat = 26
 
     /// Dynamic visual capsule size based on enabled action count (1 -> 76pt, 4 -> 248pt, 5 -> 308pt, 6 -> 368pt).
     static func expandedVisualSize(forActionCount count: Int) -> CGSize {
@@ -25,9 +27,48 @@ enum TriggerCapsuleMetrics {
         return CGSize(width: width, height: expandedHeight)
     }
 
+    /// Estimates a compact visual width for the dynamic trailing smart primary action button.
+    static func smartPrimaryWidth(for action: SmartTrailingAction) -> CGFloat {
+        var textWidth: CGFloat = 0
+        for scalar in action.title.unicodeScalars {
+            textWidth += scalar.isASCII ? 7.2 : 11.8
+        }
+        let iconAndPadding: CGFloat = 32
+        return min(max(ceil(textWidth + iconAndPadding), 78), 132)
+    }
+
+    /// Dynamic visual capsule size combining fixed actions + optional trailing smart slot + "More ▾".
+    static func expandedVisualSize(
+        forActionCount count: Int,
+        smartResolution: SmartTrailingResolution
+    ) -> CGSize {
+        var base = expandedVisualSize(forActionCount: count)
+        guard smartResolution.hasAnySlot else { return base }
+        var extra = smartTrailingDividerExtra
+        if let primary = smartResolution.primary {
+            extra += smartPrimaryWidth(for: primary)
+        }
+        if !smartResolution.moreItems.isEmpty {
+            extra += smartMoreButtonWidth
+        }
+        base.width += extra
+        return base
+    }
+
     /// Dynamic window frame size (visual size + shadow padding on all sides).
     static func expandedWindowSize(forActionCount count: Int) -> CGSize {
         let visual = expandedVisualSize(forActionCount: count)
+        return CGSize(
+            width: visual.width + shadowPadding * 2,
+            height: visual.height + shadowPadding * 2
+        )
+    }
+
+    static func expandedWindowSize(
+        forActionCount count: Int,
+        smartResolution: SmartTrailingResolution
+    ) -> CGSize {
+        let visual = expandedVisualSize(forActionCount: count, smartResolution: smartResolution)
         return CGSize(
             width: visual.width + shadowPadding * 2,
             height: visual.height + shadowPadding * 2
@@ -409,9 +450,23 @@ enum TriggerCapsuleGeometry {
         visibleFrame: CGRect,
         actionCount: Int = 4
     ) -> ExpandedPlacement {
+        expandedFrame(
+            from: collapsedFrame,
+            visibleFrame: visibleFrame,
+            expandedVisual: TriggerCapsuleMetrics.expandedVisualSize(forActionCount: actionCount)
+        )
+    }
+
+    static func expandedFrame(
+        from collapsedFrame: CGRect,
+        visibleFrame: CGRect,
+        expandedVisual: CGSize
+    ) -> ExpandedPlacement {
         let pad = TriggerCapsuleMetrics.shadowPadding
-        let expandedVisual = TriggerCapsuleMetrics.expandedVisualSize(forActionCount: actionCount)
-        let expandedWindow = TriggerCapsuleMetrics.expandedWindowSize(forActionCount: actionCount)
+        let expandedWindow = CGSize(
+            width: expandedVisual.width + pad * 2,
+            height: expandedVisual.height + pad * 2
+        )
         let margin = TriggerCapsuleMetrics.screenEdgeMargin
 
         let circleVisual = collapsedFrame.insetBy(dx: pad, dy: pad)

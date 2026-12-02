@@ -2,20 +2,11 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Vision
-import os
 
 /// On-device Apple Vision OCR implementation (zero network, privacy-preserving).
 /// Returns `OCRResult(text: "", ...)` when no text is detected instead of throwing an error.
 struct AppleVisionOCRProvider: OCRProvider {
     let engineKind: OCREngineKind = .appleVision
-
-    private static func claimOnce(_ lock: OSAllocatedUnfairLock<Bool>) -> Bool {
-        lock.withLock { val in
-            if val { return false }
-            val = true
-            return true
-        }
-    }
 
     func recognize(screenshot: CapturedScreenshot) async throws -> OCRResult {
         let start = ContinuousClock.now
@@ -39,37 +30,47 @@ struct AppleVisionOCRProvider: OCRProvider {
 
     func recognizeText(in image: CGImage) async throws -> String {
         try await Task.detached(priority: .userInitiated) {
-            try await withCheckedThrowingContinuation { continuation in
-                let resumed = OSAllocatedUnfairLock(initialState: false)
+            let handler = VNImageRequestHandler(cgImage: image, options: [:])
 
-                let request = VNRecognizeTextRequest { request, error in
-                    guard Self.claimOnce(resumed) else { return }
+            // 1. Run QR barcode detection synchronously first (errors never block OCR text recognition).
+            let barcodeRequest = VNDetectBarcodesRequest()
+            barcodeRequest.symbologies = [.qr]
+            try? handler.perform([barcodeRequest])
+            let qrPayloads = (barcodeRequest.results ?? [])
+                .compactMap { $0.payloadStringValue?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
 
-                    if let error {
-                        continuation.resume(throwing: error)
-                        return
-                    }
+            // 2. Run accurate text recognition synchronously in the same Vision task.
+            let textRequest = VNRecognizeTextRequest()
+            textRequest.recognitionLevel = .accurate
+            textRequest.automaticallyDetectsLanguage = true
+            textRequest.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"]
+            textRequest.usesLanguageCorrection = true
+            try handler.perform([textRequest])
 
-                    let observations = request.results as? [VNRecognizedTextObservation] ?? []
-                    let text = observations
-                        .compactMap { $0.topCandidates(1).first?.string }
-                        .joined(separator: "\n")
-                    continuation.resume(returning: text)
-                }
+            let recognizedText = (textRequest.results ?? [])
+                .compactMap { $0.topCandidates(1).first?.string }
+                .joined(separator: "\n")
 
-                request.recognitionLevel = .accurate
-                request.automaticallyDetectsLanguage = true
-                request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"]
-                request.usesLanguageCorrection = true
-
-                let handler = VNImageRequestHandler(cgImage: image, options: [:])
-                do {
-                    try handler.perform([request])
-                } catch {
-                    guard Self.claimOnce(resumed) else { return }
-                    continuation.resume(throwing: error)
-                }
-            }
+            return Self.mergeTextAndQRPayloads(text: recognizedText, qrPayloads: qrPayloads)
         }.value
+    }
+
+    static func mergeTextAndQRPayloads(text: String, qrPayloads: [String]) -> String {
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var uniqueNew: [String] = []
+        var seen = Set<String>()
+        for payload in qrPayloads {
+            let clean = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, seen.insert(clean).inserted else { continue }
+            if !trimmedText.contains(clean) {
+                uniqueNew.append(clean)
+            }
+        }
+        guard !uniqueNew.isEmpty else { return text }
+        if trimmedText.isEmpty {
+            return uniqueNew.joined(separator: "\n")
+        }
+        return "\(trimmedText)\n\(uniqueNew.joined(separator: "\n"))"
     }
 }

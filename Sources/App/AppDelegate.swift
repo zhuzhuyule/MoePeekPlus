@@ -560,6 +560,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.copyToastController.show(message: String(localized: "已复制"))
         }
 
+        triggerIconController.onSmartToast = { [weak self] message in
+            self?.copyToastController.show(message: message)
+        }
+
+        triggerIconController.onCustomPromptRequested = { [weak self] title, instruction, text in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.cancelSmartTranslationAndWait()
+                self.coordinator.triggerCustomPromptAction(title: title, instruction: instruction, text: text)
+                if case .idle = self.coordinator.phase { return }
+                self.panelController.showAtCursor()
+            }
+        }
+
         triggerIconController.onActionRequested = { [weak self] slot, text in
             guard let self else { return }
             Task { @MainActor in

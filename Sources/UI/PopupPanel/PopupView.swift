@@ -817,6 +817,13 @@ struct PopupView: View {
                             onCopy: {
                                 coordinator.copyResult(forProviderID: provider.id)
                             },
+                            onReplaceSelection: {
+                                if case let .completed(translated) = state {
+                                    coordinator.replaceSelectionInFrontmostApp(with: translated) {
+                                        onDismiss?()
+                                    }
+                                }
+                            },
                             onTranslate: {
                                 coordinator.translateProvider(provider)
                             },
@@ -1416,6 +1423,13 @@ private struct TranslateSlotHostView: View {
                                 copyFeedbackGeneration: coordinator.copyFeedbackGeneration,
                                 onCopy: {
                                     coordinator.copyResult(forProviderID: provider.id)
+                                },
+                                onReplaceSelection: {
+                                    if case let .completed(translated) = state {
+                                        coordinator.replaceSelectionInFrontmostApp(with: translated) {
+                                            onDismiss?()
+                                        }
+                                    }
                                 },
                                 onTranslate: {
                                     coordinator.translateProvider(provider)

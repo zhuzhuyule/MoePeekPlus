@@ -201,21 +201,88 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     ) -> NSImage? {
         switch style {
         case .filled:
-            return symbolImage(named: MenuBarIconCatalog.defaultSymbol)
+            return makeBrandTemplateImage() ?? symbolImage(named: MenuBarIconCatalog.defaultSymbol)
         case .custom:
             switch customSource {
             case .symbol:
                 if let custom = symbolImage(named: customSymbolName) {
                     return custom
                 }
-                return symbolImage(named: MenuBarIconCatalog.defaultSymbol)
+                return makeBrandTemplateImage() ?? symbolImage(named: MenuBarIconCatalog.defaultSymbol)
             case .image:
                 if let customImage = MenuBarIconStore.loadCustomIcon(isTemplate: customIconIsTemplate) {
                     return customImage
                 }
-                return symbolImage(named: MenuBarIconCatalog.defaultSymbol)
+                return makeBrandTemplateImage() ?? symbolImage(named: MenuBarIconCatalog.defaultSymbol)
             }
         }
+    }
+
+    /// Draws the minimalist geometric speech-bubble + optical peek iris brand mark as an 18×18pt
+    /// macOS template image (`isTemplate = true`) so it adapts cleanly to light and dark menu bars.
+    static func makeBrandTemplateImage(size: CGSize = CGSize(width: 18, height: 18)) -> NSImage? {
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let w = rect.width
+            let h = rect.height
+            let cx = w * 0.50
+            let cy = h * 0.54
+
+            let bubbleW = w * 0.84
+            let bubbleH = h * 0.66
+            let bx = cx - bubbleW / 2
+            let by = cy - bubbleH / 2
+            let r = w * 0.21
+
+            let bubble = CGMutablePath()
+            bubble.move(to: CGPoint(x: bx + r, y: by + bubbleH))
+            bubble.addLine(to: CGPoint(x: bx + bubbleW - r, y: by + bubbleH))
+            bubble.addArc(tangent1End: CGPoint(x: bx + bubbleW, y: by + bubbleH),
+                          tangent2End: CGPoint(x: bx + bubbleW, y: by + bubbleH - r), radius: r)
+            bubble.addLine(to: CGPoint(x: bx + bubbleW, y: by + r))
+            bubble.addArc(tangent1End: CGPoint(x: bx + bubbleW, y: by),
+                          tangent2End: CGPoint(x: bx + bubbleW - r, y: by), radius: r)
+
+            let tailRight = bx + bubbleW * 0.36
+            let tailTip = CGPoint(x: bx + bubbleW * 0.14, y: by - h * 0.13)
+            let tailLeft = bx + bubbleW * 0.18
+            bubble.addLine(to: CGPoint(x: tailRight, y: by))
+            bubble.addQuadCurve(to: tailTip, control: CGPoint(x: tailRight - w * 0.09, y: by - h * 0.04))
+            bubble.addQuadCurve(to: CGPoint(x: tailLeft, y: by + h * 0.05), control: CGPoint(x: tailTip.x - w * 0.02, y: tailTip.y + h * 0.04))
+            bubble.addCurve(to: CGPoint(x: bx, y: by + r),
+                            control1: CGPoint(x: bx + w * 0.04, y: by + h * 0.08),
+                            control2: CGPoint(x: bx, y: by + r * 0.55))
+            bubble.addLine(to: CGPoint(x: bx, y: by + bubbleH - r))
+            bubble.addArc(tangent1End: CGPoint(x: bx, y: by + bubbleH),
+                          tangent2End: CGPoint(x: bx + r, y: by + bubbleH), radius: r)
+            bubble.closeSubpath()
+
+            // Eye cutout
+            let eyeHalfW = w * 0.27
+            let eyeCtrlY = h * 0.24
+            let eye = CGMutablePath()
+            eye.move(to: CGPoint(x: cx - eyeHalfW, y: cy))
+            eye.addQuadCurve(to: CGPoint(x: cx + eyeHalfW, y: cy), control: CGPoint(x: cx, y: cy + eyeCtrlY))
+            eye.addQuadCurve(to: CGPoint(x: cx - eyeHalfW, y: cy), control: CGPoint(x: cx, y: cy - eyeCtrlY))
+            eye.closeSubpath()
+
+            // Solid pupil dot centered inside eye cutout
+            let pupilR = w * 0.088
+            let pupil = CGPath(ellipseIn: CGRect(x: cx - pupilR, y: cy - pupilR, width: pupilR * 2, height: pupilR * 2), transform: nil)
+
+            let combined = CGMutablePath()
+            combined.addPath(bubble)
+            combined.addPath(eye)
+            combined.addPath(pupil)
+
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.addPath(combined)
+            ctx.fillPath(using: .evenOdd)
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = AppIdentity.displayName
+        return image
     }
 
     private static func symbolImage(named name: String) -> NSImage? {

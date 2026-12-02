@@ -48,6 +48,41 @@ struct MicroDataCardView: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: 220, alignment: .leading)
 
+            if case let .url(_, normalized) = item,
+               let url = URL(string: normalized),
+               LocalMicroDataDetector.isSafeWebURL(url)
+            {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Image(systemName: "safari")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "在浏览器打开链接"))
+                .background { InteractiveMarker() }
+            }
+
+            if case let .filePath(_, expanded) = item {
+                Button {
+                    if let target = LocalMicroDataDetector.safeFinderRevealURL(for: expanded) {
+                        NSWorkspace.shared.activateFileViewerSelecting([target])
+                    }
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "在访达中显示"))
+                .background { InteractiveMarker() }
+            }
+
             Button {
                 ClipboardWriteCoordinator.suppressNextChange(matching: item.copyValue)
                 NSPasteboard.general.clearContents()

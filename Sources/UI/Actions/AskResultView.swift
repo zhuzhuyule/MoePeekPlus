@@ -35,7 +35,7 @@ struct AskResultView: View {
                                   coordinator.askSummaryState == .idle
                         {
                             smartVLMConfirmCard
-                        } else {
+                        } else if !(coordinator.askSummaryState == .idle && !coordinator.askTurns.isEmpty) {
                             summaryCard
                         }
 

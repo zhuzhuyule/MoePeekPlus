@@ -67,18 +67,68 @@ struct SearchEngineSettingsState: Equatable, Sendable {
     }
 }
 
+/// Preview context scenarios so users can inspect how the trailing smart button and「更多 ▾」menu
+/// adapt in real time for URLs, paths, timestamps, colors, math, and plain text.
+private enum SmartPreviewScenario: String, CaseIterable, Identifiable {
+    case url
+    case filePath
+    case timestamp
+    case color
+    case math
+    case plainText
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .url: String(localized: "链接 URL")
+        case .filePath: String(localized: "本地路径")
+        case .timestamp: String(localized: "时间戳")
+        case .color: String(localized: "色值")
+        case .math: String(localized: "算式")
+        case .plainText: String(localized: "普通文本")
+        }
+    }
+
+    var sampleText: String {
+        switch self {
+        case .url:
+            "https://zh.wikipedia.org/wiki/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD?utm_source=share&utm_medium=social"
+        case .filePath:
+            "~/Projects/MoePeekPlus/README.md"
+        case .timestamp:
+            "1796141469"
+        case .color:
+            "#1D4ED8"
+        case .math:
+            "1280 * 0.85"
+        case .plainText:
+            "选中任意段落文本\n支持二维码与去换行复制"
+        }
+    }
+}
+
 /// Settings tab「快捷交互」:
-/// - Top 116pt live preview canvas (`#F8FAFC` + micro-dot grid) embedding real `TriggerCapsuleView(isPreview: true)`
-/// - Drag-reorderable 38pt action list with minimum-1 guard & reset button
+/// - Top live preview canvas (`#F8FAFC` + micro-dot grid) embedding real `TriggerCapsuleView(isPreview: true)`
+///   AND live「更多智能操作」floating menu preview anchored below the trailing `▾` button
+/// - Drag-reorderable 38pt fixed action list with minimum-1 guard & reset button
+/// - Trailing smart dynamic slot &「更多 ▾」menu configuration + up to 3 custom actions
 /// - Search engine selector (`%s` / `{query}` validation without overwriting last valid config)
 /// - Menu bar right-click action & clipboard monitor opt-in switch
 struct CapsuleCustomizationView: View {
     @Default(.capsuleActionConfig) private var capsuleConfig
+    @Default(.smartCapsuleConfig) private var smartConfig
     @Default(.searchEngineConfig) private var persistedSearchConfig
     @Default(.menuBarRightClickAction) private var menuBarRightClickAction
     @Default(.clipboardMonitorEnabled) private var clipboardMonitorEnabled
 
     @State private var selectedMode: CapsuleActionMode = .selection
+    @State private var previewScenario: SmartPreviewScenario = .url
+    @State private var showMorePreview = true
+    @State private var newCustomTitle = ""
+    @State private var newCustomKind: CustomCapsuleActionKind = .openURL
+    @State private var newCustomPayload = ""
+    @State private var customActionError: String?
     @State private var searchState: SearchEngineSettingsState = SearchEngineSettingsState(
         persistedConfig: Defaults[.searchEngineConfig]
     )
@@ -91,11 +141,16 @@ struct CapsuleCustomizationView: View {
         capsuleConfig.enabledActions(for: selectedMode).count
     }
 
+    private var previewSmartResolution: SmartTrailingResolution {
+        SmartTrailingResolver.resolve(for: previewScenario.sampleText, config: smartConfig)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 previewSection
                 actionListSection
+                smartTrailingSection
                 searchEngineSection
                 menuBarAndClipboardSection
             }
@@ -109,10 +164,13 @@ struct CapsuleCustomizationView: View {
         }
     }
 
-    // MARK: - Top Live Preview Canvas (116pt)
+    // MARK: - Top Live Preview Canvas (Capsule + Live "More ▾" Popover Preview)
 
     private var previewSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let resolution = previewSmartResolution
+        let showsMoreCard = showMorePreview && !resolution.moreItems.isEmpty
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(String(localized: "悬浮胶囊实时预览"))
                     .font(.system(size: 13, weight: .semibold))
@@ -129,26 +187,78 @@ struct CapsuleCustomizationView: View {
                 .frame(width: 196)
             }
 
+            // Preview context switcher + "More ▾" preview toggle
+            HStack(spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(SmartPreviewScenario.allCases) { scenario in
+                            let isSelected = previewScenario == scenario
+                            Button {
+                                previewScenario = scenario
+                            } label: {
+                                Text(scenario.label)
+                                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(
+                                        isSelected ? LightThemeTokens.activePillBackground : LightThemeTokens.cardBackground,
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(
+                                                isSelected ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder,
+                                                lineWidth: 1
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if !resolution.moreItems.isEmpty {
+                    Toggle(String(localized: "展示「更多」窗"), isOn: $showMorePreview)
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .fixedSize()
+                }
+            }
+
             ZStack {
                 microDotGridCanvas
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                GeometryReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack {
-                            Spacer(minLength: 0)
-                            TriggerCapsuleView(
-                                isPreview: true,
-                                mode: selectedMode,
-                                config: capsuleConfig
+                ScrollView(.horizontal, showsIndicators: false) {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        TriggerCapsuleView(
+                            isPreview: true,
+                            mode: selectedMode,
+                            config: capsuleConfig,
+                            smartResolution: resolution,
+                            isMoreMenuOpen: showsMoreCard,
+                            onToggleMoreMenu: {
+                                showMorePreview.toggle()
+                            }
+                        )
+
+                        if showsMoreCard {
+                            SmartMoreMenuView(
+                                items: resolution.moreItems,
+                                isPreview: true
                             )
-                            Spacer(minLength: 0)
+                            .padding(.trailing, TriggerCapsuleMetrics.shadowPadding)
                         }
-                        .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
                     }
+                    .padding(.vertical, 16)
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: 560)
                 }
             }
-            .frame(height: 116)
+            .frame(minHeight: showsMoreCard ? 260 : 116)
             .frame(maxWidth: .infinity)
             .background(LightThemeTokens.subtleSurface)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -161,7 +271,7 @@ struct CapsuleCustomizationView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                    Text(String(localized: "当前已启用 \(enabledCount) 项，建议保持 5 项以内以获得更紧凑的悬浮胶囊体验。"))
+                    Text(String(localized: "当前固定按钮已启用 \(enabledCount) 项，建议保持 5 项以内以获得更紧凑的悬浮胶囊体验。"))
                         .font(.system(size: 11.5))
                 }
                 .foregroundStyle(LightThemeTokens.fallbackBannerText)
@@ -203,7 +313,7 @@ struct CapsuleCustomizationView: View {
     private var actionListSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(String(localized: "快捷动作排序与开关（拖拽调整顺序）"))
+                Text(String(localized: "固定动作排序与开关（拖拽调整顺序）"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(LightThemeTokens.textPrimary)
 
@@ -269,6 +379,11 @@ struct CapsuleCustomizationView: View {
             .scrollDisabled(true)
             .frame(height: CGFloat(currentItems.count) * 38 + 6)
             .lightCardSurface(cornerRadius: 8)
+
+            Text(String(localized: "快捷技巧：按住 Option (⌥) 点击「复制」可自动净链或去换行复制；按住 ⌥ 点击「搜索」自动加双引号精确检索。"))
+                .font(.system(size: 11))
+                .foregroundStyle(LightThemeTokens.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -282,6 +397,230 @@ struct CapsuleCustomizationView: View {
                 }
             }
         )
+    }
+
+    // MARK: - Smart Trailing Slot & "More ▾" Menu Settings
+
+    private var smartTrailingSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(String(localized: "智能尾槽与「更多 ▾」动作"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+                Spacer()
+                Button(String(localized: "重置智能项")) {
+                    smartConfig = .default
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(localized: "启用尾槽动态智能按钮"))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                        Text(String(localized: "始终追加在胶囊最末位，不打乱固定按钮顺序；点击 ▾ 展开更多上下文操作"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(LightThemeTokens.textTertiary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $smartConfig.isEnabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                }
+
+                if smartConfig.isEnabled {
+                    SettingsLightDivider()
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(localized: "普通文本也保留「更多 ▾」入口"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Text(String(localized: "即使未命中链接/时间戳等规则，也可一键生成二维码、去换行复制或调用自定义动作"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(LightThemeTokens.textTertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $smartConfig.showMoreOnPlainText)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
+                    }
+
+                    SettingsLightDivider()
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                        smartFeatureToggle("打开链接 / 裸域名", icon: "safari", isOn: $smartConfig.enableOpenURL)
+                        smartFeatureToggle("生成离线二维码", icon: "qrcode", isOn: $smartConfig.enableQRCode)
+                        smartFeatureToggle("净链复制（去追踪参数）", icon: "sparkles", isOn: $smartConfig.enableCleanURL)
+                        smartFeatureToggle("中文 URL 编码 / 解码", icon: "character.textbox", isOn: $smartConfig.enableURLCodec)
+                        smartFeatureToggle("访达定位本地路径", icon: "folder", isOn: $smartConfig.enableFilePath)
+                        smartFeatureToggle("时间戳即时解析", icon: "clock", isOn: $smartConfig.enableTimestamp)
+                        smartFeatureToggle("HEX 色值预览与转换", icon: "paintpalette", isOn: $smartConfig.enableColor)
+                        smartFeatureToggle("数学算式即时求值", icon: "equal.circle", isOn: $smartConfig.enableMath)
+                        smartFeatureToggle("JSON 格式化 / Base64", icon: "curlybraces", isOn: $smartConfig.enableJSONAndBase64)
+                    }
+
+                    SettingsLightDivider()
+
+                    // Custom actions inside "More ▾" (up to 3)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(String(localized: "「更多 ▾」自定义快捷动作（最多 \(SmartCapsuleConfig.maxCustomActions) 条）"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Spacer()
+                            Text("\(smartConfig.customActions.count)/\(SmartCapsuleConfig.maxCustomActions)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(LightThemeTokens.textTertiary)
+                        }
+
+                        if !smartConfig.customActions.isEmpty {
+                            VStack(spacing: 6) {
+                                ForEach(smartConfig.customActions) { custom in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: custom.iconSystemName)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(LightThemeTokens.activePillText)
+                                            .frame(width: 16)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(custom.title)
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(LightThemeTokens.textPrimary)
+                                            Text(custom.payload)
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(LightThemeTokens.textTertiary)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+                                        Spacer()
+                                        Toggle(
+                                            "",
+                                            isOn: Binding(
+                                                get: { custom.isEnabled },
+                                                set: { enabled in
+                                                    if let idx = smartConfig.customActions.firstIndex(where: { $0.id == custom.id }) {
+                                                        smartConfig.customActions[idx].isEnabled = enabled
+                                                    }
+                                                }
+                                            )
+                                        )
+                                        .toggleStyle(.switch)
+                                        .controlSize(.mini)
+                                        .labelsHidden()
+
+                                        Button {
+                                            smartConfig.customActions.removeAll { $0.id == custom.id }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(LightThemeTokens.textSecondary)
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help(String(localized: "删除"))
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(LightThemeTokens.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
+                            }
+                        }
+
+                        if smartConfig.customActions.count < SmartCapsuleConfig.maxCustomActions {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    TextField(String(localized: "动作名称（如 Perplexity / 英文润色）"), text: $newCustomTitle)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 12))
+
+                                    Picker("", selection: $newCustomKind) {
+                                        ForEach(CustomCapsuleActionKind.allCases, id: \.self) { kind in
+                                            Text(kind.displayName).tag(kind)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 146)
+                                }
+
+                                HStack(spacing: 8) {
+                                    TextField(
+                                        newCustomKind == .openURL
+                                            ? String(localized: "https://www.perplexity.ai/search?q=%s")
+                                            : String(localized: "请将以上内容润色为简洁自然的专业英文"),
+                                        text: $newCustomPayload
+                                    )
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12, design: newCustomKind == .openURL ? .monospaced : .default))
+
+                                    Button(String(localized: "添加")) {
+                                        addCustomAction()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+
+                                if let customActionError {
+                                    Text(customActionError)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(LightThemeTokens.errorText)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .lightCardSurface(cornerRadius: 8)
+        }
+    }
+
+    private func smartFeatureToggle(_ title: String, icon: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11))
+                    .foregroundStyle(isOn.wrappedValue ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
+                    .frame(width: 14)
+                Text(title)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+                    .lineLimit(1)
+            }
+        }
+        .toggleStyle(.checkbox)
+        .controlSize(.small)
+    }
+
+    private func addCustomAction() {
+        guard smartConfig.customActions.count < SmartCapsuleConfig.maxCustomActions else { return }
+        let title = newCustomTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = newCustomPayload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            customActionError = String(localized: "请填写动作名称")
+            return
+        }
+        guard !payload.isEmpty else {
+            customActionError = newCustomKind == .openURL
+                ? String(localized: "请填写包含 %s 的 http/https URL 模板")
+                : String(localized: "请填写 AI 提示词指令")
+            return
+        }
+        if newCustomKind == .openURL {
+            if case let .invalid(err) = SearchEngineConfig.validateTemplate(payload) {
+                customActionError = err.errorMessage
+                return
+            }
+        }
+        customActionError = nil
+        smartConfig.customActions.append(
+            CustomCapsuleAction(title: title, kind: newCustomKind, payload: payload, isEnabled: true)
+        )
+        newCustomTitle = ""
+        newCustomPayload = ""
     }
 
     // MARK: - Search Engine Settings

@@ -389,6 +389,84 @@ final class TranslationCoordinator {
         }
     }
 
+    /// Triggered by a user-defined custom AI prompt inside the floating capsule「更多」menu.
+    func triggerCustomPromptAction(title _: String, instruction: String, text: String) {
+        releaseScreenshotContext()
+        isLookupMode = false
+        prepareActionSession(with: text, slot: .ask)
+        submitAskFollowUp(instruction)
+    }
+
+    /// Replaces the currently selected text in the previously active app with `text`
+    /// by snapshotting full pasteboard fidelity under `ClipboardGrabber.withStableAccess`,
+    /// writing clean text, sending `⌘V`, and restoring the prior pasteboard only if unmodified.
+    func replaceSelectionInFrontmostApp(with text: String, dismissPopup: () -> Void) {
+        let cleaned = MarkdownSupport.removingAttachmentPlaceholders(text)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+
+        permissionManager.refresh()
+        guard permissionManager.isAccessibilityGranted else {
+            let pb = NSPasteboard.general
+            ClipboardWriteCoordinator.suppressNextChange(matching: cleaned)
+            pb.clearContents()
+            pb.setString(cleaned, forType: .string)
+            return
+        }
+
+        dismissPopup()
+
+        Task { @MainActor in
+            _ = await ClipboardGrabber.withStableAccess { pb -> Bool? in
+                ClipboardWriteCoordinator.beginInternalOperation()
+                defer { ClipboardWriteCoordinator.endInternalOperation() }
+
+                let savedItems: [[(NSPasteboard.PasteboardType, Data)]] = (pb.pasteboardItems ?? []).compactMap { item in
+                    let pairs = item.types.compactMap { type -> (NSPasteboard.PasteboardType, Data)? in
+                        guard let data = item.data(forType: type) else { return nil }
+                        return (type, data)
+                    }
+                    return pairs.isEmpty ? nil : pairs
+                }
+
+                pb.clearContents()
+                pb.setString(cleaned, forType: .string)
+                let expectedChangeCount = pb.changeCount
+
+                try? await Task.sleep(for: .milliseconds(75))
+                Self.postCommandVKeystroke()
+                try? await Task.sleep(for: .milliseconds(360))
+
+                // Only restore prior clipboard if the user did not copy something else in the meantime
+                if pb.changeCount == expectedChangeCount {
+                    pb.clearContents()
+                    if !savedItems.isEmpty {
+                        let restored = savedItems.map { pairs -> NSPasteboardItem in
+                            let item = NSPasteboardItem()
+                            for (type, data) in pairs {
+                                item.setData(data, forType: type)
+                            }
+                            return item
+                        }
+                        pb.writeObjects(restored)
+                    }
+                }
+                return true
+            }
+        }
+    }
+
+    private static func postCommandVKeystroke() {
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true), // 'v'
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
+        else { return }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
+    }
+
     /// Legacy OCR shortcut helper (kept for existing tests and explicit translate-after-OCR callers).
     @discardableResult
     func ocrAndTranslate() async -> ActionOutcome {
