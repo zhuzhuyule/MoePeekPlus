@@ -498,6 +498,29 @@ struct SmartMoreMenuView: View {
         }
     }
 
+    /// Computes the exact SwiftUI layout size for the floating non-scrolling menu panel
+    /// using `NSHostingController.sizeThatFits(in:)` with unconstrained height so top/bottom
+    /// borders and items can NEVER be clipped by an initial container frame.
+    @MainActor
+    static func measuredPanelSize(
+        for viewModel: SmartMoreMenuViewModel,
+        includesShadowPadding: Bool = true
+    ) -> NSSize {
+        let pad: CGFloat = includesShadowPadding ? 4 : 0
+        let proposedWidth: CGFloat = 256 + pad * 2
+        let view = SmartMoreMenuView(
+            viewModel: viewModel,
+            isPreview: false,
+            includesShadowPadding: includesShadowPadding
+        )
+        let controller = NSHostingController(rootView: view)
+        let measured = controller.sizeThatFits(in: CGSize(width: proposedWidth, height: 2_000))
+        return NSSize(
+            width: max(proposedWidth, ceil(measured.width)),
+            height: max(48 + pad * 2, ceil(measured.height))
+        )
+    }
+
     private func menuRow(action: SmartTrailingAction, index: Int) -> some View {
         let isHighlighted = viewModel.highlightedIndex == index
         return HStack(spacing: 8) {

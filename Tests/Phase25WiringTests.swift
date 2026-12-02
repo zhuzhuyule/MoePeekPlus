@@ -717,29 +717,40 @@ struct Phase25DynamicCapsuleTests {
             for: "今天天气真不错",
             config: .default
         )
-        #expect(!resolution.moreItems.isEmpty)
+        #expect(resolution.moreItems.count == 4)
 
         let hoverVM = SmartMoreMenuViewModel(
             resolution: resolution,
             highlightedIndex: nil,
             showsShortcutBadges: false
         )
-        let hoverHost = NSHostingView(rootView: SmartMoreMenuView(viewModel: hoverVM, includesShadowPadding: true))
-        hoverHost.layoutSubtreeIfNeeded()
-        let hoverSize = hoverHost.fittingSize
+        let hoverSize = SmartMoreMenuView.measuredPanelSize(for: hoverVM, includesShadowPadding: true)
 
         let lockedVM = SmartMoreMenuViewModel(
             resolution: resolution,
             highlightedIndex: 0,
             showsShortcutBadges: true
         )
-        let lockedHost = NSHostingView(rootView: SmartMoreMenuView(viewModel: lockedVM, includesShadowPadding: true))
-        lockedHost.layoutSubtreeIfNeeded()
-        let lockedSize = lockedHost.fittingSize
+        let lockedSize = SmartMoreMenuView.measuredPanelSize(for: lockedVM, includesShadowPadding: true)
 
-        // Toggling shortcut badges or highlight on click-lock must produce ZERO height/width drift
+        // Toggling shortcut badges or highlight must produce ZERO height/width drift
         #expect(abs(hoverSize.width - lockedSize.width) < 0.01)
         #expect(abs(hoverSize.height - lockedSize.height) < 0.01)
+        // 4 rows + 2 section headers + divider + padding MUST exceed 180pt (never truncated to a 120pt initial frame!)
+        #expect(hoverSize.width >= 264)
+        #expect(hoverSize.height >= 180)
+
+        // 8-item packed menu must grow cleanly beyond the 4-item height without clipping
+        var packed = SmartCapsuleConfig.default
+        packed.enabledBuiltInServices = BuiltInSmartServicePreset.allCases
+        let packedResolution = SmartTrailingResolver.resolve(
+            for: "https://zh.wikipedia.org/wiki/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD?utm_source=x",
+            config: packed
+        )
+        #expect(packedResolution.moreItems.count == SmartTrailingResolver.maxMoreItems)
+        let packedVM = SmartMoreMenuViewModel(resolution: packedResolution, showsShortcutBadges: false)
+        let packedSize = SmartMoreMenuView.measuredPanelSize(for: packedVM, includesShadowPadding: true)
+        #expect(packedSize.height >= hoverSize.height + 120)
     }
 
     @Test @MainActor func advancedExplainELI5AndKISSCapsuleAndMoreMenuRouting() {

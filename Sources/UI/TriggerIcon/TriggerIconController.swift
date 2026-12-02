@@ -409,9 +409,9 @@ final class TriggerIconController: NSObject {
         }
 
         let shadowPad: CGFloat = 4
-        let initialSize = NSSize(width: 264, height: 120)
+        let panelSize = SmartMoreMenuView.measuredPanelSize(for: menuVM, includesShadowPadding: true)
         let menuPanel = MoreMenuPanel(
-            contentRect: NSRect(origin: .zero, size: initialSize),
+            contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -425,25 +425,13 @@ final class TriggerIconController: NSObject {
         menuPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         LightThemeTokens.applySystemAppearance(to: menuPanel)
 
-        let container = TriggerCapsuleContainerView(frame: NSRect(origin: .zero, size: initialSize))
+        let container = TriggerCapsuleContainerView(frame: NSRect(origin: .zero, size: panelSize))
         let hosting = NSHostingView(rootView: menuView)
         hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
         hosting.frame = container.bounds
         container.addSubview(hosting)
         menuPanel.contentView = container
-
-        // Measure AFTER attaching to the panel so Retina backing scale & font metrics are exact,
-        // preventing any subpixel clipping of the top/bottom HD patch borders.
-        hosting.layoutSubtreeIfNeeded()
-        let fitting = hosting.fittingSize
-        let panelSize = NSSize(
-            width: max(256 + shadowPad * 2, ceil(fitting.width)),
-            height: max(48 + shadowPad * 2, ceil(fitting.height))
-        )
-        menuPanel.setContentSize(panelSize)
-        container.frame = NSRect(origin: .zero, size: panelSize)
-        hosting.frame = container.bounds
 
         container.onMouseEntered = { [weak self] in
             guard let self else { return }
