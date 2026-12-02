@@ -404,7 +404,7 @@ final class TriggerIconController: NSObject {
 
         let hosting = NSHostingView(rootView: menuView)
         let fitting = hosting.fittingSize
-        let panelSize = NSSize(width: max(240, fitting.width), height: max(48, fitting.height))
+        let panelSize = NSSize(width: max(260, fitting.width), height: max(48, fitting.height))
 
         let container = TriggerCapsuleContainerView(frame: NSRect(origin: .zero, size: panelSize))
         hosting.sizingOptions = []
@@ -443,14 +443,14 @@ final class TriggerIconController: NSObject {
 
         // Position tightly anchored below (or above) the trailing edge of the capsule;
         // on compact screens where clamping would overlap the capsule vertically, place beside the capsule instead.
-        let shadowPad: CGFloat = 6
+        let shadowPad: CGFloat = 2
         let capsuleVisualRect = capsulePanel.frame.insetBy(
             dx: TriggerCapsuleMetrics.shadowPadding,
             dy: TriggerCapsuleMetrics.shadowPadding
         )
         let visualWidth = panelSize.width - shadowPad * 2
         let visualHeight = panelSize.height - shadowPad * 2
-        let gap: CGFloat = 6
+        let gap: CGFloat = 4
         let margin = TriggerCapsuleMetrics.screenEdgeMargin
 
         let minX = activeVisibleFrame.minX + margin
@@ -483,14 +483,10 @@ final class TriggerIconController: NSObject {
         }
 
         menuPanel.setFrameOrigin(NSPoint(x: visualX - shadowPad, y: visualY - shadowPad))
-        menuPanel.alphaValue = 0
+        menuPanel.alphaValue = 1
         menuPanel.order(.below, relativeTo: capsulePanel.windowNumber)
         if clickLocked {
             menuPanel.makeKey()
-        }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
-            menuPanel.animator().alphaValue = 1
         }
 
         moreMenuPanel = menuPanel

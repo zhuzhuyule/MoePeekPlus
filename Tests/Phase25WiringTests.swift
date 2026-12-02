@@ -663,6 +663,55 @@ struct Phase25DynamicCapsuleTests {
         )
     }
 
+    @Test func smartMenuContextAdaptationAndPerItemVisibility() {
+        var allEnabled = SmartCapsuleConfig.default
+        allEnabled.enabledBuiltInServices = BuiltInSmartServicePreset.allCases
+
+        // 1. English sentence -> hides redundant "译为地道英文" and puts "译为简体中文" first
+        let enRes = SmartTrailingResolver.resolve(
+            for: "This update streamlines the floating menu with crisp borders.",
+            config: allEnabled
+        )
+        #expect(enRes.moreItems.first?.id == "preset:translateToChinese")
+        #expect(!enRes.moreItems.contains(where: { $0.id == "preset:translateToEnglish" }))
+
+        // 2. Chinese short phrase -> hides redundant "译为简体中文" & short-phrase "提炼 3 条要点", puts "译为地道英文" first
+        let zhShort = SmartTrailingResolver.resolve(for: "今天天气真不错", config: allEnabled)
+        #expect(zhShort.moreItems.first?.id == "preset:translateToEnglish")
+        #expect(!zhShort.moreItems.contains(where: { $0.id == "preset:translateToChinese" }))
+        #expect(!zhShort.moreItems.contains(where: { $0.id == "preset:summarizeBullets" }))
+
+        // 3. Code / Error snippet -> boosts "代码 / 报错诊断" to #1
+        let codeRes = SmartTrailingResolver.resolve(
+            for: "TypeError: Cannot read properties of undefined (reading 'token')",
+            config: allEnabled
+        )
+        #expect(codeRes.moreItems.first?.id == "preset:explainCodeOrError")
+
+        // 3b. Plain English starting with "Let" or "Select" must NOT be misclassified as code
+        let proseProfile = SmartMenuContextClassifier.analyze("Let me know if you can select a time tomorrow.")
+        #expect(proseProfile.language == .english)
+        #expect(proseProfile.isCodeOrError == false)
+
+        // 4. Long Chinese paragraph -> boosts "提炼 3 条要点" above plain translation
+        let longZh = String(repeating: "这是一段用于测试长文要点提炼智能排序功能的中文示例段落。", count: 5)
+        let longRes = SmartTrailingResolver.resolve(for: longZh, config: allEnabled)
+        #expect(longRes.moreItems.first?.id == "preset:summarizeBullets")
+
+        // 5. Per-item visibility toggles (unwrap line breaks, markdown link, static mode)
+        var customVis = SmartCapsuleConfig.default
+        customVis.enableUnwrapLineBreaks = false
+        customVis.enableMarkdownLink = false
+        customVis.enableSmartMenuAdaptation = false
+        let multiLine = SmartTrailingResolver.resolve(for: "第一行文本\n第二行文本", config: customVis)
+        #expect(!multiLine.moreItems.contains(where: { $0.id == "copy-unwrapped" }))
+        // Static mode keeps redundant same-language preset if enabled
+        #expect(multiLine.moreItems.contains(where: { $0.id == "preset:translateToChinese" }))
+
+        let urlNoMD = SmartTrailingResolver.resolve(for: "https://example.com/docs", config: customVis)
+        #expect(!urlNoMD.moreItems.contains(where: { $0.id == "copy-markdown-link" }))
+    }
+
     @Test func capsuleSearchActionOpensValidatedURLAndDismissesWithoutOpeningPopup() {
         let uniquePB = NSPasteboard.withUniqueName()
         defer { uniquePB.releaseGlobally() }
@@ -806,7 +855,7 @@ struct Phase25StatusBarAndURLRoutingTests {
         )
 
         let offMenu = controller.buildMenu()
-        #expect(offMenu.appearance?.name == .aqua)
+        #expect(offMenu.appearance == nil)
 
         let separators = offMenu.items.filter(\.isSeparatorItem)
         let clickable = offMenu.items.filter { !$0.isSeparatorItem }

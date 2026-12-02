@@ -174,7 +174,6 @@ struct TriggerCapsuleView: View {
                 ? expandedWindow.height
                 : TriggerCapsuleMetrics.collapsedWindowSize.height
         )
-        .preferredColorScheme(.light)
     }
 
     private var collapsedBall: some View {
@@ -185,10 +184,13 @@ struct TriggerCapsuleView: View {
             ZStack(alignment: .topTrailing) {
                 ZStack {
                     Circle()
-                        .fill(Color.white.opacity(0.96))
+                        .fill(LightThemeTokens.flatPatchFill)
+                    Circle()
+                        .inset(by: 1)
+                        .strokeBorder(LightThemeTokens.flatPatchOuterRing, lineWidth: 0.75)
                     Circle()
                         .strokeBorder(
-                            viewModel.isBallHovered ? LightThemeTokens.activePillBorder : LightThemeTokens.toastBorder,
+                            viewModel.isBallHovered ? LightThemeTokens.activePillBorder : LightThemeTokens.flatPatchBorder,
                             lineWidth: 1
                         )
                     MoePeekPlusBrandGlyph(size: 16, tint: LightThemeTokens.pinnedAccent)
@@ -197,18 +199,12 @@ struct TriggerCapsuleView: View {
                     width: TriggerCapsuleMetrics.collapsedVisualSize.width,
                     height: TriggerCapsuleMetrics.collapsedVisualSize.height
                 )
-                .shadow(
-                    color: Color(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0).opacity(0.14),
-                    radius: 4,
-                    x: 0,
-                    y: 2
-                )
 
                 if viewModel.smartResolution.hasContextualPrimary {
                     Circle()
                         .fill(LightThemeTokens.pinnedAccent)
                         .frame(width: 7, height: 7)
-                        .overlay(Circle().stroke(Color.white, lineWidth: 1.2))
+                        .overlay(Circle().stroke(LightThemeTokens.flatPatchFill, lineWidth: 1.2))
                         .offset(x: 1, y: -1)
                 }
             }
@@ -256,17 +252,16 @@ struct TriggerCapsuleView: View {
         .frame(width: visualSize.width, height: visualSize.height)
         .background(
             Capsule(style: .continuous)
-                .fill(Color.white.opacity(0.97))
+                .fill(LightThemeTokens.flatPatchFill)
         )
         .overlay(
             Capsule(style: .continuous)
-                .strokeBorder(LightThemeTokens.toastBorder, lineWidth: 1)
+                .inset(by: 1)
+                .strokeBorder(LightThemeTokens.flatPatchOuterRing, lineWidth: 0.75)
         )
-        .shadow(
-            color: Color(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0).opacity(0.16),
-            radius: 5,
-            x: 0,
-            y: 2
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(LightThemeTokens.flatPatchBorder, lineWidth: 1)
         )
     }
 
@@ -285,14 +280,14 @@ struct TriggerCapsuleView: View {
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: action.iconSystemName)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                 Text(action.title)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(isHovered ? LightThemeTokens.activePillText : LightThemeTokens.textPrimary)
-            .frame(maxWidth: .infinity, maxHeight: 26)
+            .frame(maxWidth: .infinity, maxHeight: 28)
             .background(
                 Capsule(style: .continuous)
                     .fill(isHovered ? LightThemeTokens.activePillBackground : Color.clear)
@@ -333,16 +328,16 @@ struct TriggerCapsuleView: View {
                         )
                 } else {
                     Image(systemName: action.iconSystemName)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                 }
                 Text(action.title)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             .foregroundStyle(LightThemeTokens.activePillText)
             .padding(.horizontal, 7)
-            .frame(width: width, height: 26)
+            .frame(width: width, height: 28)
             .background(
                 Capsule(style: .continuous)
                     .fill(
@@ -364,9 +359,9 @@ struct TriggerCapsuleView: View {
             onToggleMoreMenu()
         } label: {
             Image(systemName: viewModel.isMoreMenuOpen ? "chevron.up" : "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(isActive ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
-                .frame(width: TriggerCapsuleMetrics.smartMoreButtonWidth, height: 26)
+                .frame(width: TriggerCapsuleMetrics.smartMoreButtonWidth, height: 28)
                 .background(
                     Capsule(style: .continuous)
                         .fill(isActive ? LightThemeTokens.activePillBackground : Color.clear)
@@ -458,21 +453,21 @@ struct SmartMoreMenuView: View {
         let sections = viewModel.resolution.sectionedMoreItems
         let showSectionHeaders = sections.count > 1
 
-        return VStack(alignment: .leading, spacing: 1) {
+        return VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(sections.enumerated()), id: \.element.section) { secIdx, group in
                 if secIdx > 0 {
                     SettingsLightDivider()
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                 }
 
                 if showSectionHeaders {
                     Text(group.section.title)
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(LightThemeTokens.textTertiary)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 10)
                         .padding(.top, secIdx == 0 ? 2 : 1)
-                        .padding(.bottom, 1)
+                        .padding(.bottom, 2)
                 }
 
                 ForEach(group.entries, id: \.action.id) { entry in
@@ -480,28 +475,16 @@ struct SmartMoreMenuView: View {
                 }
             }
         }
-        .padding(.vertical, 5)
-        .padding(.horizontal, 5)
-        .frame(width: 228, alignment: .leading)
-        .background(Color.white.opacity(0.98))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(LightThemeTokens.toastBorder, lineWidth: 1)
-        )
-        .shadow(
-            color: Color(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0).opacity(0.14),
-            radius: 5,
-            x: 0,
-            y: 2
-        )
-        .preferredColorScheme(.light)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .frame(width: 256, alignment: .leading)
+        .flatPatchSurface(cornerRadius: 9)
     }
 
     var body: some View {
         if includesShadowPadding {
             menuCard
-                .padding(6)
+                .padding(2)
         } else {
             menuCard
         }
@@ -513,51 +496,51 @@ struct SmartMoreMenuView: View {
             guard !isPreview else { return }
             onSelect(action)
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Image(systemName: action.iconSystemName)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
-                    .frame(width: 14)
+                    .frame(width: 18)
 
-                VStack(alignment: .leading, spacing: 0.5) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(action.title)
-                        .font(.system(size: 11.5, weight: isHighlighted ? .semibold : .medium))
+                        .font(.system(size: 13.5, weight: isHighlighted ? .semibold : .medium))
                         .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textPrimary)
                         .lineLimit(1)
                     if let subtitle = action.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: 9.5, design: .monospaced))
+                            .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(LightThemeTokens.textTertiary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
                 if viewModel.showsShortcutBadges, index < SmartTrailingResolver.maxMoreItems {
                     Text("\(index + 1)")
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary.opacity(0.85))
-                        .frame(width: 15, height: 15)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isHighlighted ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
+                        .frame(width: 18, height: 18)
                         .background(
-                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(isHighlighted ? LightThemeTokens.activePillBorder.opacity(0.28) : LightThemeTokens.subtleSurface)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                .strokeBorder(isHighlighted ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder.opacity(0.75), lineWidth: 0.5)
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(isHighlighted ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder, lineWidth: 0.75)
                         )
                 }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4.5)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(isHighlighted ? LightThemeTokens.activePillBackground : Color.clear)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering in
@@ -708,13 +691,7 @@ struct QRCodePreviewView: View {
         }
         .padding(14)
         .frame(width: 268)
-        .background(LightThemeTokens.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(LightThemeTokens.toastBorder, lineWidth: 1)
-        )
-        .preferredColorScheme(.light)
+        .flatPatchSurface(cornerRadius: 10)
     }
 }
 
@@ -773,7 +750,7 @@ final class QRCodePanelController: NSObject, NSWindowDelegate {
         )
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         LightThemeTokens.applyLightAppearance(to: panel)

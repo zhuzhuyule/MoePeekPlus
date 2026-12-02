@@ -1646,6 +1646,9 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
     var enableFXAndUnit: Bool = true
     var enableDevTools: Bool = true
     var enableRedactedCopy: Bool = true
+    var enableUnwrapLineBreaks: Bool = true
+    var enableMarkdownLink: Bool = true
+    var enableSmartMenuAdaptation: Bool = true
     var enabledBuiltInServices: [BuiltInSmartServicePreset] = BuiltInSmartServicePreset.defaultEnabled
     var customActions: [CustomCapsuleAction] = []
 
@@ -1664,6 +1667,9 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         enableFXAndUnit: Bool = true,
         enableDevTools: Bool = true,
         enableRedactedCopy: Bool = true,
+        enableUnwrapLineBreaks: Bool = true,
+        enableMarkdownLink: Bool = true,
+        enableSmartMenuAdaptation: Bool = true,
         enabledBuiltInServices: [BuiltInSmartServicePreset] = BuiltInSmartServicePreset.defaultEnabled,
         customActions: [CustomCapsuleAction] = []
     ) {
@@ -1681,6 +1687,9 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         self.enableFXAndUnit = enableFXAndUnit
         self.enableDevTools = enableDevTools
         self.enableRedactedCopy = enableRedactedCopy
+        self.enableUnwrapLineBreaks = enableUnwrapLineBreaks
+        self.enableMarkdownLink = enableMarkdownLink
+        self.enableSmartMenuAdaptation = enableSmartMenuAdaptation
         self.enabledBuiltInServices = enabledBuiltInServices
         self.customActions = customActions
     }
@@ -1689,6 +1698,7 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         case isEnabled, showMoreOnPlainText, enableOpenURL, enableQRCode, enableCleanURL
         case enableURLCodec, enableFilePath, enableTimestamp, enableColor, enableMath
         case enableJSONAndBase64, enableFXAndUnit, enableDevTools, enableRedactedCopy
+        case enableUnwrapLineBreaks, enableMarkdownLink, enableSmartMenuAdaptation
         case enabledBuiltInServices, customActions
     }
 
@@ -1708,6 +1718,9 @@ struct SmartCapsuleConfig: Codable, Equatable, Hashable, Sendable, Defaults.Seri
         enableFXAndUnit = try c.decodeIfPresent(Bool.self, forKey: .enableFXAndUnit) ?? true
         enableDevTools = try c.decodeIfPresent(Bool.self, forKey: .enableDevTools) ?? true
         enableRedactedCopy = try c.decodeIfPresent(Bool.self, forKey: .enableRedactedCopy) ?? true
+        enableUnwrapLineBreaks = try c.decodeIfPresent(Bool.self, forKey: .enableUnwrapLineBreaks) ?? true
+        enableMarkdownLink = try c.decodeIfPresent(Bool.self, forKey: .enableMarkdownLink) ?? true
+        enableSmartMenuAdaptation = try c.decodeIfPresent(Bool.self, forKey: .enableSmartMenuAdaptation) ?? true
         enabledBuiltInServices = try c.decodeIfPresent([BuiltInSmartServicePreset].self, forKey: .enabledBuiltInServices)
             ?? BuiltInSmartServicePreset.defaultEnabled
         customActions = try c.decodeIfPresent([CustomCapsuleAction].self, forKey: .customActions) ?? []
@@ -1921,19 +1934,21 @@ enum SmartTrailingResolver {
                 )
             }
 
-            let mdTitle = LocalMicroDataDetector.decodeChineseURL(host) ?? host
-            let mdLink = "[\(mdTitle)](\(firstURL.absoluteString))"
-            append(
-                SmartTrailingAction(
-                    id: "copy-markdown-link",
-                    title: String(localized: "复制为 Markdown 链接"),
-                    subtitle: mdLink,
-                    iconSystemName: "link.badge.plus",
-                    section: .utilities,
-                    operation: .copyText(value: mdLink, toastMessage: String(localized: "已复制 Markdown 链接"))
-                ),
-                to: &extraUtilityBucket
-            )
+            if config.enableMarkdownLink {
+                let mdTitle = LocalMicroDataDetector.decodeChineseURL(host) ?? host
+                let mdLink = "[\(mdTitle)](\(firstURL.absoluteString))"
+                append(
+                    SmartTrailingAction(
+                        id: "copy-markdown-link",
+                        title: String(localized: "复制为 Markdown 链接"),
+                        subtitle: mdLink,
+                        iconSystemName: "link.badge.plus",
+                        section: .utilities,
+                        operation: .copyText(value: mdLink, toastMessage: String(localized: "已复制 Markdown 链接"))
+                    ),
+                    to: &extraUtilityBucket
+                )
+            }
         }
 
         // 2. Local File Path context
@@ -2211,7 +2226,13 @@ enum SmartTrailingResolver {
             }
 
             // 8b. Built-in quick translation & AI writing presets (section: .aiAndTranslate)
-            for preset in BuiltInSmartServicePreset.allCases where config.isBuiltInServiceEnabled(preset) {
+            // When `enableSmartMenuAdaptation` is enabled, automatically filters redundant same-language
+            // translation options and prioritizes the most relevant actions for the selected text.
+            let enabledPresets = BuiltInSmartServicePreset.allCases.filter { config.isBuiltInServiceEnabled($0) }
+            let adaptedPresets = config.enableSmartMenuAdaptation
+                ? SmartMenuContextClassifier.adaptedPresets(enabledPresets, for: trimmed)
+                : enabledPresets
+            for preset in adaptedPresets {
                 append(
                     SmartTrailingAction(
                         id: "preset:\(preset.rawValue)",
@@ -2272,7 +2293,7 @@ enum SmartTrailingResolver {
                 )
             }
 
-            if trimmed.contains("\n") {
+            if config.enableUnwrapLineBreaks, trimmed.contains("\n") {
                 let unwrapped = LocalMicroDataDetector.stripLineBreaksForCopy(trimmed)
                 if unwrapped != trimmed {
                     append(
@@ -2348,5 +2369,160 @@ enum SmartTrailingResolver {
         }
 
         return SmartTrailingResolution(primary: primary, moreItems: orderedMore)
+    }
+}
+
+/// Pure, zero-latency (<0.2ms) local context classifier that adapts the "More ▾" built-in presets
+/// to the selected text's language, length, and code/error shape so menus stay smart and clutter-free.
+enum SmartMenuContextClassifier: Sendable {
+    enum DominantLanguage: Equatable, Sendable {
+        case chinese
+        case english
+        case japanese
+        case mixedOrOther
+    }
+
+    struct Profile: Equatable, Sendable {
+        let language: DominantLanguage
+        let isCodeOrError: Bool
+        let isLongText: Bool
+        let isShortPhrase: Bool
+    }
+
+    static func analyze(_ text: String) -> Profile {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var hanCount = 0
+        var kanaCount = 0
+        var asciiLetterCount = 0
+        var lineCount = 1
+
+        for scalar in trimmed.unicodeScalars {
+            if scalar == "\n" {
+                lineCount += 1
+            } else if (0x3040...0x30FF).contains(scalar.value) {
+                kanaCount += 1
+            } else if (0x4E00...0x9FFF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value) {
+                hanCount += 1
+            } else if (0x41...0x5A).contains(scalar.value) || (0x61...0x7A).contains(scalar.value) {
+                asciiLetterCount += 1
+            }
+        }
+
+        let totalLetters = hanCount + kanaCount + asciiLetterCount
+        let language: DominantLanguage
+        if totalLetters == 0 {
+            language = .mixedOrOther
+        } else if kanaCount >= 2 && Double(kanaCount) / Double(totalLetters) >= 0.12 {
+            language = .japanese
+        } else if hanCount > 0 && Double(hanCount) / Double(totalLetters) >= 0.35 && Double(asciiLetterCount) / Double(totalLetters) < 0.45 {
+            language = .chinese
+        } else if asciiLetterCount >= 2 && hanCount == 0 && kanaCount == 0 {
+            language = .english
+        } else {
+            language = .mixedOrOther
+        }
+
+        let isCodeOrError = looksLikeCodeOrError(trimmed)
+        let charCount = trimmed.count
+        let isLongText = charCount >= 80 || lineCount >= 3
+        let isShortPhrase = charCount < 15 && lineCount == 1
+
+        return Profile(
+            language: language,
+            isCodeOrError: isCodeOrError,
+            isLongText: isLongText,
+            isShortPhrase: isShortPhrase
+        )
+    }
+
+    static func adaptedPresets(
+        _ enabled: [BuiltInSmartServicePreset],
+        for text: String
+    ) -> [BuiltInSmartServicePreset] {
+        guard !enabled.isEmpty else { return [] }
+        let profile = analyze(text)
+
+        // 1. Filter out clearly redundant presets for the current selection
+        let filtered = enabled.filter { preset in
+            switch preset {
+            case .translateToChinese:
+                return profile.language != .chinese
+            case .translateToEnglish:
+                return profile.language != .english
+            case .translateToJapanese:
+                return profile.language != .japanese
+            case .summarizeBullets:
+                return !profile.isShortPhrase
+            case .fixGrammar, .polishProfessional, .explainCodeOrError:
+                return true
+            }
+        }
+
+        let candidates = filtered.isEmpty ? enabled : filtered
+
+        // 2. Score and stably sort remaining presets so the highest-intent actions appear first
+        func score(for preset: BuiltInSmartServicePreset) -> Int {
+            var s = 0
+            if profile.isCodeOrError {
+                if preset == .explainCodeOrError { s += 50 }
+                if preset == .polishProfessional { s -= 15 }
+                if preset == .fixGrammar { s -= 10 }
+            }
+            if profile.isLongText && preset == .summarizeBullets {
+                s += 30
+            }
+            switch profile.language {
+            case .english, .japanese:
+                if preset == .translateToChinese { s += 25 }
+            case .chinese:
+                if preset == .translateToEnglish { s += 25 }
+            case .mixedOrOther:
+                break
+            }
+            return s
+        }
+
+        return candidates.enumerated()
+            .sorted { lhs, rhs in
+                let ls = score(for: lhs.element)
+                let rs = score(for: rhs.element)
+                return ls == rs ? lhs.offset < rhs.offset : ls > rs
+            }
+            .map(\.element)
+    }
+
+    private static func looksLikeCodeOrError(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let errorMarkers = [
+            "error:", "exception", "traceback", "stack trace", "panic:", "fatal:",
+            "typeerror", "referenceerror", "syntaxerror", "nullpointerexception",
+            "segfault", "segmentation fault", "exit code", "errno", "failed with",
+        ]
+        if errorMarkers.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        let strongCodeTokens = [
+            "func ", "const ", "struct ", "async ", "await ",
+            "curl ", "=>", "::", "```", "===", "!==", "-> ",
+        ]
+        if strongCodeTokens.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        if lower.contains("select ") && lower.contains(" from ") {
+            return true
+        }
+        if (lower.hasPrefix("let ") || lower.hasPrefix("var ") || lower.contains("\nlet ") || lower.contains("\nvar "))
+            && text.contains("=")
+        {
+            return true
+        }
+        if (lower.hasPrefix("import ") || lower.contains("\nimport "))
+            && (text.contains(".") || text.contains(";") || lower.contains(" from ") || text.split(separator: " ").count == 2)
+        {
+            return true
+        }
+        let hasBraces = text.contains("{") && text.contains("}")
+        let hasParensAndSemi = text.contains("(") && text.contains(")") && text.contains(";")
+        return hasBraces || hasParensAndSemi
     }
 }

@@ -75,6 +75,9 @@ private enum SmartPreviewScenario: String, CaseIterable, Identifiable {
     case timestamp
     case color
     case math
+    case currency
+    case englishText
+    case codeError
     case plainText
 
     var id: String { rawValue }
@@ -86,7 +89,10 @@ private enum SmartPreviewScenario: String, CaseIterable, Identifiable {
         case .timestamp: String(localized: "时间戳")
         case .color: String(localized: "色值")
         case .math: String(localized: "算式")
-        case .plainText: String(localized: "普通文本")
+        case .currency: String(localized: "汇率")
+        case .englishText: String(localized: "英文句子")
+        case .codeError: String(localized: "代码报错")
+        case .plainText: String(localized: "中文文本")
         }
     }
 
@@ -102,8 +108,14 @@ private enum SmartPreviewScenario: String, CaseIterable, Identifiable {
             "#1D4ED8"
         case .math:
             "1280 * 0.85"
+        case .currency:
+            "$29.99"
+        case .englishText:
+            "This update streamlines the floating menu with crisp borders and smart language adaptation."
+        case .codeError:
+            "TypeError: Cannot read properties of undefined (reading 'token')"
         case .plainText:
-            "选中任意段落文本\n支持二维码与去换行复制"
+            "选中任意段落文本\n支持二维码、智能筛选与去换行复制"
         }
     }
 }
@@ -158,7 +170,6 @@ struct CapsuleCustomizationView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(LightThemeTokens.subtleSurface)
-        .preferredColorScheme(.light)
         .onAppear {
             searchState = SearchEngineSettingsState(persistedConfig: persistedSearchConfig)
         }
@@ -453,19 +464,45 @@ struct CapsuleCustomizationView: View {
 
                     SettingsLightDivider()
 
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
-                        smartFeatureToggle("打开链接 / 裸域名", icon: "safari", isOn: $smartConfig.enableOpenURL)
-                        smartFeatureToggle("生成离线二维码", icon: "qrcode", isOn: $smartConfig.enableQRCode)
-                        smartFeatureToggle("净链复制（去追踪参数）", icon: "sparkles", isOn: $smartConfig.enableCleanURL)
-                        smartFeatureToggle("中文 URL 编码 / 解码", icon: "character.textbox", isOn: $smartConfig.enableURLCodec)
-                        smartFeatureToggle("访达定位本地路径", icon: "folder", isOn: $smartConfig.enableFilePath)
-                        smartFeatureToggle("时间戳即时解析", icon: "clock", isOn: $smartConfig.enableTimestamp)
-                        smartFeatureToggle("HEX 色值预览与转换", icon: "paintpalette", isOn: $smartConfig.enableColor)
-                        smartFeatureToggle("数学算式即时求值", icon: "equal.circle", isOn: $smartConfig.enableMath)
-                        smartFeatureToggle("JSON 格式化 / Base64", icon: "curlybraces", isOn: $smartConfig.enableJSONAndBase64)
-                        smartFeatureToggle("汇率 / 常用单位换算", icon: "yensign.circle", isOn: $smartConfig.enableFXAndUnit)
-                        smartFeatureToggle("JWT / Cron / Unicode / 命名", icon: "key.viewfinder", isOn: $smartConfig.enableDevTools)
-                        smartFeatureToggle("敏感信息脱敏复制", icon: "eye.slash", isOn: $smartConfig.enableRedactedCopy)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(localized: "「更多 ▾」智能语境筛选与排序"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(LightThemeTokens.textPrimary)
+                            Text(String(localized: "划选英文自动隐藏「译为英文」并置顶「译为中文」；划选报错置顶「代码诊断」；短词隐藏「提炼要点」"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(LightThemeTokens.textTertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $smartConfig.enableSmartMenuAdaptation)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
+                    }
+
+                    SettingsLightDivider()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(String(localized: "上下文识别与「更多 ▾」工具项显隐"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                            smartFeatureToggle("打开链接 / 裸域名", icon: "safari", isOn: $smartConfig.enableOpenURL)
+                            smartFeatureToggle("生成离线二维码", icon: "qrcode", isOn: $smartConfig.enableQRCode)
+                            smartFeatureToggle("净链复制（去追踪参数）", icon: "sparkles", isOn: $smartConfig.enableCleanURL)
+                            smartFeatureToggle("复制为 Markdown 链接", icon: "link.badge.plus", isOn: $smartConfig.enableMarkdownLink)
+                            smartFeatureToggle("去换行纯文本复制", icon: "text.alignleft", isOn: $smartConfig.enableUnwrapLineBreaks)
+                            smartFeatureToggle("中文 URL 编码 / 解码", icon: "character.textbox", isOn: $smartConfig.enableURLCodec)
+                            smartFeatureToggle("访达定位本地路径", icon: "folder", isOn: $smartConfig.enableFilePath)
+                            smartFeatureToggle("时间戳即时解析", icon: "clock", isOn: $smartConfig.enableTimestamp)
+                            smartFeatureToggle("HEX 色值预览与转换", icon: "paintpalette", isOn: $smartConfig.enableColor)
+                            smartFeatureToggle("数学算式即时求值", icon: "equal.circle", isOn: $smartConfig.enableMath)
+                            smartFeatureToggle("JSON 格式化 / Base64", icon: "curlybraces", isOn: $smartConfig.enableJSONAndBase64)
+                            smartFeatureToggle("汇率 / 常用单位换算", icon: "yensign.circle", isOn: $smartConfig.enableFXAndUnit)
+                            smartFeatureToggle("JWT / Cron / Unicode / 命名", icon: "key.viewfinder", isOn: $smartConfig.enableDevTools)
+                            smartFeatureToggle("敏感信息脱敏复制", icon: "eye.slash", isOn: $smartConfig.enableRedactedCopy)
+                        }
                     }
 
                     SettingsLightDivider()

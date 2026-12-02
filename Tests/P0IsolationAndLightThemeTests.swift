@@ -75,16 +75,27 @@ struct P0IsolationAndLightThemeTests {
         #expect(LightThemeTokens.fallbackBannerTextToken.contrastRatio(against: LightThemeTokens.fallbackBannerBackgroundToken) >= 5.10)
         #expect(LightThemeTokens.toastTextToken.contrastRatio(against: LightThemeTokens.toastBackgroundToken) >= 16.0)
         #expect(LightThemeTokens.toastCheckmarkToken.contrastRatio(against: LightThemeTokens.cardBackgroundToken) >= 4.5)
+
+        // Dark mode palette pairs must ALSO satisfy WCAG AA >= 5.10:1
+        #expect(LightThemeTokens.darkTextPrimaryToken.contrastRatio(against: LightThemeTokens.darkCardBackgroundToken) >= 13.0)
+        #expect(LightThemeTokens.darkTextSecondaryToken.contrastRatio(against: LightThemeTokens.darkCardBackgroundToken) >= 9.0)
+        #expect(LightThemeTokens.darkTextTertiaryToken.contrastRatio(against: LightThemeTokens.darkCardBackgroundToken) >= 5.10)
+        #expect(LightThemeTokens.darkActivePillTextToken.contrastRatio(against: LightThemeTokens.darkActivePillBackgroundToken) >= 5.10)
+        #expect(LightThemeTokens.darkLocalBadgeTextToken.contrastRatio(against: LightThemeTokens.darkLocalBadgeBackgroundToken) >= 5.10)
+        #expect(LightThemeTokens.darkIndraBadgeTextToken.contrastRatio(against: LightThemeTokens.darkIndraBadgeBackgroundToken) >= 5.10)
     }
 
-    @Test func floatingPanelsForceAquaLightAppearance() {
+    @Test func floatingPanelsFollowSystemAppearanceAndUseFlatCrispSurfaces() {
         let triggerPanel = TriggerIconPanel()
         let popupPanel = PopupPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240))
         let toastPanel = CopyToastPanel()
 
-        #expect(triggerPanel.appearance?.name == .aqua)
-        #expect(popupPanel.appearance?.name == .aqua)
-        #expect(toastPanel.appearance?.name == .aqua)
+        // Nil appearance allows macOS to adapt automatically between Light and Dark modes
+        #expect(triggerPanel.appearance == nil)
+        #expect(popupPanel.appearance == nil)
+        #expect(toastPanel.appearance == nil)
+        #expect(popupPanel.hasShadow == false)
+        #expect(toastPanel.hasShadow == false)
     }
 
     @Test func dismissMonitorAllowsChildPopoverAndHandlesLayeredEscape() {

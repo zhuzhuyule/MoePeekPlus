@@ -105,9 +105,9 @@ struct ActionSlotBarView: View {
 
             Button(action: onOpenHistory) {
                 Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LightThemeTokens.textSecondary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -116,9 +116,9 @@ struct ActionSlotBarView: View {
 
             Button(action: onTogglePin) {
                 Image(systemName: isPinned ? "pin.fill" : "pin")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(isPinned ? LightThemeTokens.pinnedAccent : LightThemeTokens.textSecondary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -127,9 +127,9 @@ struct ActionSlotBarView: View {
 
             Button(action: onOpenSettings) {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LightThemeTokens.textSecondary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -137,7 +137,7 @@ struct ActionSlotBarView: View {
             .background { InteractiveMarker() }
         }
         .padding(.horizontal, 10)
-        .frame(height: 30)
+        .frame(height: 32)
         .focusEffectDisabled()
         .onChange(of: activeSlot) { _, _ in
             clearTransientHoverStates()
@@ -172,18 +172,18 @@ struct ActionSlotBarView: View {
         return Button {
             onSelectSlot(slot)
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: 3.5) {
                 Image(systemName: slot.iconSystemName)
-                    .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: 12, weight: isActive ? .semibold : .medium))
                 switch density {
                 case .full, .fullSlotsIconCopy:
                     Text(slot.title)
-                        .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                        .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 case .compact:
                     Text(slot.compactTitle)
-                        .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                        .font(.system(size: 12, weight: isActive ? .semibold : .medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 case .iconOnly:
@@ -192,7 +192,7 @@ struct ActionSlotBarView: View {
             }
             .foregroundStyle(isActive ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
             .padding(.horizontal, slotHorizontalPadding)
-            .frame(height: 22)
+            .frame(height: 24)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(
@@ -225,9 +225,9 @@ struct ActionSlotBarView: View {
     private func recaptureOCRButton(action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: "camera.viewfinder")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(isRecaptureHovered ? LightThemeTokens.textPrimary : LightThemeTokens.textSecondary)
-                .frame(width: 22, height: 22)
+                .frame(width: 24, height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(isRecaptureHovered ? LightThemeTokens.cardBorder.opacity(0.45) : Color.clear)
@@ -242,19 +242,19 @@ struct ActionSlotBarView: View {
 
     private var quickCopyButton: some View {
         Button(action: onQuickCopy) {
-            HStack(spacing: 3) {
+            HStack(spacing: 3.5) {
                 Image(systemName: "doc.on.doc")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                 if density == .full {
                     Text(copyButtonTitle)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .foregroundStyle(canCopy ? LightThemeTokens.textPrimary : LightThemeTokens.textTertiary)
-            .padding(.horizontal, density == .full ? 6 : 5)
-            .frame(height: 22)
+            .padding(.horizontal, density == .full ? 7 : 5)
+            .frame(height: 24)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(isCopyHovered && canCopy ? LightThemeTokens.cardBorder.opacity(0.45) : Color.clear)

@@ -18,7 +18,6 @@ struct MicroDataCardView: View {
             .padding(.vertical, 5)
         }
         .background(LightThemeTokens.subtleSurface)
-        .preferredColorScheme(.light)
     }
 
     private func itemChip(_ item: LocalMicroDataItem) -> some View {
@@ -33,20 +32,20 @@ struct MicroDataCardView: View {
                     )
             } else {
                 Image(systemName: item.iconSystemName)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(LightThemeTokens.activePillText)
             }
 
             Text(item.badgeLabel)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(LightThemeTokens.activePillText)
 
             Text(item.displayValue)
-                .font(.system(size: 10.5, design: .monospaced))
+                .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(LightThemeTokens.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: 220, alignment: .leading)
+                .frame(maxWidth: 230, alignment: .leading)
 
             if case let .url(_, normalized) = item,
                let url = URL(string: normalized),
@@ -135,25 +134,24 @@ struct DetectedBarcodeStripView: View {
             .padding(.vertical, 5)
         }
         .background(LightThemeTokens.activePillBackground.opacity(0.55))
-        .preferredColorScheme(.light)
     }
 
     private func barcodeChip(_ item: DetectedBarcodeItem) -> some View {
         HStack(spacing: 6) {
             Image(systemName: item.iconSystemName)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(LightThemeTokens.activePillText)
 
             Text(item.badgeLabel)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(LightThemeTokens.activePillText)
 
             Text(item.safeDisplayText)
-                .font(.system(size: 10.5, design: .monospaced))
+                .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(LightThemeTokens.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: 210, alignment: .leading)
+                .frame(maxWidth: 220, alignment: .leading)
 
             actionButtons(for: item)
         }

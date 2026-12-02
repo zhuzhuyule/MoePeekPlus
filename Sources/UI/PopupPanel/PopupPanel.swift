@@ -138,6 +138,7 @@ final class PopupPanel: NSPanel {
         level = .floating
         isOpaque = false
         backgroundColor = .clear
+        hasShadow = false
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -146,10 +147,10 @@ final class PopupPanel: NSPanel {
         acceptsMouseMovedEvents = true
         minSize = CGSize(width: 280, height: 200)
         maxSize = PopupPanelResizeGeometry.defaultMaxSize
-        LightThemeTokens.applyLightAppearance(to: self)
+        LightThemeTokens.applySystemAppearance(to: self)
 
         contentView?.wantsLayer = true
-        contentView?.layer?.cornerRadius = 12
+        contentView?.layer?.cornerRadius = 10
         contentView?.layer?.masksToBounds = true
     }
 

@@ -259,7 +259,6 @@ final class PopupPanelController {
                     self?.scheduleResultResize()
                 }
             )
-            .preferredColorScheme(.light)
             .environment(\.popupPanel, newPanel)
             .environment(\.ttsCoordinator, ttsCoordinator)
             let hostingView = NSHostingView(rootView: contentView)

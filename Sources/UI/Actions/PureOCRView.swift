@@ -279,7 +279,7 @@ struct PureOCRView: View {
                     : coordinator.sourceMetrics
                 if hasSelection {
                     Text(countLabel)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(LightThemeTokens.activePillText)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -293,7 +293,7 @@ struct PureOCRView: View {
                         ? "\(countLabel) · ~\(metrics.estimatedTokens) tok"
                         : countLabel
                     Text(displayLabel)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(LightThemeTokens.textTertiary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -573,7 +573,6 @@ struct PureOCRView: View {
         }
         .padding(10)
         .background(LightThemeTokens.cardBackground)
-        .preferredColorScheme(.light)
 
         let hostingController = NSHostingController(rootView: previewContent)
         hostingController.view.frame = NSRect(x: 0, y: 0, width: previewWidth + 20, height: previewHeight + 48)
@@ -657,7 +656,7 @@ private struct PureOCRTextEditorView: NSViewRepresentable {
         textView.usesFindBar = true
         textView.drawsBackground = false
         textView.font = font
-        textView.textColor = NSColor(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 1.0)
+        textView.textColor = LightThemeTokens.textPrimaryNSColor
         textView.insertionPointColor = NSColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 1.0)
         textView.textContainerInset = NSSize(width: 4, height: 4)
         textView.isVerticallyResizable = true

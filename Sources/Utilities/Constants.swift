@@ -379,7 +379,7 @@ extension Defaults.Keys {
     static let popupDefaultWidth = Key<Int>("popupDefaultWidth", default: 450)
     static let popupDefaultHeight = Key<Int>("popupDefaultHeight", default: 350)
     static let popupInputHeight = Key<Int>("popupInputHeight", default: 48)
-    static let popupFontSize = Key<Int>("popupFontSize", default: 12)
+    static let popupFontSize = Key<Int>("popupFontSize", default: 13)
     static let popupFontName = Key<String>("popupFontName", default: "")
 
     // Markdown rendering of translation results

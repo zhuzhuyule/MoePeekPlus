@@ -1546,13 +1546,13 @@ final class ACPModelPickerAndDiscoveryTests: XCTestCase {
         let freeSections = ACPModelPickerLogic.groupedSections(from: freeOnly)
         XCTAssertEqual(freeSections.map(\.tier), [.free])
 
-        // 6. Pure light-theme contract on upgraded searchable Popover picker.
+        // 6. System-adaptive appearance contract on upgraded searchable Popover picker (follows macOS Light / Dark).
         let pickerFile = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/Services/Providers/ACPModelPickerRow.swift")
         if let src = try? String(contentsOf: pickerFile, encoding: .utf8) {
-            XCTAssertTrue(src.contains(".preferredColorScheme(.light)"), "Popover must explicitly enforce light color scheme")
+            XCTAssertFalse(src.contains(".preferredColorScheme(.light)"), "ACPModelPickerRow must follow system Light/Dark appearance")
             XCTAssertFalse(src.contains(".preferredColorScheme(.dark)"), "ACPModelPickerRow must never force dark scheme")
         }
     }

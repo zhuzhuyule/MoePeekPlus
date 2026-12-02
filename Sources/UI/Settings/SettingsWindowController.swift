@@ -43,7 +43,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             ttsCoordinator: ttsCoordinator,
             updaterController: updaterController
         )
-        .preferredColorScheme(.light)
         let hostingView = NSHostingView(rootView: settingsView)
         // Prevent SwiftUI intrinsic size from locking NSWindow or snapping window height on tab switch.
         hostingView.sizingOptions = []

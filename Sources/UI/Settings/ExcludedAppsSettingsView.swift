@@ -184,7 +184,6 @@ struct ExcludedAppsSettingsView: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(LightThemeTokens.subtleSurface)
-        .preferredColorScheme(.light)
         .task(id: allRuleBundleIDs) {
             refreshRunningCandidates()
             let sortedIDs = allRuleBundleIDs

@@ -429,7 +429,6 @@ struct ACPModelPickerRow: View {
                             isPopoverPresented = false
                         }
                     )
-                    .preferredColorScheme(.light)
                 }
 
                 if providerID.isNativeACP {

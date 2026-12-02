@@ -185,7 +185,7 @@ final class ActionHistoryStoreTests: XCTestCase {
         )
         controller.showWindow()
         XCTAssertNotNil(controller.testingWindow)
-        XCTAssertEqual(controller.testingWindow?.appearance?.name, .aqua)
+        XCTAssertNil(controller.testingWindow?.appearance)
         XCTAssertFalse(controller.testingWindow?.isVisible ?? true)
         controller.close()
     }

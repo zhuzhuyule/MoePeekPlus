@@ -29,7 +29,6 @@ struct HistoryBoardView: View {
             recordsList
         }
         .background(LightThemeTokens.subtleSurface)
-        .preferredColorScheme(.light)
         .confirmationDialog(
             "清空全部本地历史记录？",
             isPresented: $showClearConfirmation,

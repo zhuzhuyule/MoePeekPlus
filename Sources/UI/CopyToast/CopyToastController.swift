@@ -14,7 +14,7 @@ final class CopyToastPanel: NSPanel {
             defer: false)
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
         level = .floating
         ignoresMouseEvents = true
         hidesOnDeactivate = false
@@ -84,18 +84,17 @@ private struct MessagePillView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .fixedSize()
-        .background {
-            ZStack {
-                VisualEffectView(material: .popover)
-                LightThemeTokens.toastBackground
-            }
-        }
+        .background(LightThemeTokens.flatPatchFill)
         .clipShape(Capsule())
         .overlay(
             Capsule()
-                .stroke(LightThemeTokens.toastBorder, lineWidth: LightThemeTokens.toastBorderWidth)
+                .inset(by: 1)
+                .strokeBorder(LightThemeTokens.flatPatchOuterRing, lineWidth: 0.75)
         )
-        .preferredColorScheme(.light)
+        .overlay(
+            Capsule()
+                .strokeBorder(LightThemeTokens.flatPatchBorder, lineWidth: 1)
+        )
     }
 }
 
@@ -109,7 +108,6 @@ private struct VisualEffectView: NSViewRepresentable {
         view.blendingMode = blending
         view.state = .active
         view.isEmphasized = false
-        view.appearance = LightThemeTokens.aquaAppearance
         return view
     }
 

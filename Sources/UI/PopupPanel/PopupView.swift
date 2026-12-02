@@ -677,7 +677,6 @@ struct PopupView: View {
                             let isActive = coordinator.activeAction == slot
                             KeepAliveVisibilityHost(isActive: isActive, updatesRootView: false) {
                                 activeSlotContainer(for: slot)
-                                    .preferredColorScheme(.light)
                                     .environment(\.popupPanel, popupPanel)
                                     .environment(\.ttsCoordinator, ttsCoordinator)
                             }

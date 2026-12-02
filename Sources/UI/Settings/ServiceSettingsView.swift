@@ -40,7 +40,6 @@ struct ServiceSettingsView: View {
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(LightThemeTokens.subtleSurface)
-        .preferredColorScheme(.light)
         .onAppear {
             if selectedProviderID == nil {
                 selectedProviderID = registry.providers.first?.id

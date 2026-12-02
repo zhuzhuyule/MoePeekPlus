@@ -54,6 +54,5 @@ struct AboutSettingsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(LightThemeTokens.subtleSurface)
-        .preferredColorScheme(.light)
     }
 }

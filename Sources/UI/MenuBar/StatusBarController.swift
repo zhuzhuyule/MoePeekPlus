@@ -352,7 +352,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func buildMenu() -> NSMenu {
         let menu = NSMenu(title: AppIdentity.displayName)
-        menu.appearance = NSAppearance(named: .aqua)
         menu.autoenablesItems = false
 
         // Group 1: 动作区 (4 items)

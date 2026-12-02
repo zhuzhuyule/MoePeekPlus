@@ -82,7 +82,6 @@ struct AddCustomProviderSheet: View {
         .padding(20)
         .frame(width: 400)
         .background(LightThemeTokens.subtleSurface)
-        .preferredColorScheme(.light)
     }
 
     private func addProvider() {

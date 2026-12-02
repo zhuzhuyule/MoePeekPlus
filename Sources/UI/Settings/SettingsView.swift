@@ -34,7 +34,6 @@ struct SettingsView: View {
                     if mountedTabs.contains(tab) || selectedTab == tab {
                         KeepAliveVisibilityHost(isActive: selectedTab == tab, updatesRootView: false) {
                             tabContent(for: tab)
-                                .preferredColorScheme(.light)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .allowsHitTesting(selectedTab == tab)
@@ -46,7 +45,6 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(LightThemeTokens.subtleSurface)
-        .preferredColorScheme(.light)
         .frame(
             minWidth: SettingsWindowSizing.minContentSize.width,
             maxWidth: .infinity,

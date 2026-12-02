@@ -2111,7 +2111,6 @@ private struct OpenAITTSVoicePickerPopover: View {
         .padding(12)
         .frame(width: 310)
         .background(LightThemeTokens.cardBackground)
-        .preferredColorScheme(.light)
     }
 
     private func sectionHeader(_ title: String) -> some View {

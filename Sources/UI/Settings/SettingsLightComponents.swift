@@ -28,7 +28,6 @@ struct SettingsLightCanvas<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(LightThemeTokens.subtleSurface)
-        .preferredColorScheme(.light)
     }
 }
 
