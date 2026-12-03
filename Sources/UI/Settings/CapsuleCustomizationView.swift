@@ -129,6 +129,7 @@ private enum SmartPreviewScenario: String, CaseIterable, Identifiable {
 /// - Menu bar right-click action & clipboard monitor opt-in switch
 struct CapsuleCustomizationView: View {
     @Default(.capsuleActionConfig) private var capsuleConfig
+    @Default(.triggerVisualTheme) private var triggerVisualTheme
     @Default(.smartCapsuleConfig) private var smartConfig
     @Default(.popupToolbarConfig) private var popupToolbarConfig
     @Default(.searchEngineConfig) private var persistedSearchConfig
@@ -187,12 +188,25 @@ struct CapsuleCustomizationView: View {
         let showsMoreCard = showMorePreview && !resolution.moreItems.isEmpty
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(String(localized: "悬浮胶囊实时预览"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(LightThemeTokens.textPrimary)
+            HStack(spacing: 8) {
+                Text(
+                    triggerVisualTheme == .radialWheel
+                        ? String(localized: "悬浮转盘实时预览")
+                        : String(localized: "悬浮胶囊实时预览")
+                )
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LightThemeTokens.textPrimary)
 
-                Spacer()
+                Spacer(minLength: 8)
+
+                Picker("", selection: $triggerVisualTheme) {
+                    ForEach(TriggerVisualTheme.allCases) { theme in
+                        Text(theme.title).tag(theme)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 176)
 
                 Picker("", selection: $selectedMode) {
                     Text(String(localized: "划词模式")).tag(CapsuleActionMode.selection)
@@ -200,7 +214,14 @@ struct CapsuleCustomizationView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 196)
+                .frame(width: 176)
+            }
+
+            if triggerVisualTheme == .radialWheel {
+                Text(String(localized: "转盘模式以触发球为圆心展开，向四周轻滑即可触发，移动距离更短"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             // Preview context switcher + "More ▾" preview toggle
@@ -249,24 +270,50 @@ struct CapsuleCustomizationView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(alignment: .trailing, spacing: 6) {
-                        TriggerCapsuleView(
-                            isPreview: true,
-                            mode: selectedMode,
-                            config: capsuleConfig,
-                            smartResolution: resolution,
-                            isMoreMenuOpen: showsMoreCard,
-                            onToggleMoreMenu: {
-                                showMorePreview.toggle()
-                            }
-                        )
+                    Group {
+                        if triggerVisualTheme == .radialWheel {
+                            HStack(alignment: .center, spacing: 14) {
+                                if showsMoreCard {
+                                    SmartMoreMenuView(
+                                        resolution: resolution,
+                                        isPreview: true
+                                    )
+                                }
 
-                        if showsMoreCard {
-                            SmartMoreMenuView(
-                                resolution: resolution,
-                                isPreview: true
-                            )
-                            .padding(.trailing, TriggerCapsuleMetrics.shadowPadding)
+                                TriggerCapsuleView(
+                                    isPreview: true,
+                                    mode: selectedMode,
+                                    config: capsuleConfig,
+                                    smartResolution: resolution,
+                                    visualTheme: .radialWheel,
+                                    isMoreMenuOpen: showsMoreCard,
+                                    onToggleMoreMenu: {
+                                        showMorePreview.toggle()
+                                    }
+                                )
+                            }
+                        } else {
+                            VStack(alignment: .trailing, spacing: 6) {
+                                TriggerCapsuleView(
+                                    isPreview: true,
+                                    mode: selectedMode,
+                                    config: capsuleConfig,
+                                    smartResolution: resolution,
+                                    visualTheme: .capsule,
+                                    isMoreMenuOpen: showsMoreCard,
+                                    onToggleMoreMenu: {
+                                        showMorePreview.toggle()
+                                    }
+                                )
+
+                                if showsMoreCard {
+                                    SmartMoreMenuView(
+                                        resolution: resolution,
+                                        isPreview: true
+                                    )
+                                    .padding(.trailing, TriggerCapsuleMetrics.shadowPadding)
+                                }
+                            }
                         }
                     }
                     .padding(.vertical, 16)
@@ -274,7 +321,7 @@ struct CapsuleCustomizationView: View {
                     .frame(minWidth: 560)
                 }
             }
-            .frame(minHeight: showsMoreCard ? 360 : 116)
+            .frame(minHeight: showsMoreCard ? 360 : (triggerVisualTheme == .radialWheel ? 244 : 116))
             .frame(maxWidth: .infinity)
             .background(LightThemeTokens.subtleSurface)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -283,7 +330,7 @@ struct CapsuleCustomizationView: View {
                     .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
             )
 
-            if TriggerCapsuleMetrics.shouldShowOverflowWarning(enabledCount: enabledCount) {
+            if triggerVisualTheme == .capsule, TriggerCapsuleMetrics.shouldShowOverflowWarning(enabledCount: enabledCount) {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))

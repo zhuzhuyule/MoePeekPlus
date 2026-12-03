@@ -90,6 +90,7 @@ final class TriggerIconController: NSObject {
     private let capsuleConfigProvider: @MainActor () -> CapsuleActionConfig
     private let searchConfigProvider: @MainActor () -> SearchEngineConfig
     private let smartCapsuleConfigProvider: @MainActor () -> SmartCapsuleConfig
+    private let visualThemeProvider: @MainActor () -> TriggerVisualTheme
     private let urlOpener: @MainActor (URL) -> Bool
     private let fileRevealer: @MainActor (String) -> Bool
     private let onPasteboardWrite: @MainActor (String) -> Void
@@ -106,6 +107,7 @@ final class TriggerIconController: NSObject {
     private var moreMenuPanel: NSPanel?
     private var moreMenuContainer: TriggerCapsuleContainerView?
     private var moreMenuViewModel: SmartMoreMenuViewModel?
+    private var lastComputedMoreMenuFrame: NSRect?
     private var isMouseInsideMoreMenu = false
     private var isMoreMenuClickLocked = false
     nonisolated(unsafe) private var moreLocalKeyMonitor: Any?
@@ -136,6 +138,7 @@ final class TriggerIconController: NSObject {
         capsuleConfigProvider: @escaping @MainActor () -> CapsuleActionConfig = { Defaults[.capsuleActionConfig] },
         searchConfigProvider: @escaping @MainActor () -> SearchEngineConfig = { Defaults[.searchEngineConfig] },
         smartCapsuleConfigProvider: @escaping @MainActor () -> SmartCapsuleConfig = { Defaults[.smartCapsuleConfig] },
+        visualThemeProvider: @escaping @MainActor () -> TriggerVisualTheme = { Defaults[.triggerVisualTheme] },
         urlOpener: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) },
         fileRevealer: @escaping @MainActor (String) -> Bool = { path in
             guard let target = LocalMicroDataDetector.safeFinderRevealURL(for: path) else {
@@ -151,6 +154,7 @@ final class TriggerIconController: NSObject {
         self.capsuleConfigProvider = capsuleConfigProvider
         self.searchConfigProvider = searchConfigProvider
         self.smartCapsuleConfigProvider = smartCapsuleConfigProvider
+        self.visualThemeProvider = visualThemeProvider
         self.urlOpener = urlOpener
         self.fileRevealer = fileRevealer
         self.onPasteboardWrite = onPasteboardWrite
@@ -180,6 +184,7 @@ final class TriggerIconController: NSObject {
         viewModel = TriggerCapsuleViewModel()
         viewModel.context = context
         viewModel.actionConfig = capsuleConfigProvider()
+        viewModel.visualTheme = visualThemeProvider()
         viewModel.smartResolution = SmartTrailingResolver.resolve(
             for: text,
             config: smartCapsuleConfigProvider()
@@ -297,6 +302,10 @@ final class TriggerIconController: NSObject {
         panel?.frame
     }
 
+    var testingMoreMenuFrame: NSRect? {
+        moreMenuPanel?.frame ?? lastComputedMoreMenuFrame
+    }
+
     var testingMoreMenuVisible: Bool {
         viewModel.isMoreMenuOpen && (moreMenuViewModel != nil)
     }
@@ -305,10 +314,34 @@ final class TriggerIconController: NSObject {
         moreMenuViewModel?.highlightedIndex
     }
 
-    /// Testing hook to expand the capsule headlessly.
+    /// Testing hook to expand the capsule or radial wheel headlessly.
     func triggerExpandForTesting() {
         send(.mouseEntered)
         send(.hoverDelayFired)
+    }
+
+    /// Testing hook to collapse the expanded trigger headlessly via leave-grace completion.
+    func triggerCollapseForTesting() {
+        send(.mouseExited)
+        send(.leaveGraceFired)
+    }
+
+    /// Testing hook to trigger a slot action (e.g. `.translate`, `.explain`) headlessly.
+    func triggerActionForTesting(_ slot: PopupActionSlot) {
+        lastTriggerWasPrimaryBall = false
+        send(.actionClicked(slot))
+    }
+
+    /// Testing hook to trigger a styled explain action (e.g. `.kiss`, `.eli5`) headlessly.
+    func triggerStyledExplainForTesting(_ style: SmartPromptStyle) {
+        lastTriggerWasPrimaryBall = false
+        send(.styledExplainClicked(style))
+    }
+
+    /// Testing hook to simulate clicking the collapsed trigger ball or expanded radial center hub.
+    func triggerPrimaryClickForTesting() {
+        lastTriggerWasPrimaryBall = true
+        send(.primaryCircleClicked)
     }
 
     /// Testing hook to open the borderless "More ▾" menu headlessly.
@@ -396,7 +429,20 @@ final class TriggerIconController: NSObject {
         isMoreMenuClickLocked = clickLocked
         viewModel.isMoreMenuOpen = true
 
-        guard !suppressWindowOrdering, let capsulePanel = panel else {
+        let shadowPad: CGFloat = 4
+        let panelSize = SmartMoreMenuView.measuredPanelSize(for: menuVM, includesShadowPadding: true)
+        let computedFrame: CGRect? = panel.map { capsulePanel in
+            TriggerCapsuleGeometry.moreMenuFrame(
+                anchorPanelFrame: capsulePanel.frame,
+                menuPanelSize: panelSize,
+                visibleFrame: activeVisibleFrame,
+                theme: viewModel.visualTheme,
+                menuShadowPad: shadowPad
+            )
+        }
+        lastComputedMoreMenuFrame = computedFrame
+
+        guard !suppressWindowOrdering, let capsulePanel = panel, let computedFrame else {
             return
         }
 
@@ -408,8 +454,6 @@ final class TriggerIconController: NSObject {
             self?.executeSmartAction(action)
         }
 
-        let shadowPad: CGFloat = 4
-        let panelSize = SmartMoreMenuView.measuredPanelSize(for: menuVM, includesShadowPadding: true)
         let menuPanel = MoreMenuPanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -448,47 +492,7 @@ final class TriggerIconController: NSObject {
             }
         }
 
-        // Position tightly anchored below (or above) the trailing edge of the capsule;
-        // on compact screens where clamping would overlap the capsule vertically, place beside the capsule instead.
-        let capsuleVisualRect = capsulePanel.frame.insetBy(
-            dx: TriggerCapsuleMetrics.shadowPadding,
-            dy: TriggerCapsuleMetrics.shadowPadding
-        )
-        let visualWidth = panelSize.width - shadowPad * 2
-        let visualHeight = panelSize.height - shadowPad * 2
-        let gap: CGFloat = 4
-        let margin = TriggerCapsuleMetrics.screenEdgeMargin
-
-        let minX = activeVisibleFrame.minX + margin
-        let maxX = max(minX, activeVisibleFrame.maxX - margin - visualWidth)
-        let minY = activeVisibleFrame.minY + margin
-        let maxY = max(minY, activeVisibleFrame.maxY - margin - visualHeight)
-
-        var visualX = min(max(capsuleVisualRect.maxX - visualWidth, minX), maxX)
-        let belowY = capsuleVisualRect.minY - gap - visualHeight
-        let aboveY = capsuleVisualRect.maxY + gap
-        let fitsBelow = belowY >= minY
-        let fitsAbove = aboveY <= maxY
-
-        var visualY: CGFloat
-        if fitsBelow {
-            visualY = belowY
-        } else if fitsAbove {
-            visualY = aboveY
-        } else {
-            // Neither strictly below nor above fits on a short screen: shift beside the capsule horizontally
-            // so the capsule never overlaps and blocks menu rows.
-            visualY = min(max(capsuleVisualRect.maxY - visualHeight, minY), maxY)
-            let rightX = capsuleVisualRect.maxX + gap
-            let leftX = capsuleVisualRect.minX - gap - visualWidth
-            if rightX <= maxX {
-                visualX = rightX
-            } else if leftX >= minX {
-                visualX = leftX
-            }
-        }
-
-        menuPanel.setFrameOrigin(NSPoint(x: visualX - shadowPad, y: visualY - shadowPad))
+        menuPanel.setFrameOrigin(computedFrame.origin)
         menuPanel.alphaValue = 1
         menuPanel.order(.below, relativeTo: capsulePanel.windowNumber)
 
@@ -508,6 +512,7 @@ final class TriggerIconController: NSObject {
         }
         moreMenuContainer = nil
         moreMenuViewModel = nil
+        lastComputedMoreMenuFrame = nil
         isMouseInsideMoreMenu = false
         isMoreMenuClickLocked = false
         viewModel.isMoreMenuOpen = false
@@ -813,7 +818,8 @@ final class TriggerIconController: NSObject {
         let placement = TriggerCapsuleGeometry.expandedFrame(
             from: collapsedFrame,
             visibleFrame: activeVisibleFrame,
-            expandedVisual: viewModel.expandedVisualSize
+            expandedVisual: viewModel.expandedVisualSize,
+            theme: viewModel.visualTheme
         )
         viewModel.isExpanded = true
         panel.setFrame(placement.frame, display: !suppressWindowOrdering)

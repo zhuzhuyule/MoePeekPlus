@@ -9,6 +9,28 @@ enum CapsuleActionMode: String, CaseIterable, Codable, Equatable, Hashable, Iden
     var id: String { rawValue }
 }
 
+/// Visual layout theme for the expanded floating trigger menu.
+enum TriggerVisualTheme: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Sendable, Defaults.Serializable {
+    case capsule
+    case radialWheel
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .capsule: String(localized: "胶囊模式")
+        case .radialWheel: String(localized: "转盘模式")
+        }
+    }
+
+    var iconSystemName: String {
+        switch self {
+        case .capsule: "capsule"
+        case .radialWheel: "circle.grid.cross"
+        }
+    }
+}
+
 /// Available actions inside the floating capsule.
 enum CapsuleActionKind: String, CaseIterable, Codable, Equatable, Hashable, Identifiable, Sendable {
     case translate

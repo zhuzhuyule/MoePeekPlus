@@ -93,6 +93,135 @@ enum TriggerCapsuleMetrics {
     static let collapsedAutoDismissDelay: TimeInterval = 3.5
 }
 
+/// Pure visual and hit-testing metrics for the Radial Wheel (转盘模式) floating trigger theme.
+enum TriggerRadialWheelMetrics {
+    static let centerHubRadius: CGFloat = 22
+    static let innerRadius: CGFloat = 26
+    static let visualPadding: CGFloat = 6
+    static let hitOuterMargin: CGFloat = 6
+
+    /// Adaptive outer ring radius based on total radial item count (fixed actions + optional smart primary + optional "More").
+    /// - `<= 6`: `86pt` (visual `184×184pt` with `6pt` breathing room on each side, icon + label)
+    /// - `7...8`: `86pt` (visual `184×184pt`, crisp icon-only)
+    /// - `>= 9`: `94pt` (visual `200×200pt`, crisp icon-only)
+    static func outerRadius(forItemCount count: Int) -> CGFloat {
+        switch max(1, count) {
+        case ...8:
+            86
+        default:
+            94
+        }
+    }
+
+    /// Square visual bounding box `(outerRadius * 2 + 12)`.
+    static func visualSize(forItemCount count: Int) -> CGSize {
+        let side = outerRadius(forItemCount: count) * 2 + visualPadding * 2
+        return CGSize(width: side, height: side)
+    }
+
+    /// Window frame size (`visualSize + shadowPadding * 2`).
+    static func windowSize(forItemCount count: Int) -> CGSize {
+        let visual = visualSize(forItemCount: count)
+        let pad = TriggerCapsuleMetrics.shadowPadding * 2
+        return CGSize(width: visual.width + pad, height: visual.height + pad)
+    }
+
+    /// For `<= 6` items, each sector renders both icon and compact 1-line title with full geometric clearance;
+    /// for `>= 7` items, sectors show crisp icon only while the center hub displays the full hovered label.
+    static func showsSectorTextLabel(forItemCount count: Int) -> Bool {
+        max(1, count) <= 6
+    }
+
+    /// Radial distance from wheel center to the center of each sector's content box.
+    /// Uses exact midpoint (`0.50`, `56pt`) for `<= 6` labeled sectors so 4-CJK labels retain `>= 2pt` clearance
+    /// from inner ring, outer ring, and adjacent dividers; shifts slightly outward (`0.54`) for `>= 7` icon-only sectors.
+    static func labelRadius(forItemCount count: Int) -> CGFloat {
+        let outer = outerRadius(forItemCount: count)
+        let fraction: CGFloat = showsSectorTextLabel(forItemCount: count) ? 0.50 : 0.54
+        return innerRadius + (outer - innerRadius) * fraction
+    }
+}
+
+/// Polar hit-testing result for the radial wheel.
+enum RadialHitResult: Equatable, Sendable {
+    case centerHub
+    case sector(Int)
+    case outside
+}
+
+/// Pure, testable polar geometry for radial wheel sectors in SwiftUI angle space
+/// (`0°` = 3 o'clock, `-90°` = 12 o'clock, increasing clockwise).
+struct RadialSectorGeometry: Equatable, Sendable {
+    let index: Int
+    let startDegrees: Double
+    let endDegrees: Double
+    let midDegrees: Double
+
+    /// Partitions a full 360° ring into `count` symmetric clockwise sectors with item 0 centered at `-90°` (12 o'clock).
+    static func sectors(count: Int) -> [RadialSectorGeometry] {
+        guard count >= 1 else { return [] }
+        let sweep = 360.0 / Double(count)
+        let baseStart = -90.0 - sweep / 2.0
+        return (0..<count).map { idx in
+            let start = baseStart + Double(idx) * sweep
+            let end = start + sweep
+            let mid = start + sweep / 2.0
+            return RadialSectorGeometry(
+                index: idx,
+                startDegrees: start,
+                endDegrees: end,
+                midDegrees: mid
+            )
+        }
+    }
+
+    /// Computes the 2D Cartesian center point for a sector's icon/label at `midDegrees` and `radius`.
+    static func labelPoint(center: CGPoint, midDegrees: Double, radius: CGFloat) -> CGPoint {
+        let radians = midDegrees * .pi / 180.0
+        return CGPoint(
+            x: center.x + CGFloat(cos(radians)) * radius,
+            y: center.y + CGFloat(sin(radians)) * radius
+        )
+    }
+
+    /// Exact polar hit-test covering the center hub (`r <= max(innerRadius, centerHubRadius)`),
+    /// every annular sector (`innerRadius < r <= outerRadius + 6`), and `.outside` beyond.
+    static func hitTest(
+        point: CGPoint,
+        center: CGPoint,
+        itemCount: Int,
+        innerRadius: CGFloat = TriggerRadialWheelMetrics.innerRadius,
+        outerRadius: CGFloat,
+        centerHubRadius: CGFloat = TriggerRadialWheelMetrics.centerHubRadius
+    ) -> RadialHitResult {
+        let dx = point.x - center.x
+        let dy = point.y - center.y
+        let radius = hypot(dx, dy)
+        let hubBoundary = max(innerRadius, centerHubRadius)
+
+        if radius <= hubBoundary {
+            return .centerHub
+        }
+        guard itemCount >= 1, radius <= outerRadius + TriggerRadialWheelMetrics.hitOuterMargin else {
+            return .outside
+        }
+        if itemCount == 1 {
+            return .sector(0)
+        }
+
+        let angleDegrees = atan2(Double(dy), Double(dx)) * 180.0 / .pi
+        let sweep = 360.0 / Double(itemCount)
+        let baseStart = -90.0 - sweep / 2.0
+        var normalized = (angleDegrees - baseStart).truncatingRemainder(dividingBy: 360.0)
+        if normalized < 0 {
+            normalized += 360.0
+        }
+        let rawIndex = Int(floor(normalized / sweep))
+        let clampedIndex = min(max(rawIndex, 0), itemCount - 1)
+        return .sector(clampedIndex)
+    }
+}
+
 /// Trigger origin for the floating capsule so selection and screenshot modes can carry independent action configs.
 enum TriggerCapsuleContext: Equatable, Sendable {
     case selection
@@ -263,7 +392,7 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
             ]
 
         case .primaryCircleClicked:
-            guard state == .collapsed || state == .hoveringPreExpand else { return [] }
+            guard state != .hidden else { return [] }
             state = .hidden
             return [
                 .cancelHoverExpandTimer,
@@ -464,24 +593,34 @@ enum TriggerCapsuleGeometry {
     }
 
     /// Computes the expanded window frame anchored to `collapsedFrame` for `actionCount` enabled items.
-    /// Flips leftward when `circleVisualRect.minX + expandedVisual.width > visibleFrame.maxX - 8`, while
-    /// preserving vertical centering and clamping to `visibleFrame` with `8pt` margin.
+    /// - In `.capsule` mode: flips leftward when overflowing right edge, while preserving vertical centering.
+    /// - In `.radialWheel` mode: centers the square visual frame around the collapsed trigger ball center,
+    ///   strictly clamped inside `visibleFrame` with `8pt` margin on all 4 edges.
     static func expandedFrame(
         from collapsedFrame: CGRect,
         visibleFrame: CGRect,
-        actionCount: Int = 4
+        actionCount: Int = 4,
+        theme: TriggerVisualTheme = .capsule
     ) -> ExpandedPlacement {
-        expandedFrame(
+        let expandedVisual: CGSize = switch theme {
+        case .capsule:
+            TriggerCapsuleMetrics.expandedVisualSize(forActionCount: actionCount)
+        case .radialWheel:
+            TriggerRadialWheelMetrics.visualSize(forItemCount: actionCount)
+        }
+        return expandedFrame(
             from: collapsedFrame,
             visibleFrame: visibleFrame,
-            expandedVisual: TriggerCapsuleMetrics.expandedVisualSize(forActionCount: actionCount)
+            expandedVisual: expandedVisual,
+            theme: theme
         )
     }
 
     static func expandedFrame(
         from collapsedFrame: CGRect,
         visibleFrame: CGRect,
-        expandedVisual: CGSize
+        expandedVisual: CGSize,
+        theme: TriggerVisualTheme = .capsule
     ) -> ExpandedPlacement {
         let pad = TriggerCapsuleMetrics.shadowPadding
         let expandedWindow = CGSize(
@@ -489,22 +628,35 @@ enum TriggerCapsuleGeometry {
             height: expandedVisual.height + pad * 2
         )
         let margin = TriggerCapsuleMetrics.screenEdgeMargin
-
         let circleVisual = collapsedFrame.insetBy(dx: pad, dy: pad)
-        let overflowsRight = circleVisual.minX + expandedVisual.width > visibleFrame.maxX - margin
-
-        var visualX = overflowsRight
-            ? circleVisual.maxX - expandedVisual.width
-            : circleVisual.minX
-        var visualY = circleVisual.midY - expandedVisual.height / 2
 
         let minX = visibleFrame.minX + margin
         let maxX = max(minX, visibleFrame.maxX - margin - expandedVisual.width)
         let minY = visibleFrame.minY + margin
         let maxY = max(minY, visibleFrame.maxY - margin - expandedVisual.height)
 
-        visualX = min(max(visualX, minX), maxX)
-        visualY = min(max(visualY, minY), maxY)
+        let visualX: CGFloat
+        let visualY: CGFloat
+        let flippedLeft: Bool
+
+        switch theme {
+        case .capsule:
+            let overflowsRight = circleVisual.minX + expandedVisual.width > visibleFrame.maxX - margin
+            let rawX = overflowsRight
+                ? circleVisual.maxX - expandedVisual.width
+                : circleVisual.minX
+            let rawY = circleVisual.midY - expandedVisual.height / 2
+            visualX = min(max(rawX, minX), maxX)
+            visualY = min(max(rawY, minY), maxY)
+            flippedLeft = overflowsRight
+
+        case .radialWheel:
+            let rawX = circleVisual.midX - expandedVisual.width / 2
+            let rawY = circleVisual.midY - expandedVisual.height / 2
+            visualX = min(max(rawX, minX), maxX)
+            visualY = min(max(rawY, minY), maxY)
+            flippedLeft = false
+        }
 
         let windowFrame = CGRect(
             x: visualX - pad,
@@ -513,6 +665,95 @@ enum TriggerCapsuleGeometry {
             height: expandedWindow.height
         )
 
-        return ExpandedPlacement(frame: windowFrame, flippedLeft: overflowsRight)
+        return ExpandedPlacement(frame: windowFrame, flippedLeft: flippedLeft)
+    }
+
+    /// Computes the borderless floating "More" menu panel frame anchored to the expanded trigger panel.
+    /// - In `.capsule` mode: prefers tightly below (or above) the trailing edge; shifts beside if screen is short.
+    /// - In `.radialWheel` mode: prefers placing cleanly on the **left** beside the top-left `.smartMore` wedge first
+    ///   (`gap = 6pt`), then falls back to right -> below -> above so the menu never obscures any wheel sector.
+    static func moreMenuFrame(
+        anchorPanelFrame: CGRect,
+        menuPanelSize: CGSize,
+        visibleFrame: CGRect,
+        theme: TriggerVisualTheme = .capsule,
+        menuShadowPad: CGFloat = 4
+    ) -> CGRect {
+        let anchorVisualRect = anchorPanelFrame.insetBy(
+            dx: TriggerCapsuleMetrics.shadowPadding,
+            dy: TriggerCapsuleMetrics.shadowPadding
+        )
+        let visualWidth = menuPanelSize.width - menuShadowPad * 2
+        let visualHeight = menuPanelSize.height - menuShadowPad * 2
+        let margin = TriggerCapsuleMetrics.screenEdgeMargin
+
+        let minX = visibleFrame.minX + margin
+        let maxX = max(minX, visibleFrame.maxX - margin - visualWidth)
+        let minY = visibleFrame.minY + margin
+        let maxY = max(minY, visibleFrame.maxY - margin - visualHeight)
+
+        let visualX: CGFloat
+        let visualY: CGFloat
+
+        switch theme {
+        case .capsule:
+            let gap: CGFloat = 4
+            var x = min(max(anchorVisualRect.maxX - visualWidth, minX), maxX)
+            let belowY = anchorVisualRect.minY - gap - visualHeight
+            let aboveY = anchorVisualRect.maxY + gap
+            let fitsBelow = belowY >= minY
+            let fitsAbove = aboveY <= maxY
+
+            let y: CGFloat
+            if fitsBelow {
+                y = belowY
+            } else if fitsAbove {
+                y = aboveY
+            } else {
+                y = min(max(anchorVisualRect.maxY - visualHeight, minY), maxY)
+                let rightX = anchorVisualRect.maxX + gap
+                let leftX = anchorVisualRect.minX - gap - visualWidth
+                if rightX <= maxX {
+                    x = rightX
+                } else if leftX >= minX {
+                    x = leftX
+                }
+            }
+            visualX = x
+            visualY = y
+
+        case .radialWheel:
+            let gap: CGFloat = 6
+            let leftX = anchorVisualRect.minX - gap - visualWidth
+            let rightX = anchorVisualRect.maxX + gap
+            let fitsLeft = leftX >= minX
+            let fitsRight = rightX <= maxX
+
+            if fitsLeft {
+                visualX = leftX
+                visualY = min(max(anchorVisualRect.midY - visualHeight / 2, minY), maxY)
+            } else if fitsRight {
+                visualX = rightX
+                visualY = min(max(anchorVisualRect.midY - visualHeight / 2, minY), maxY)
+            } else {
+                visualX = min(max(anchorVisualRect.midX - visualWidth / 2, minX), maxX)
+                let belowY = anchorVisualRect.minY - gap - visualHeight
+                let aboveY = anchorVisualRect.maxY + gap
+                if belowY >= minY {
+                    visualY = belowY
+                } else if aboveY <= maxY {
+                    visualY = aboveY
+                } else {
+                    visualY = min(max(belowY, minY), maxY)
+                }
+            }
+        }
+
+        return CGRect(
+            x: visualX - menuShadowPad,
+            y: visualY - menuShadowPad,
+            width: menuPanelSize.width,
+            height: menuPanelSize.height
+        )
     }
 }
