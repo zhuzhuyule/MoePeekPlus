@@ -89,6 +89,9 @@ struct CapsuleActionItem: Codable, Equatable, Hashable, Identifiable, Sendable {
 /// Enforces uniqueness across all action kinds and guarantees at least 1 enabled action per mode/theme.
 struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Serializable {
     static let `default` = CapsuleActionConfig()
+    /// Maximum number of user-configurable actions on the radial wheel outer ring
+    /// (paired with 1 fixed trailing adaptive-sweep Smart sector = 7 sectors max).
+    static let maxRadialUserActions = 6
 
     private(set) var selectionActions: [CapsuleActionItem]
     private(set) var screenshotActions: [CapsuleActionItem]
@@ -142,32 +145,32 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
         }
     }
 
-    /// Default 7-action radial wheel presets (excluding `.translate`, which lives on Center Hub Left-Click)
-    /// so combining with `.smartMore` forms a deduplicated, non-shifting 8-direction orthogonal compass wheel
-    /// anchored at `+90°` (straight bottom) with `.explainKISS`.
+    /// Default 6-action radial wheel presets (`翻译 → 解释(KISS) → …`, max 6 user slots)
+    /// paired with 1 fixed trailing adaptive-sweep Smart sector (7 sectors total).
+    /// Item 0 (`.translate`) is anchored strictly at `+90°` (6 o'clock straight bottom).
     static func defaultRadialActions(for mode: CapsuleActionMode) -> [CapsuleActionItem] {
         switch mode {
         case .selection:
             [
+                CapsuleActionItem(kind: .translate, isEnabled: true),
                 CapsuleActionItem(kind: .explainKISS, isEnabled: true),
                 CapsuleActionItem(kind: .ask, isEnabled: true),
                 CapsuleActionItem(kind: .copy, isEnabled: true),
                 CapsuleActionItem(kind: .search, isEnabled: true),
-                CapsuleActionItem(kind: .explainELI5, isEnabled: true),
-                CapsuleActionItem(kind: .explain, isEnabled: true),
                 CapsuleActionItem(kind: .pureOCR, isEnabled: true),
-                CapsuleActionItem(kind: .translate, isEnabled: false),
+                CapsuleActionItem(kind: .explain, isEnabled: false),
+                CapsuleActionItem(kind: .explainELI5, isEnabled: false),
             ]
         case .screenshot:
             [
+                CapsuleActionItem(kind: .translate, isEnabled: true),
                 CapsuleActionItem(kind: .explainKISS, isEnabled: true),
                 CapsuleActionItem(kind: .pureOCR, isEnabled: true),
                 CapsuleActionItem(kind: .ask, isEnabled: true),
                 CapsuleActionItem(kind: .copy, isEnabled: true),
                 CapsuleActionItem(kind: .search, isEnabled: true),
-                CapsuleActionItem(kind: .explainELI5, isEnabled: true),
-                CapsuleActionItem(kind: .explain, isEnabled: true),
-                CapsuleActionItem(kind: .translate, isEnabled: false),
+                CapsuleActionItem(kind: .explain, isEnabled: false),
+                CapsuleActionItem(kind: .explainELI5, isEnabled: false),
             ]
         }
     }
@@ -177,6 +180,8 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
     /// 2. Duplicates are removed (keeping the first occurrence).
     /// 3. Any missing `CapsuleActionKind` is appended as disabled in canonical default order.
     /// 4. If 0 items are enabled, the first item is forcibly enabled to uphold the minimum-1 invariant.
+    /// 5. For `.radialWheel`, enabled count is strictly capped at `maxRadialUserActions` (6),
+    ///    cleanly disabling any 7th+ enabled item for backward compatibility with legacy JSON.
     static func normalized(
         _ items: [CapsuleActionItem],
         for mode: CapsuleActionMode,
@@ -200,6 +205,17 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
 
         if !result.contains(where: \.isEnabled), !result.isEmpty {
             result[0].isEnabled = true
+        }
+
+        if theme == .radialWheel {
+            var enabledSoFar = 0
+            for idx in result.indices where result[idx].isEnabled {
+                if enabledSoFar >= maxRadialUserActions {
+                    result[idx].isEnabled = false
+                } else {
+                    enabledSoFar += 1
+                }
+            }
         }
 
         return result
@@ -241,8 +257,23 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
         return enabled.count > 1
     }
 
+    /// Returns `false` for `.radialWheel` when `kind` is currently disabled and enabled count
+    /// has already reached `maxRadialUserActions` (6).
+    func canEnable(
+        _ kind: CapsuleActionKind,
+        in mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule
+    ) -> Bool {
+        if isEnabled(kind, in: mode, theme: theme) {
+            return true
+        }
+        guard theme == .radialWheel else { return true }
+        return enabledActions(for: mode, theme: .radialWheel).count < Self.maxRadialUserActions
+    }
+
     /// Enable or disable `kind` in `mode` for `theme`.
-    /// Returns `false` and leaves state unchanged if disabling would leave 0 enabled actions.
+    /// Returns `false` and leaves state unchanged if disabling would leave 0 enabled actions,
+    /// or if enabling in `.radialWheel` would exceed `maxRadialUserActions` (6).
     @discardableResult
     mutating func setEnabled(
         _ isEnabled: Bool,
@@ -258,6 +289,11 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
                 if item.isEnabled { count += 1 }
             }
             guard enabledCount > 1 else { return false }
+        } else if isEnabled && !list[index].isEnabled && theme == .radialWheel {
+            let enabledCount = list.reduce(into: 0) { count, item in
+                if item.isEnabled { count += 1 }
+            }
+            guard enabledCount < Self.maxRadialUserActions else { return false }
         }
 
         list[index].isEnabled = isEnabled

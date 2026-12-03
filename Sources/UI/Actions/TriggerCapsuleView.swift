@@ -5,67 +5,100 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Unified item represented as an annular sector inside the expanded Radial Wheel (`转盘模式`).
+/// V4 layout: `1...6` user-configured actions + 1 fixed trailing adaptive-sweep Smart sector (`2...7` sectors total).
 enum TriggerRadialWheelItem: Identifiable, Equatable, Sendable {
     case action(TriggerCapsuleAction)
-    case smartPrimary(SmartTrailingAction)
-    case smartMore(count: Int)
+    case smartSlot(primary: SmartTrailingAction?, moreCount: Int)
 
     var id: String {
         switch self {
         case let .action(action): "action:\(action.id)"
-        case let .smartPrimary(smart): "smart:\(smart.id)"
-        case let .smartMore(count): "more:\(count)"
+        case let .smartSlot(primary, _): "smartSlot:\(primary?.id ?? "default")"
         }
     }
 
     var shortTitle: String {
         switch self {
         case let .action(action): action.title
-        case let .smartPrimary(smart): smart.title
-        case .smartMore: String(localized: "更多")
+        case let .smartSlot(primary, _): primary?.title ?? String(localized: "智能")
         }
     }
 
     var hubTitle: String {
         switch self {
         case let .action(action): action.title
-        case let .smartPrimary(smart): smart.title
-        case let .smartMore(count): String(localized: "更多 \(count)")
+        case let .smartSlot(primary, _): primary?.title ?? String(localized: "智能")
+        }
+    }
+
+    var hubSubtitle: String? {
+        switch self {
+        case let .action(action):
+            return action.shortSubtitle
+        case let .smartSlot(primary, moreCount):
+            if let primary {
+                if let sub = primary.subtitle, !sub.isEmpty {
+                    return sub
+                }
+                return moreCount > 0
+                    ? String(localized: "+\(moreCount) 项更多")
+                    : String(localized: "智能直达")
+            }
+            return moreCount > 0
+                ? String(localized: "智能 · \(moreCount)项")
+                : String(localized: "智能模式")
         }
     }
 
     var iconSystemName: String {
         switch self {
         case let .action(action): action.iconSystemName
-        case let .smartPrimary(smart): smart.iconSystemName
-        case .smartMore: "ellipsis"
+        case let .smartSlot(primary, _): primary?.iconSystemName ?? "sparkles"
         }
     }
 
     var swatch: SmartColorSwatch? {
-        if case let .smartPrimary(smart) = self {
-            return smart.swatch
+        if case let .smartSlot(primary, _) = self {
+            return primary?.swatch
         }
         return nil
     }
 
-    var isSmartPrimary: Bool {
-        if case .smartPrimary = self { return true }
+    var isSmartSlot: Bool {
+        if case .smartSlot = self { return true }
         return false
     }
 
-    var isSmartMore: Bool {
-        if case .smartMore = self { return true }
-        return false
+    var smartPrimaryAction: SmartTrailingAction? {
+        if case let .smartSlot(primary, _) = self {
+            return primary
+        }
+        return nil
+    }
+
+    var smartMoreCount: Int {
+        if case let .smartSlot(_, moreCount) = self {
+            return moreCount
+        }
+        return 0
     }
 
     var helpText: String {
         switch self {
-        case let .action(action): action.helpText
-        case let .smartPrimary(smart):
-            smart.subtitle.map { "\(smart.title) · \($0)" } ?? smart.title
-        case let .smartMore(count):
-            String(localized: "更多快捷操作（\(count) 项，悬停或点击展开）")
+        case let .action(action):
+            return action.helpText
+        case let .smartSlot(primary, moreCount):
+            if let primary {
+                let base = primary.subtitle.map { "\(primary.title) · \($0)" } ?? primary.title
+                if moreCount > 0 {
+                    return String(localized: "\(base)（悬停展开 \(moreCount) 项更多）")
+                }
+                return base
+            }
+            if moreCount > 0 {
+                return String(localized: "智能模式（点击直达 · 悬停展开 \(moreCount) 项更多）")
+            }
+            return String(localized: "智能模式")
         }
     }
 }
@@ -73,29 +106,33 @@ enum TriggerRadialWheelItem: Identifiable, Equatable, Sendable {
 /// Descriptor for the radial wheel center hub's left-click or right-click action.
 struct RadialHubActionInfo: Equatable, Sendable {
     let title: String
+    let subtitle: String?
     let iconSystemName: String
     let swatch: SmartColorSwatch?
     let isContextualSmart: Bool
 
     init(
         title: String,
+        subtitle: String? = nil,
         iconSystemName: String,
         swatch: SmartColorSwatch? = nil,
         isContextualSmart: Bool = false
     ) {
         self.title = title
+        self.subtitle = subtitle
         self.iconSystemName = iconSystemName
         self.swatch = swatch
         self.isContextualSmart = isContextualSmart
     }
 }
 
-/// Interactive press/hold state for the radial wheel center orb supporting
-/// hold-to-preview, release-to-commit, and drag-away-to-cancel on both mouse buttons.
-enum RadialHubPressState: Equatable, Sendable {
+/// Unified interactive press/hold state across the entire radial wheel (center orb + all outer sectors),
+/// supporting hold-to-preview, release-to-commit, and drag-away-to-cancel on both mouse buttons.
+enum RadialWheelPressState: Equatable, Sendable {
     case idle
-    case holdingLeft(inside: Bool)
-    case holdingRight(inside: Bool)
+    case holdingCenterLeft(inside: Bool)
+    case holdingRightSmart(inside: Bool)
+    case holdingSector(index: Int, inside: Bool)
 
     var isHolding: Bool {
         self != .idle
@@ -358,31 +395,51 @@ final class TriggerCapsuleViewModel {
         TriggerCapsuleAction.actions(for: context, config: actionConfig, theme: visualTheme)
     }
 
-    /// Canonical radial wheel outer-ring sector order: enabled fixed actions → optional "More".
-    /// `smartResolution.primary` is intentionally NOT placed on the outer ring — it lives exclusively
-    /// on Center Hub Right-Click so contextual detections never shift the 8 orthogonal compass bearings.
+    /// Canonical radial wheel outer-ring sector order (V4):
+    /// `1...6` user-configured actions + 1 fixed trailing adaptive-sweep Smart sector (`2...7` sectors total).
     var radialItems: [TriggerRadialWheelItem] {
-        var items: [TriggerRadialWheelItem] = actions.map { .action($0) }
-        if !smartResolution.moreItems.isEmpty {
-            items.append(.smartMore(count: smartResolution.moreItems.count))
-        }
+        let userActions = Array(actions.prefix(CapsuleActionConfig.maxRadialUserActions))
+        var items: [TriggerRadialWheelItem] = userActions.map { .action($0) }
+        items.append(
+            .smartSlot(
+                primary: smartResolution.primary,
+                moreCount: smartResolution.moreItems.count
+            )
+        )
         return items
+    }
+
+    /// Adaptive sector angular weights matching `radialItems` (`1.0` per user action, adaptive `1.0...1.85` for Smart).
+    var radialSectorWeights: [Double] {
+        radialItems.map { item in
+            if item.isSmartSlot {
+                return TriggerRadialWheelMetrics.smartSectorWeight(forTitle: item.shortTitle)
+            }
+            return 1.0
+        }
+    }
+
+    /// Variable-sweep 360° sectors for `radialItems` with sector `0` anchored strictly at `+90°` bottom.
+    var radialSectors: [RadialSectorGeometry] {
+        RadialSectorGeometry.sectors(for: radialSectorWeights)
     }
 
     /// Center Hub Left-Click action (always direct Translate).
     var radialHubLeftAction: RadialHubActionInfo {
         RadialHubActionInfo(
             title: String(localized: "翻译"),
+            subtitle: String(localized: "立即翻译"),
             iconSystemName: "character.bubble"
         )
     }
 
-    /// Center Hub Right-Click action: detected contextual `smartResolution.primary` when available,
+    /// Right-Click / Control-Click Smart action: detected contextual `smartResolution.primary` when available,
     /// otherwise Smart Mode (`sparkles` + `"智能"`).
     var radialHubRightAction: RadialHubActionInfo {
         if let primary = smartResolution.primary {
             return RadialHubActionInfo(
                 title: primary.title,
+                subtitle: primary.subtitle,
                 iconSystemName: primary.iconSystemName,
                 swatch: primary.swatch,
                 isContextualSmart: true
@@ -390,6 +447,7 @@ final class TriggerCapsuleViewModel {
         }
         return RadialHubActionInfo(
             title: String(localized: "智能"),
+            subtitle: String(localized: "智能模式"),
             iconSystemName: "sparkles"
         )
     }
@@ -425,24 +483,41 @@ final class TriggerCapsuleViewModel {
     }
 }
 
-/// Transparent circular AppKit overlay for the radial wheel center hub that accepts first mouse
-/// inside a non-activating `NSPanel`, tracking hold-to-preview, release-to-commit, and drag-away-to-cancel
-/// for both left-click (direct Translate) and right-click / Control-click (Smart Primary / Smart Mode)
-/// with zero system context menu interference.
-final class RadialHubInteractiveNSView: NSView {
-    var onLeftClick: (() -> Void)?
-    var onRightClick: (() -> Void)?
-    var onPressStateChanged: ((RadialHubPressState) -> Void)?
+/// Unified transparent AppKit overlay covering the radial wheel canvas (`isFlipped == true`, matching SwiftUI Y-down)
+/// that accepts first mouse inside a non-activating `NSPanel`, suppresses system context menus,
+/// passes transparent corners outside `outerRadius + 4` through via circular `hitTest(_:)`,
+/// drives hover + dynamic tooltips via `.inVisibleRect` tracking area, and implements deterministic
+/// hold-to-preview / release-to-commit / drag-away-to-cancel for Center Translate, Right-Click Smart,
+/// Control+Left Smart, and Left-Holding any outer sector.
+final class RadialWheelInteractiveNSView: NSView {
+    var sectors: [RadialSectorGeometry] = []
+    var innerRadius: CGFloat = TriggerRadialWheelMetrics.innerRadius
+    var outerRadius: CGFloat = TriggerRadialWheelMetrics.outerRadius(forItemCount: 7, showLabels: true)
+    var centerHubRadius: CGFloat = TriggerRadialWheelMetrics.centerHubRadius
 
-    private(set) var pressState: RadialHubPressState = .idle
+    var tooltipProvider: ((RadialHitResult) -> String?)?
+    var onHoverHitChanged: ((RadialHitResult) -> Void)?
+    var onPressStateChanged: ((RadialWheelPressState) -> Void)?
+    var onCenterLeftClick: (() -> Void)?
+    var onRightSmartClick: (() -> Void)?
+    var onSectorClick: ((Int) -> Void)?
 
-    private enum ActiveTrackingButton {
-        case left
-        case right
+    private(set) var hoveredHit: RadialHitResult = .outside
+    private(set) var pressState: RadialWheelPressState = .idle
+
+    private enum ActiveTrackKind {
+        case leftCenter
+        case leftSector(Int)
+        case leftControlSmart
+        case rightSmart
     }
 
-    private var activeButton: ActiveTrackingButton?
-    private var startedViaControlClick = false
+    private var activeTrackKind: ActiveTrackKind?
+    private var trackingArea: NSTrackingArea?
+
+    override var isFlipped: Bool {
+        true
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
@@ -452,17 +527,43 @@ final class RadialHubInteractiveNSView: NSView {
         nil
     }
 
-    func isPointInsideCircle(_ localPoint: NSPoint) -> Bool {
-        let radius = min(bounds.width, bounds.height) / 2
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    func isPointInsideOuterWheel(_ localPoint: NSPoint) -> Bool {
+        let radius = outerRadius + 4.0
         guard radius > 0 else { return false }
         let dx = localPoint.x - bounds.midX
         let dy = localPoint.y - bounds.midY
         return hypot(dx, dy) <= radius
     }
 
+    func hitTestRadial(localPoint: NSPoint) -> RadialHitResult {
+        RadialSectorGeometry.hitTest(
+            point: localPoint,
+            center: CGPoint(x: bounds.midX, y: bounds.midY),
+            sectors: sectors,
+            innerRadius: innerRadius,
+            outerRadius: outerRadius,
+            centerHubRadius: centerHubRadius
+        )
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
-        return isPointInsideCircle(local) ? self : nil
+        return isPointInsideOuterWheel(local) ? self : nil
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -477,115 +578,178 @@ final class RadialHubInteractiveNSView: NSView {
     }
 
     func cancelTracking() {
-        activeButton = nil
-        startedViaControlClick = false
+        activeTrackKind = nil
         updatePressState(.idle)
+        updateHoveredHit(.outside)
+        toolTip = nil
     }
 
-    private func updatePressState(_ next: RadialHubPressState) {
+    private func updatePressState(_ next: RadialWheelPressState) {
         guard pressState != next else { return }
         pressState = next
         onPressStateChanged?(next)
     }
 
-    override func mouseDown(with event: NSEvent) {
-        guard activeButton == nil else { return }
+    private func updateHoveredHit(_ next: RadialHitResult) {
+        if hoveredHit != next {
+            hoveredHit = next
+            onHoverHitChanged?(next)
+        }
+        let nextTooltip = tooltipProvider?(next)
+        if toolTip != nextTooltip {
+            toolTip = nextTooltip
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        guard isPointInsideCircle(local) else { return }
+        updateHoveredHit(hitTestRadial(localPoint: local))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        updateHoveredHit(hitTestRadial(localPoint: local))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        updateHoveredHit(.outside)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard pressState == .idle else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        let hit = hitTestRadial(localPoint: local)
+        guard hit != .outside else { return }
+
         if event.modifierFlags.contains(.control) {
-            activeButton = .right
-            startedViaControlClick = true
-            updatePressState(.holdingRight(inside: true))
-        } else {
-            activeButton = .left
-            startedViaControlClick = false
-            updatePressState(.holdingLeft(inside: true))
+            activeTrackKind = .leftControlSmart
+            updatePressState(.holdingRightSmart(inside: true))
+            return
+        }
+
+        switch hit {
+        case .centerHub:
+            activeTrackKind = .leftCenter
+            updatePressState(.holdingCenterLeft(inside: true))
+        case let .sector(index):
+            activeTrackKind = .leftSector(index)
+            updatePressState(.holdingSector(index: index, inside: true))
+        case .outside:
+            break
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let activeButton else { return }
-        guard activeButton == .left || startedViaControlClick else { return }
+        guard let activeTrackKind else { return }
         let local = convert(event.locationInWindow, from: nil)
-        let inside = isPointInsideCircle(local)
-        if startedViaControlClick {
-            updatePressState(.holdingRight(inside: inside))
-        } else {
-            updatePressState(.holdingLeft(inside: inside))
+        let hit = hitTestRadial(localPoint: local)
+        switch activeTrackKind {
+        case .leftCenter:
+            updatePressState(.holdingCenterLeft(inside: hit == .centerHub))
+        case let .leftSector(index):
+            updatePressState(.holdingSector(index: index, inside: hit == .sector(index)))
+        case .leftControlSmart:
+            updatePressState(.holdingRightSmart(inside: hit != .outside))
+        case .rightSmart:
+            break
         }
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard let activeButton else { return }
-        guard activeButton == .left || startedViaControlClick else { return }
-        let isControlRight = startedViaControlClick
+        guard let activeTrackKind else { return }
+        if case .rightSmart = activeTrackKind {
+            return
+        }
         let local = convert(event.locationInWindow, from: nil)
-        let wasInside = isPointInsideCircle(local)
+        let hit = hitTestRadial(localPoint: local)
 
-        self.activeButton = nil
-        self.startedViaControlClick = false
+        self.activeTrackKind = nil
         updatePressState(.idle)
+        updateHoveredHit(hit)
 
-        if wasInside {
-            if isControlRight {
-                onRightClick?()
-            } else {
-                onLeftClick?()
+        switch activeTrackKind {
+        case .leftCenter:
+            if hit == .centerHub {
+                onCenterLeftClick?()
             }
+        case let .leftSector(index):
+            if hit == .sector(index) {
+                onSectorClick?(index)
+            }
+        case .leftControlSmart:
+            if hit != .outside {
+                onRightSmartClick?()
+            }
+        case .rightSmart:
+            break
         }
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        guard activeButton == nil else { return }
+        guard pressState == .idle else { return }
         let local = convert(event.locationInWindow, from: nil)
-        guard isPointInsideCircle(local) else { return }
-        activeButton = .right
-        startedViaControlClick = false
-        updatePressState(.holdingRight(inside: true))
+        let hit = hitTestRadial(localPoint: local)
+        guard hit != .outside else { return }
+
+        activeTrackKind = .rightSmart
+        updatePressState(.holdingRightSmart(inside: true))
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        guard activeButton == .right, !startedViaControlClick else { return }
+        guard case .rightSmart = activeTrackKind else { return }
         let local = convert(event.locationInWindow, from: nil)
-        let inside = isPointInsideCircle(local)
-        updatePressState(.holdingRight(inside: inside))
+        let hit = hitTestRadial(localPoint: local)
+        updatePressState(.holdingRightSmart(inside: hit != .outside))
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        guard activeButton == .right, !startedViaControlClick else { return }
+        guard case .rightSmart = activeTrackKind else { return }
         let local = convert(event.locationInWindow, from: nil)
-        let wasInside = isPointInsideCircle(local)
+        let hit = hitTestRadial(localPoint: local)
 
-        activeButton = nil
-        startedViaControlClick = false
+        activeTrackKind = nil
         updatePressState(.idle)
+        updateHoveredHit(hit)
 
-        if wasInside {
-            onRightClick?()
+        if hit != .outside {
+            onRightSmartClick?()
         }
     }
 }
 
-private struct RadialHubClickOverlay: NSViewRepresentable {
-    let toolTip: String
-    let onLeftClick: () -> Void
-    let onRightClick: () -> Void
-    let onPressStateChanged: (RadialHubPressState) -> Void
+private struct RadialWheelInteractionOverlay: NSViewRepresentable {
+    let sectors: [RadialSectorGeometry]
+    let innerRadius: CGFloat
+    let outerRadius: CGFloat
+    let centerHubRadius: CGFloat
+    let tooltipProvider: (RadialHitResult) -> String?
+    let onHoverHitChanged: (RadialHitResult) -> Void
+    let onPressStateChanged: (RadialWheelPressState) -> Void
+    let onCenterLeftClick: () -> Void
+    let onRightSmartClick: () -> Void
+    let onSectorClick: (Int) -> Void
 
-    func makeNSView(context: Context) -> RadialHubInteractiveNSView {
-        let view = RadialHubInteractiveNSView()
-        view.onLeftClick = onLeftClick
-        view.onRightClick = onRightClick
-        view.onPressStateChanged = onPressStateChanged
-        view.toolTip = toolTip
+    func makeNSView(context: Context) -> RadialWheelInteractiveNSView {
+        let view = RadialWheelInteractiveNSView()
+        apply(to: view)
         return view
     }
 
-    func updateNSView(_ nsView: RadialHubInteractiveNSView, context: Context) {
-        nsView.onLeftClick = onLeftClick
-        nsView.onRightClick = onRightClick
-        nsView.onPressStateChanged = onPressStateChanged
-        nsView.toolTip = toolTip
+    func updateNSView(_ nsView: RadialWheelInteractiveNSView, context: Context) {
+        apply(to: nsView)
+    }
+
+    private func apply(to view: RadialWheelInteractiveNSView) {
+        view.sectors = sectors
+        view.innerRadius = innerRadius
+        view.outerRadius = outerRadius
+        view.centerHubRadius = centerHubRadius
+        view.tooltipProvider = tooltipProvider
+        view.onHoverHitChanged = onHoverHitChanged
+        view.onPressStateChanged = onPressStateChanged
+        view.onCenterLeftClick = onCenterLeftClick
+        view.onRightSmartClick = onRightSmartClick
+        view.onSectorClick = onSectorClick
     }
 }
 
@@ -676,7 +840,7 @@ struct TriggerCapsuleView: View {
     @State private var hoveredRadialHit: RadialHitResult = .outside
     @State private var isHoveringRadialMore = false
     @State private var radialSectorsRevealed: Bool
-    @State private var hubPressState: RadialHubPressState = .idle
+    @State private var wheelPressState: RadialWheelPressState = .idle
     @State private var replayTask: Task<Void, Never>?
 
     init(
@@ -776,7 +940,7 @@ struct TriggerCapsuleView: View {
                     radialSectorsRevealed = false
                 }
                 hoveredRadialHit = .outside
-                hubPressState = .idle
+                wheelPressState = .idle
                 if isHoveringRadialMore {
                     isHoveringRadialMore = false
                     if !isPreview {
@@ -793,7 +957,7 @@ struct TriggerCapsuleView: View {
         .onDisappear {
             replayTask?.cancel()
             replayTask = nil
-            hubPressState = .idle
+            wheelPressState = .idle
         }
     }
 
@@ -1021,7 +1185,7 @@ struct TriggerCapsuleView: View {
         .help(String(localized: "更多快捷操作（悬停或点击展开）"))
     }
 
-    // MARK: - Radial Wheel Expanded Theme (转盘模式 V3 · Liquid Frosted Glass)
+    // MARK: - Radial Wheel Expanded Theme (转盘模式 V4 · 6+1 Adaptive Smart Sector & Unified Hold-to-Preview)
 
     private var expandedRadialWheel: some View {
         let items = viewModel.radialItems
@@ -1032,8 +1196,8 @@ struct TriggerCapsuleView: View {
         let innerRadius = TriggerRadialWheelMetrics.innerRadius
         let centerHubRadius = TriggerRadialWheelMetrics.centerHubRadius
         let center = CGPoint(x: visualSize.width / 2, y: visualSize.height / 2)
-        let sectors = RadialSectorGeometry.sectors(count: items.count)
-        let maxLabelWidth = TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: itemCount)
+        let sectors = viewModel.radialSectors
+        let regularMaxLabelWidth = TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: itemCount)
         let ringShape = AnnularRingShape(innerRadius: innerRadius, outerRadius: outerRadius)
         let isRingRevealed = reduceMotion || radialSectorsRevealed
         let backdropMaterial: NSVisualEffectView.Material = isPreview ? .popover : .hudWindow
@@ -1057,9 +1221,13 @@ struct TriggerCapsuleView: View {
         )
 
         let inkPrimary = LightThemeTokens.textPrimaryToken.color()
-        let inkSecondary = LightThemeTokens.textSecondaryToken.color()
         let cobaltInk = LightThemeTokens.activePillTextToken.color()
         let cobaltBorder = LightThemeTokens.activePillBorderToken.color(opacity: 0.88)
+        let smartIndigoBorder = Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.82)
+        let rightAction = viewModel.radialHubRightAction
+        let hubTooltip = String(
+            localized: "左键长按/点击：翻译 · 右键长按/点击：\(rightAction.title)（移开松手取消）"
+        )
 
         return ZStack {
             // Layer 1: Continuous live frosted-glass backdrop masked via NSVisualEffectView.maskImage
@@ -1117,12 +1285,15 @@ struct TriggerCapsuleView: View {
                 )
             }
 
-            // Layer 3: Per-Sector Glass Wedge & Hover Illumination + Dual-Ring Icon & Label
+            // Layer 3: Per-Sector Glass Wedge, Hover/Press Illumination & Dual-Ring Icon + Label
             ForEach(sectors, id: \.index) { sector in
                 let item = items[sector.index]
-                let isHovered = !hubPressState.isHolding && hoveredRadialHit == .sector(sector.index)
-                let isMoreActive = item.isSmartMore && (isHovered || viewModel.isMoreMenuOpen)
-                let isHighlighted = isHovered || isMoreActive
+                let isSectorHeldInside = wheelPressState == .holdingSector(index: sector.index, inside: true)
+                let isRightSmartHeldInside = item.isSmartSlot && wheelPressState == .holdingRightSmart(inside: true)
+                let isPressedInside = isSectorHeldInside || isRightSmartHeldInside
+                let isHovered = !wheelPressState.isHolding && hoveredRadialHit == .sector(sector.index)
+                let isSmartMenuActive = item.isSmartSlot && viewModel.isMoreMenuOpen
+                let isHighlighted = isPressedInside || isHovered || isSmartMenuActive
                 let isRevealed = reduceMotion || radialSectorsRevealed
                 let enterAnimation: Animation? = reduceMotion
                     ? nil
@@ -1136,126 +1307,186 @@ struct TriggerCapsuleView: View {
                     outerRadius: outerRadius,
                     gapWidth: items.count > 1 ? 0.8 : 0
                 )
-                let hitShape = AnnularSectorShape(
-                    startDegrees: sector.startDegrees,
-                    endDegrees: sector.endDegrees,
-                    innerRadius: innerRadius,
-                    outerRadius: outerRadius + TriggerRadialWheelMetrics.hitOuterMargin,
-                    gapWidth: 0
-                )
-                let sectorIconRadius = TriggerRadialWheelMetrics.iconRadius(
-                    forItemCount: itemCount,
-                    showLabels: showLabels,
-                    midDegrees: sector.midDegrees
-                )
-                let sectorTextRadius = TriggerRadialWheelMetrics.textRadius(
-                    forItemCount: itemCount,
-                    midDegrees: sector.midDegrees
-                )
-                let iconPoint = RadialSectorGeometry.labelPoint(
-                    center: center,
-                    midDegrees: sector.midDegrees,
-                    radius: sectorIconRadius
-                )
-                let textPoint = RadialSectorGeometry.labelPoint(
-                    center: center,
-                    midDegrees: sector.midDegrees,
-                    radius: sectorTextRadius
-                )
-                let foregroundColor: Color = {
-                    if isHighlighted || item.isSmartPrimary {
-                        return cobaltInk
+
+                let smartLayout: TriggerRadialWheelMetrics.SmartSectorContentLayout? = item.isSmartSlot
+                    ? TriggerRadialWheelMetrics.smartSectorContentLayout(
+                        center: center,
+                        sector: sector,
+                        itemCount: itemCount,
+                        showLabels: showLabels,
+                        innerRadius: innerRadius,
+                        outerRadius: outerRadius
+                    )
+                    : nil
+
+                let iconPoint: CGPoint = {
+                    if let smartLayout {
+                        return smartLayout.iconPoint
                     }
-                    if item.isSmartMore {
-                        return inkSecondary
+                    let sectorIconRadius = TriggerRadialWheelMetrics.iconRadius(
+                        forItemCount: itemCount,
+                        showLabels: showLabels,
+                        midDegrees: sector.midDegrees
+                    )
+                    return RadialSectorGeometry.labelPoint(
+                        center: center,
+                        midDegrees: sector.midDegrees,
+                        radius: sectorIconRadius
+                    )
+                }()
+
+                let textPoint: CGPoint = {
+                    if let smartTextPoint = smartLayout?.textPoint {
+                        return smartTextPoint
+                    }
+                    let sectorTextRadius = TriggerRadialWheelMetrics.textRadius(
+                        forItemCount: itemCount,
+                        midDegrees: sector.midDegrees
+                    )
+                    return RadialSectorGeometry.labelPoint(
+                        center: center,
+                        midDegrees: sector.midDegrees,
+                        radius: sectorTextRadius
+                    )
+                }()
+
+                let sectorLabelMaxWidth: CGFloat = smartLayout?.maxLabelWidth ?? regularMaxLabelWidth
+
+                let foregroundColor: Color = {
+                    if isHighlighted || item.isSmartSlot {
+                        return cobaltInk
                     }
                     return inkPrimary
                 }()
 
-                Button {
-                    handleRadialItemClick(item)
-                } label: {
-                    ZStack {
-                        if isHighlighted {
-                            visualShape
-                                .fill(
-                                    RadialGradient(
-                                        colors: [
-                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.20),
-                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.10),
-                                        ],
-                                        center: .center,
-                                        startRadius: innerRadius,
-                                        endRadius: outerRadius
-                                    )
-                                )
-                            visualShape
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color.white.opacity(0.35),
-                                            Color.clear,
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                            visualShape
-                                .stroke(cobaltBorder, lineWidth: 1.25)
-                        } else {
-                            visualShape
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color.white.opacity(0.14),
-                                            Color.clear,
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                        }
-
-                        // Inner concentric ring: icon or color swatch
-                        radialSectorIcon(
-                            for: item,
-                            isHighlighted: isHighlighted,
-                            showLabels: showLabels
-                        )
-                        .foregroundStyle(foregroundColor)
-                        .position(iconPoint)
-                        .allowsHitTesting(false)
-
-                        // Outer concentric ring: upright 1-line text label (when enabled)
-                        if showLabels {
-                            Text(item.shortTitle)
-                                .font(.system(
-                                    size: 9.5,
-                                    weight: (isHighlighted || item.isSmartPrimary) ? .semibold : .medium
-                                ))
-                                .foregroundStyle(foregroundColor)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.82)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: maxLabelWidth)
-                                .position(textPoint)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .frame(width: visualSize.width, height: visualSize.height)
-                    .scaleEffect(isHighlighted ? 1.028 : 1.0, anchor: .center)
-                    .shadow(
-                        color: isHighlighted ? Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.22) : .clear,
-                        radius: isHighlighted ? 5 : 0,
-                        x: 0,
-                        y: isHighlighted ? 1 : 0
-                    )
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: isHighlighted)
-                    .contentShape(hitShape)
+                let sectorScale: CGFloat = if isPressedInside {
+                    0.988
+                } else if isHighlighted {
+                    1.028
+                } else {
+                    1.0
                 }
-                .buttonStyle(.plain)
-                .contentShape(hitShape)
-                .help(item.helpText)
+
+                ZStack {
+                    if isPressedInside {
+                        visualShape
+                            .fill(
+                                RadialGradient(
+                                    colors: item.isSmartSlot
+                                        ? [
+                                            Color(red: 0.310, green: 0.275, blue: 0.898).opacity(0.24),
+                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.14),
+                                        ]
+                                        : [
+                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.26),
+                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.14),
+                                        ],
+                                    center: .center,
+                                    startRadius: innerRadius,
+                                    endRadius: outerRadius
+                                )
+                            )
+                        visualShape
+                            .stroke(item.isSmartSlot ? smartIndigoBorder : cobaltBorder, lineWidth: 1.45)
+                    } else if isHighlighted {
+                        visualShape
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.20),
+                                        Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.10),
+                                    ],
+                                    center: .center,
+                                    startRadius: innerRadius,
+                                    endRadius: outerRadius
+                                )
+                            )
+                        visualShape
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(0.35),
+                                        Color.clear,
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                        visualShape
+                            .stroke(cobaltBorder, lineWidth: 1.25)
+                    } else if item.isSmartSlot {
+                        // Subtle translucent cobalt-pearl glass tint at rest distinguishing the adaptive Smart sector
+                        visualShape
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.085),
+                                        Color(red: 0.310, green: 0.275, blue: 0.898).opacity(0.045),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                        visualShape
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(0.22),
+                                        Color.clear,
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    } else {
+                        visualShape
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(0.14),
+                                        Color.clear,
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    }
+
+                    // Icon or color swatch
+                    radialSectorIcon(
+                        for: item,
+                        isHighlighted: isHighlighted,
+                        showLabels: showLabels
+                    )
+                    .foregroundStyle(foregroundColor)
+                    .position(iconPoint)
+
+                    // Upright 1-line text label (when enabled)
+                    if showLabels {
+                        Text(item.shortTitle)
+                            .font(.system(
+                                size: 9.5,
+                                weight: (isHighlighted || item.isSmartSlot) ? .semibold : .medium
+                            ))
+                            .foregroundStyle(foregroundColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.80)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: sectorLabelMaxWidth)
+                            .position(textPoint)
+                    }
+                }
+                .frame(width: visualSize.width, height: visualSize.height)
+                .allowsHitTesting(false)
+                .scaleEffect(sectorScale, anchor: .center)
+                .shadow(
+                    color: isHighlighted ? Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.22) : .clear,
+                    radius: isHighlighted ? 5 : 0,
+                    x: 0,
+                    y: isHighlighted ? 1 : 0
+                )
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: isHighlighted)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: isPressedInside)
                 .scaleEffect(isRevealed ? 1.0 : 0.80, anchor: .center)
                 .rotationEffect(.degrees(isRevealed ? 0 : -10), anchor: .center)
                 .opacity(isRevealed ? 1.0 : 0.0)
@@ -1287,52 +1518,88 @@ struct TriggerCapsuleView: View {
             )
             .zIndex(2)
 
-            // Raised Floating Glass Center Orb
+            // Raised Floating Glass Center Orb (pure visual; interaction driven by unified overlay at zIndex 10)
             radialCenterHub(
+                items: items,
                 hoveredItem: hoveredItem,
                 isHubHovered: hoveredRadialHit == .centerHub,
                 centerHubRadius: centerHubRadius,
-                innerRadius: innerRadius,
                 backdropMaterial: backdropMaterial,
                 backdropBlending: backdropBlending
             )
+            .allowsHitTesting(false)
             .zIndex(5)
+
+            // Single Unified Non-Activating AppKit Interactive Overlay (zIndex 10)
+            RadialWheelInteractionOverlay(
+                sectors: sectors,
+                innerRadius: innerRadius,
+                outerRadius: outerRadius,
+                centerHubRadius: centerHubRadius,
+                tooltipProvider: { hit in
+                    switch hit {
+                    case .centerHub:
+                        return hubTooltip
+                    case let .sector(idx) where items.indices.contains(idx):
+                        return items[idx].helpText
+                    case .sector, .outside:
+                        return nil
+                    }
+                },
+                onHoverHitChanged: { nextHit in
+                    hoveredRadialHit = nextHit
+                    let hoveringSmartMoreNow: Bool = {
+                        guard !wheelPressState.isHolding else { return false }
+                        if case let .sector(idx) = nextHit, items.indices.contains(idx) {
+                            return items[idx].isSmartSlot && items[idx].smartMoreCount > 0
+                        }
+                        return false
+                    }()
+                    if hoveringSmartMoreNow != isHoveringRadialMore {
+                        isHoveringRadialMore = hoveringSmartMoreNow
+                        if !isPreview {
+                            onHoverMoreButton(hoveringSmartMoreNow)
+                        }
+                    }
+                },
+                onPressStateChanged: { nextPress in
+                    wheelPressState = nextPress
+                    if nextPress.isHolding && isHoveringRadialMore {
+                        isHoveringRadialMore = false
+                        if !isPreview {
+                            onHoverMoreButton(false)
+                        }
+                    }
+                },
+                onCenterLeftClick: {
+                    guard !isPreview else { return }
+                    if let onHubLeftClick {
+                        onHubLeftClick()
+                    } else {
+                        onSelectAction(.translate)
+                    }
+                },
+                onRightSmartClick: {
+                    guard !isPreview else { return }
+                    if let onHubRightClick {
+                        onHubRightClick()
+                    } else {
+                        onPrimaryClick()
+                    }
+                },
+                onSectorClick: { idx in
+                    guard !isPreview, items.indices.contains(idx) else { return }
+                    handleRadialItemClick(items[idx])
+                }
+            )
+            .frame(width: visualSize.width, height: visualSize.height)
+            .zIndex(10)
         }
         .frame(width: visualSize.width, height: visualSize.height)
         .environment(\.colorScheme, .light)
         .onAppear {
             if !isPreview && !radialSectorsRevealed && replayTask == nil {
                 scheduleRadialReveal(resetFirst: false)
-            }
-        }
-        .onContinuousHover { phase in
-            let nextHit: RadialHitResult = switch phase {
-            case let .active(location):
-                RadialSectorGeometry.hitTest(
-                    point: location,
-                    center: center,
-                    itemCount: items.count,
-                    innerRadius: innerRadius,
-                    outerRadius: outerRadius,
-                    centerHubRadius: centerHubRadius
-                )
-            case .ended:
-                .outside
-            }
-            hoveredRadialHit = nextHit
-
-            let hoveringMoreNow: Bool = {
-                guard !hubPressState.isHolding else { return false }
-                if case let .sector(idx) = nextHit, items.indices.contains(idx) {
-                    return items[idx].isSmartMore
-                }
-                return false
-            }()
-            if hoveringMoreNow != isHoveringRadialMore {
-                isHoveringRadialMore = hoveringMoreNow
-                if !isPreview {
-                    onHoverMoreButton(hoveringMoreNow)
-                }
             }
         }
     }
@@ -1391,291 +1658,290 @@ struct TriggerCapsuleView: View {
             Image(systemName: item.iconSystemName)
                 .font(.system(
                     size: showLabels ? 13.5 : 15.5,
-                    weight: (isHighlighted || item.isSmartPrimary) ? .semibold : .medium
+                    weight: (isHighlighted || item.isSmartSlot) ? .semibold : .medium
                 ))
         }
     }
 
     private func radialCenterHub(
+        items: [TriggerRadialWheelItem],
         hoveredItem: TriggerRadialWheelItem?,
         isHubHovered: Bool,
         centerHubRadius: CGFloat,
-        innerRadius: CGFloat,
         backdropMaterial: NSVisualEffectView.Material,
         backdropBlending: NSVisualEffectView.BlendingMode
     ) -> some View {
         let hubDiameter = centerHubRadius * 2
-        let hitDiameter = innerRadius * 2
         let leftAction = viewModel.radialHubLeftAction
         let rightAction = viewModel.radialHubRightAction
-        let isDirectHubHover = !hubPressState.isHolding && isHubHovered && hoveredItem == nil
+        let isDirectHubHover = !wheelPressState.isHolding && isHubHovered && hoveredItem == nil
+
+        let heldSectorItem: TriggerRadialWheelItem? = {
+            if case let .holdingSector(idx, inside: true) = wheelPressState, items.indices.contains(idx) {
+                return items[idx]
+            }
+            return nil
+        }()
+
+        let isCancelledHold: Bool = switch wheelPressState {
+        case .holdingCenterLeft(inside: false),
+             .holdingRightSmart(inside: false),
+             .holdingSector(_, inside: false):
+            true
+        case .idle, .holdingCenterLeft(inside: true), .holdingRightSmart(inside: true), .holdingSector(_, inside: true):
+            false
+        }
+
+        let isSmartActiveHold: Bool = {
+            if case .holdingRightSmart(inside: true) = wheelPressState { return true }
+            if let heldSectorItem, heldSectorItem.isSmartSlot { return true }
+            return false
+        }()
 
         let cobaltInk = LightThemeTokens.activePillTextToken.color()
         let smartIndigoInk = LightThemeTokens.indraBadgeTextToken.color()
         let mutedInk = LightThemeTokens.textSecondaryToken.color()
         let pinnedCobalt = LightThemeTokens.pinnedAccentToken.color()
 
-        let hubScale: CGFloat = switch hubPressState {
-        case .holdingLeft(inside: true), .holdingRight(inside: true):
+        let hubScale: CGFloat = switch wheelPressState {
+        case .holdingCenterLeft(inside: true), .holdingRightSmart(inside: true):
             0.95
-        case .idle, .holdingLeft(inside: false), .holdingRight(inside: false):
+        case .holdingSector(_, inside: true):
+            0.96
+        case .idle, .holdingCenterLeft(inside: false), .holdingRightSmart(inside: false), .holdingSector(_, inside: false):
             1.0
         }
 
-        let hubOuterBorderColor: Color = switch hubPressState {
-        case .holdingLeft(inside: true):
-            LightThemeTokens.activePillBorderToken.color(opacity: 0.95)
-        case .holdingRight(inside: true):
-            Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.85)
-        case .holdingLeft(inside: false), .holdingRight(inside: false):
-            Color.black.opacity(0.14)
-        case .idle:
-            if isDirectHubHover || hoveredItem != nil {
-                LightThemeTokens.activePillBorderToken.color(opacity: 0.85)
-            } else {
-                Color.black.opacity(0.10)
+        let hubOuterBorderColor: Color = {
+            if isCancelledHold {
+                return Color.black.opacity(0.14)
             }
-        }
+            if isSmartActiveHold {
+                return Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.85)
+            }
+            switch wheelPressState {
+            case .holdingCenterLeft(inside: true), .holdingSector(_, inside: true):
+                return LightThemeTokens.activePillBorderToken.color(opacity: 0.95)
+            default:
+                if isDirectHubHover || hoveredItem != nil {
+                    return LightThemeTokens.activePillBorderToken.color(opacity: 0.85)
+                }
+                return Color.black.opacity(0.10)
+            }
+        }()
 
-        let hubOuterBorderWidth: CGFloat = switch hubPressState {
-        case .holdingLeft(inside: true), .holdingRight(inside: true):
-            1.35
-        case .holdingLeft(inside: false), .holdingRight(inside: false):
-            1.0
-        case .idle:
-            (isDirectHubHover || hoveredItem != nil) ? 1.15 : 0.75
-        }
+        let hubOuterBorderWidth: CGFloat = {
+            if isCancelledHold { return 1.0 }
+            if wheelPressState.isHolding { return 1.35 }
+            return (isDirectHubHover || hoveredItem != nil) ? 1.15 : 0.75
+        }()
 
-        let hubTooltip = String(
-            localized: "左键长按/点击：翻译 · 右键长按/点击：\(rightAction.title)（移开松手取消）"
-        )
+        return ZStack(alignment: .topTrailing) {
+            ZStack {
+                // Live frosted glass orb base masked via NSVisualEffectView.maskImage
+                FrostedGlassBackdrop(
+                    material: backdropMaterial,
+                    blendingMode: backdropBlending,
+                    mask: .circle(diameter: hubDiameter)
+                )
+                .frame(width: hubDiameter, height: hubDiameter)
+                .clipShape(Circle())
+                .allowsHitTesting(false)
 
-        return ZStack {
-            ZStack(alignment: .topTrailing) {
-                ZStack {
-                    // Live frosted glass orb base masked via NSVisualEffectView.maskImage
-                    FrostedGlassBackdrop(
-                        material: backdropMaterial,
-                        blendingMode: backdropBlending,
-                        mask: .circle(diameter: hubDiameter)
+                // Convex pearl dome glaze
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.88),
+                                Color.white.opacity(0.62),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                    .frame(width: hubDiameter, height: hubDiameter)
-                    .clipShape(Circle())
-                    .allowsHitTesting(false)
 
-                    // Convex pearl dome glaze
+                // Dynamic glass tint reflecting hold/cancel/hover state
+                if isCancelledHold {
                     Circle()
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(0.88),
-                                    Color.white.opacity(0.62),
+                                    Color(red: 0.58, green: 0.64, blue: 0.72).opacity(0.18),
+                                    Color(red: 0.80, green: 0.84, blue: 0.89).opacity(0.12),
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
-
-                    // Dynamic glass tint reflecting hold/cancel/hover state
-                    switch hubPressState {
-                    case .holdingLeft(inside: true):
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.24),
-                                        Color(red: 0.231, green: 0.510, blue: 0.965).opacity(0.12),
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                    case .holdingRight(inside: true):
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.310, green: 0.275, blue: 0.898).opacity(0.22),
-                                        Color(red: 0.051, green: 0.580, blue: 0.533).opacity(0.14),
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                    case .holdingLeft(inside: false), .holdingRight(inside: false):
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.58, green: 0.64, blue: 0.72).opacity(0.18),
-                                        Color(red: 0.80, green: 0.84, blue: 0.89).opacity(0.12),
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                    case .idle:
-                        if isDirectHubHover {
-                            Circle()
-                                .fill(Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.08))
-                        }
-                    }
-
-                    // Directional white specular rim + crisp hairline contour
+                } else if isSmartActiveHold {
                     Circle()
-                        .strokeBorder(
+                        .fill(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(0.95),
-                                    Color.black.opacity(0.10),
+                                    Color(red: 0.310, green: 0.275, blue: 0.898).opacity(0.22),
+                                    Color(red: 0.051, green: 0.580, blue: 0.533).opacity(0.14),
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.2
+                            )
                         )
+                } else if wheelPressState.isHolding {
                     Circle()
-                        .stroke(hubOuterBorderColor, lineWidth: hubOuterBorderWidth)
-
-                    // Center readout morphing smoothly across hold / cancel / hover / idle states
-                    switch hubPressState {
-                    case .holdingLeft(inside: true):
-                        VStack(spacing: 1) {
-                            Image(systemName: leftAction.iconSystemName)
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(leftAction.title)
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.68)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: hubDiameter - 12)
-                        }
-                        .foregroundStyle(cobaltInk)
-
-                    case .holdingRight(inside: true):
-                        VStack(spacing: 1) {
-                            if let swatch = rightAction.swatch {
-                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                    .fill(
-                                        Color(
-                                            red: Double(swatch.red) / 255.0,
-                                            green: Double(swatch.green) / 255.0,
-                                            blue: Double(swatch.blue) / 255.0
-                                        )
-                                    )
-                                    .frame(width: 10, height: 10)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                            .strokeBorder(LightThemeTokens.cardBorderToken.color(), lineWidth: 0.75)
-                                    )
-                            } else {
-                                Image(systemName: rightAction.iconSystemName)
-                                    .font(.system(size: 12, weight: .semibold))
-                            }
-                            Text(rightAction.title)
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.68)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: hubDiameter - 12)
-                        }
-                        .foregroundStyle(smartIndigoInk)
-
-                    case .holdingLeft(inside: false), .holdingRight(inside: false):
-                        VStack(spacing: 1) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(String(localized: "取消"))
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.68)
-                                .frame(maxWidth: hubDiameter - 12)
-                        }
-                        .foregroundStyle(mutedInk)
-
-                    case .idle:
-                        if let hoveredItem {
-                            VStack(spacing: 1) {
-                                if let swatch = hoveredItem.swatch {
-                                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                        .fill(
-                                            Color(
-                                                red: Double(swatch.red) / 255.0,
-                                                green: Double(swatch.green) / 255.0,
-                                                blue: Double(swatch.blue) / 255.0
-                                            )
-                                        )
-                                        .frame(width: 10, height: 10)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                                .strokeBorder(LightThemeTokens.cardBorderToken.color(), lineWidth: 0.75)
-                                        )
-                                } else {
-                                    Image(systemName: hoveredItem.iconSystemName)
-                                        .font(.system(size: 12, weight: .semibold))
-                                }
-                                Text(hoveredItem.hubTitle)
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.68)
-                                    .truncationMode(.tail)
-                                    .frame(maxWidth: hubDiameter - 12)
-                            }
-                            .foregroundStyle(cobaltInk)
-                        } else {
-                            MoePeekPlusBrandGlyph(size: 19, tint: pinnedCobalt)
-                        }
-                    }
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.24),
+                                    Color(red: 0.231, green: 0.510, blue: 0.965).opacity(0.12),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                } else if isDirectHubHover {
+                    Circle()
+                        .fill(Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.08))
                 }
-                .frame(width: hubDiameter, height: hubDiameter)
-                .scaleEffect(hubScale)
-                .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: isDirectHubHover)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hubPressState)
 
-                if hubPressState == .idle, hoveredItem == nil, viewModel.smartResolution.hasContextualPrimary {
-                    Circle()
-                        .fill(pinnedCobalt)
-                        .frame(width: 7, height: 7)
-                        .overlay(Circle().stroke(Color.white.opacity(0.92), lineWidth: 1.2))
-                        .shadow(color: pinnedCobalt.opacity(0.45), radius: 2.5, x: 0, y: 0)
-                        .offset(x: -1, y: 1)
+                // Directional white specular rim + crisp hairline contour
+                Circle()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.95),
+                                Color.black.opacity(0.10),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.2
+                    )
+                Circle()
+                    .stroke(hubOuterBorderColor, lineWidth: hubOuterBorderWidth)
+
+                // Center readout morphing smoothly across hold / cancel / hover / idle states
+                if isCancelledHold {
+                    VStack(spacing: 1) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(String(localized: "取消"))
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.68)
+                            .frame(maxWidth: hubDiameter - 12)
+                    }
+                    .foregroundStyle(mutedInk)
+                } else if case .holdingCenterLeft(inside: true) = wheelPressState {
+                    hubReadout(
+                        iconSystemName: leftAction.iconSystemName,
+                        swatch: leftAction.swatch,
+                        title: leftAction.title,
+                        subtitle: leftAction.subtitle,
+                        hubDiameter: hubDiameter,
+                        tint: cobaltInk
+                    )
+                } else if case .holdingRightSmart(inside: true) = wheelPressState {
+                    hubReadout(
+                        iconSystemName: rightAction.iconSystemName,
+                        swatch: rightAction.swatch,
+                        title: rightAction.title,
+                        subtitle: rightAction.subtitle,
+                        hubDiameter: hubDiameter,
+                        tint: smartIndigoInk
+                    )
+                } else if let heldSectorItem {
+                    hubReadout(
+                        iconSystemName: heldSectorItem.iconSystemName,
+                        swatch: heldSectorItem.swatch,
+                        title: heldSectorItem.hubTitle,
+                        subtitle: heldSectorItem.hubSubtitle,
+                        hubDiameter: hubDiameter,
+                        tint: heldSectorItem.isSmartSlot ? smartIndigoInk : cobaltInk
+                    )
+                } else if let hoveredItem {
+                    hubReadout(
+                        iconSystemName: hoveredItem.iconSystemName,
+                        swatch: hoveredItem.swatch,
+                        title: hoveredItem.hubTitle,
+                        subtitle: nil,
+                        hubDiameter: hubDiameter,
+                        tint: cobaltInk
+                    )
+                } else {
+                    MoePeekPlusBrandGlyph(size: 19, tint: pinnedCobalt)
                 }
             }
+            .frame(width: hubDiameter, height: hubDiameter)
+            .scaleEffect(hubScale)
+            .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: isDirectHubHover)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: wheelPressState)
 
-            RadialHubClickOverlay(
-                toolTip: hubTooltip,
-                onLeftClick: {
-                    guard !isPreview else { return }
-                    if let onHubLeftClick {
-                        onHubLeftClick()
-                    } else {
-                        onSelectAction(.translate)
-                    }
-                },
-                onRightClick: {
-                    guard !isPreview else { return }
-                    if let onHubRightClick {
-                        onHubRightClick()
-                    } else {
-                        onPrimaryClick()
-                    }
-                },
-                onPressStateChanged: { state in
-                    hubPressState = state
-                }
-            )
-            .frame(width: hitDiameter, height: hitDiameter)
+            if wheelPressState == .idle, hoveredItem == nil, viewModel.smartResolution.hasContextualPrimary {
+                Circle()
+                    .fill(pinnedCobalt)
+                    .frame(width: 7, height: 7)
+                    .overlay(Circle().stroke(Color.white.opacity(0.92), lineWidth: 1.2))
+                    .shadow(color: pinnedCobalt.opacity(0.45), radius: 2.5, x: 0, y: 0)
+                    .offset(x: -1, y: 1)
+            }
         }
-        .frame(width: hitDiameter, height: hitDiameter)
-        .contentShape(Circle())
-        .help(hubTooltip)
+    }
+
+    @ViewBuilder
+    private func hubReadout(
+        iconSystemName: String,
+        swatch: SmartColorSwatch?,
+        title: String,
+        subtitle: String?,
+        hubDiameter: CGFloat,
+        tint: Color
+    ) -> some View {
+        let hasSubtitle = subtitle.map { !$0.isEmpty } ?? false
+        VStack(spacing: hasSubtitle ? 0.5 : 1.0) {
+            if let swatch {
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .fill(
+                        Color(
+                            red: Double(swatch.red) / 255.0,
+                            green: Double(swatch.green) / 255.0,
+                            blue: Double(swatch.blue) / 255.0
+                        )
+                    )
+                    .frame(width: hasSubtitle ? 9 : 10, height: hasSubtitle ? 9 : 10)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .strokeBorder(LightThemeTokens.cardBorderToken.color(), lineWidth: 0.75)
+                    )
+            } else {
+                Image(systemName: iconSystemName)
+                    .font(.system(size: hasSubtitle ? 10.5 : 12, weight: .semibold))
+            }
+
+            Text(title)
+                .font(.system(size: 8.5, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+                .truncationMode(.tail)
+                .frame(maxWidth: hubDiameter - 10)
+
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: 6.5, weight: .medium))
+                    .opacity(0.80)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.70)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: hubDiameter - 14)
+            }
+        }
+        .foregroundStyle(tint)
     }
 
     private func handleRadialItemClick(_ item: TriggerRadialWheelItem) {
+        guard !isPreview else { return }
         switch item {
         case let .action(action):
-            guard !isPreview else { return }
             switch action {
             case let .slot(slot):
                 onSelectAction(slot)
@@ -1686,11 +1952,12 @@ struct TriggerCapsuleView: View {
             case .searchInBrowser:
                 onSearchInBrowser()
             }
-        case let .smartPrimary(smart):
-            guard !isPreview else { return }
-            onSmartAction(smart)
-        case .smartMore:
-            onToggleMoreMenu()
+        case let .smartSlot(primary, _):
+            if let primary {
+                onSmartAction(primary)
+            } else {
+                onPrimaryClick()
+            }
         }
     }
 }

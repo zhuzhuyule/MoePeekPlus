@@ -89,7 +89,7 @@ private enum SmartPreviewScenario: String, CaseIterable, Identifiable {
         case .timestamp: String(localized: "时间戳")
         case .color: String(localized: "色值")
         case .math: String(localized: "算式")
-        case .currency: String(localized: "汇率")
+        case .currency: String(localized: "价格/汇率")
         case .englishText: String(localized: "英文句子")
         case .codeError: String(localized: "代码报错")
         case .plainText: String(localized: "中文文本")
@@ -244,7 +244,7 @@ struct CapsuleCustomizationView: View {
 
             if triggerVisualTheme == .radialWheel {
                 HStack(spacing: 10) {
-                    Text(String(localized: "中心球：左键翻译 · 右键直达智能推荐（长按预览，移开松手取消）；外圈 8 方位固定不漂移，第 1 项永锁正下方。"))
+                    Text(String(localized: "中心球：左键翻译 · 右键智能直达；长按任意扇区或中心球预览，移开松手取消；外圈最多 6 格自选 + 固定 1 格自适应「智能」。"))
                         .font(.system(size: 11))
                         .foregroundStyle(LightThemeTokens.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -419,33 +419,11 @@ struct CapsuleCustomizationView: View {
                     .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
             )
 
-            let totalRadialItems = enabledCount + (resolution.moreItems.isEmpty ? 0 : 1)
             if triggerVisualTheme == .capsule, TriggerCapsuleMetrics.shouldShowOverflowWarning(enabledCount: enabledCount) {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
                     Text(String(localized: "当前固定按钮已启用 \(enabledCount) 项，建议保持 5 项以内以获得更紧凑的悬浮胶囊体验。"))
-                        .font(.system(size: 11.5))
-                }
-                .foregroundStyle(LightThemeTokens.fallbackBannerText)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    LightThemeTokens.fallbackBannerBackground,
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(LightThemeTokens.fallbackBannerBorder, lineWidth: 1)
-                )
-            } else if triggerVisualTheme == .radialWheel,
-                      totalRadialItems > TriggerRadialWheelMetrics.radialOverflowWarningThreshold
-            {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                    Text(String(localized: "当前转盘外圈共 \(totalRadialItems) 项（含「更多」），建议固定动作保持 7 项以内以维持正交 8 方向舒适间距。"))
                         .font(.system(size: 11.5))
                 }
                 .foregroundStyle(LightThemeTokens.fallbackBannerText)
@@ -486,8 +464,10 @@ struct CapsuleCustomizationView: View {
 
     private var actionListSection: some View {
         let firstEnabledKind = currentItems.first(where: \.isEnabled)?.kind
+        let isRadialCapReached = triggerVisualTheme == .radialWheel
+            && enabledCount >= CapsuleActionConfig.maxRadialUserActions
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(
                     triggerVisualTheme == .radialWheel
                         ? String(localized: "转盘动作排序与开关（拖拽调整顺序，顺时针排布）")
@@ -495,6 +475,23 @@ struct CapsuleCustomizationView: View {
                 )
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(LightThemeTokens.textPrimary)
+
+                if triggerVisualTheme == .radialWheel {
+                    Text(
+                        String(
+                            localized: "已启用 \(enabledCount)/\(CapsuleActionConfig.maxRadialUserActions)（+ 固定 1 格智能 = 共 \(enabledCount + 1) 格）"
+                        )
+                    )
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(LightThemeTokens.activePillBackground, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 0.75)
+                    )
+                }
 
                 Spacer()
 
@@ -507,78 +504,137 @@ struct CapsuleCustomizationView: View {
                 .controlSize(.small)
             }
 
-            List {
-                ForEach(currentItems) { item in
-                    let isLastEnabled = item.isEnabled && !capsuleConfig.canDisable(
-                        item.kind,
-                        in: selectedMode,
-                        theme: triggerVisualTheme
-                    )
+            if isRadialCapReached {
+                HStack(spacing: 5) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 11, weight: .medium))
+                    Text(String(localized: "转盘自选区上限 6 格，取消任一项即可替换"))
+                        .font(.system(size: 11))
+                }
+                .foregroundStyle(LightThemeTokens.textSecondary)
+            }
+
+            VStack(spacing: 0) {
+                List {
+                    ForEach(currentItems) { item in
+                        let isLastEnabled = item.isEnabled && !capsuleConfig.canDisable(
+                            item.kind,
+                            in: selectedMode,
+                            theme: triggerVisualTheme
+                        )
+                        let isBlockedByRadialCap = triggerVisualTheme == .radialWheel
+                            && !item.isEnabled
+                            && !capsuleConfig.canEnable(
+                                item.kind,
+                                in: selectedMode,
+                                theme: .radialWheel
+                            )
+                        HStack(spacing: 10) {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(LightThemeTokens.textTertiary)
+                                .frame(width: 14)
+
+                            Image(systemName: item.kind.iconSystemName)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(
+                                    item.isEnabled ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary
+                                )
+                                .frame(width: 18)
+
+                            Text(item.kind.displayTitle)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(
+                                    item.isEnabled ? LightThemeTokens.textPrimary : LightThemeTokens.textSecondary
+                                )
+
+                            if triggerVisualTheme == .radialWheel && item.kind == firstEnabledKind {
+                                Text(String(localized: "正下方 · 第 1 格"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(LightThemeTokens.activePillText)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(LightThemeTokens.activePillBackground, in: Capsule())
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 0.75)
+                                    )
+                            }
+
+                            Spacer()
+
+                            if isLastEnabled {
+                                Text(String(localized: "至少保留 1 项"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(LightThemeTokens.textTertiary)
+                            }
+
+                            Toggle("", isOn: toggleBinding(for: item.kind))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .labelsHidden()
+                                .disabled(isLastEnabled || isBlockedByRadialCap)
+                        }
+                        .frame(height: 38)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                        .listRowBackground(LightThemeTokens.cardBackground)
+                    }
+                    .onMove { source, destination in
+                        var updated = capsuleConfig
+                        updated.move(
+                            in: selectedMode,
+                            theme: triggerVisualTheme,
+                            fromOffsets: source,
+                            toOffset: destination
+                        )
+                        capsuleConfig = updated
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollDisabled(true)
+                .frame(height: CGFloat(currentItems.count) * 38 + 6)
+
+                if triggerVisualTheme == .radialWheel {
+                    SettingsLightDivider()
+
                     HStack(spacing: 10) {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.system(size: 11, weight: .medium))
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(LightThemeTokens.textTertiary)
                             .frame(width: 14)
 
-                        Image(systemName: item.kind.iconSystemName)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(
-                                item.isEnabled ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary
-                            )
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.activePillText)
                             .frame(width: 18)
 
-                        Text(item.kind.displayTitle)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(
-                                item.isEnabled ? LightThemeTokens.textPrimary : LightThemeTokens.textSecondary
-                            )
-
-                        if triggerVisualTheme == .radialWheel && item.kind == firstEnabledKind {
-                            Text(String(localized: "正下方 · 首选"))
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(LightThemeTokens.activePillText)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(LightThemeTokens.activePillBackground, in: Capsule())
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 0.75)
-                                )
-                        }
+                        Text(String(localized: "智能（动态自适应扇区）"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
 
                         Spacer()
 
-                        if isLastEnabled {
-                            Text(String(localized: "至少保留 1 项"))
-                                .font(.system(size: 11))
-                                .foregroundStyle(LightThemeTokens.textTertiary)
+                        HStack(spacing: 4) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(String(localized: "固定末尾 · 不可删除"))
+                                .font(.system(size: 10.5, weight: .medium))
                         }
-
-                        Toggle("", isOn: toggleBinding(for: item.kind))
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .labelsHidden()
-                            .disabled(isLastEnabled)
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(LightThemeTokens.subtleSurface, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
+                        )
                     }
+                    .padding(.horizontal, 12)
                     .frame(height: 38)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
-                    .listRowBackground(LightThemeTokens.cardBackground)
-                }
-                .onMove { source, destination in
-                    var updated = capsuleConfig
-                    updated.move(
-                        in: selectedMode,
-                        theme: triggerVisualTheme,
-                        fromOffsets: source,
-                        toOffset: destination
-                    )
-                    capsuleConfig = updated
+                    .background(LightThemeTokens.activePillBackground.opacity(0.32))
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .scrollDisabled(true)
-            .frame(height: CGFloat(currentItems.count) * 38 + 6)
             .lightCardSurface(cornerRadius: 8)
 
             Text(String(localized: "快捷技巧：按住 Option (⌥) 点击「复制」可自动净链或去换行复制；按住 ⌥ 点击「搜索」自动加双引号精确检索。"))

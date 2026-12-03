@@ -365,6 +365,9 @@ struct TriggerRadialWheelThemeTests {
     }
 
     @Test @MainActor func capsuleActionConfigBackwardCompatibleDecodingAndIndependentRadialPresets() throws {
+        #expect(CapsuleActionConfig.maxRadialUserActions == 6)
+        #expect(TriggerRadialWheelMetrics.maxRadialUserActions == 6)
+
         // Legacy JSON lacking radialSelectionActions / radialScreenshotActions
         let legacyJSON = """
         {
@@ -380,26 +383,80 @@ struct TriggerRadialWheelThemeTests {
 
         let decoded = try JSONDecoder().decode(CapsuleActionConfig.self, from: Data(legacyJSON.utf8))
 
-        // Capsule theme actions preserved verbatim
+        // Capsule theme actions preserved verbatim (100% untouched)
         #expect(decoded.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
         #expect(decoded.enabledKinds(for: .screenshot, theme: .capsule) == [.pureOCR])
 
-        // Radial wheel defaults to 7 deduplicated enabled actions per mode (excluding .translate,
-        // which lives on Center Hub Left-Click), forming an exact 8-direction orthogonal compass wheel with .smartMore.
+        // V4 Radial wheel defaults: max 6 user slots starting with .translate -> .explainKISS
+        // (+ 1 fixed trailing adaptive-sweep Smart sector = 7 sectors total).
         #expect(
             decoded.enabledKinds(for: .selection, theme: .radialWheel)
-                == [.explainKISS, .ask, .copy, .search, .explainELI5, .explain, .pureOCR]
+                == [.translate, .explainKISS, .ask, .copy, .search, .pureOCR]
         )
         #expect(
             decoded.enabledKinds(for: .screenshot, theme: .radialWheel)
-                == [.explainKISS, .pureOCR, .ask, .copy, .search, .explainELI5, .explain]
+                == [.translate, .explainKISS, .pureOCR, .ask, .copy, .search]
         )
-        #expect(!decoded.isEnabled(.translate, in: .selection, theme: .radialWheel))
-        #expect(!decoded.isEnabled(.translate, in: .screenshot, theme: .radialWheel))
+        #expect(!decoded.isEnabled(.explain, in: .selection, theme: .radialWheel))
+        #expect(!decoded.isEnabled(.explainELI5, in: .selection, theme: .radialWheel))
+        #expect(!decoded.isEnabled(.explain, in: .screenshot, theme: .radialWheel))
+        #expect(!decoded.isEnabled(.explainELI5, in: .screenshot, theme: .radialWheel))
 
-        // Plain-text, URL, and hex color selections in radialWheel viewModel ALL yield exact 8 orthogonal
-        // outer-ring sectors (7 fixed + 1 smartMore) with ZERO position shift because smartPrimary lives
-        // exclusively on Center Hub Right-Click!
+        // Max-6 radial invariant: cannot enable a 7th item when 6 are already enabled
+        #expect(!decoded.canEnable(.explain, in: .selection, theme: .radialWheel))
+        #expect(!decoded.canEnable(.explainELI5, in: .selection, theme: .radialWheel))
+        #expect(decoded.canEnable(.translate, in: .selection, theme: .radialWheel)) // already enabled
+
+        var capped = decoded
+        #expect(capped.setEnabled(true, for: .explain, in: .selection, theme: .radialWheel) == false)
+        #expect(capped.toggle(.explainELI5, in: .selection, theme: .radialWheel) == false)
+        #expect(capped.enabledKinds(for: .selection, theme: .radialWheel).count == 6)
+
+        // Disabling 1 radial action allows enabling another (up to 6)
+        #expect(capped.setEnabled(false, for: .pureOCR, in: .selection, theme: .radialWheel) == true)
+        #expect(capped.canEnable(.explainELI5, in: .selection, theme: .radialWheel) == true)
+        #expect(capped.setEnabled(true, for: .explainELI5, in: .selection, theme: .radialWheel) == true)
+        #expect(capped.enabledKinds(for: .selection, theme: .radialWheel).count == 6)
+        #expect(capped.canEnable(.pureOCR, in: .selection, theme: .radialWheel) == false)
+
+        // Legacy saved 7-item / 8-item radial JSON is cleanly capped to 6 enabled on decode
+        let legacy7RadialJSON = """
+        {
+          "selectionActions": [
+            { "kind": "translate", "isEnabled": true },
+            { "kind": "explain", "isEnabled": true },
+            { "kind": "explainELI5", "isEnabled": true },
+            { "kind": "explainKISS", "isEnabled": true },
+            { "kind": "ask", "isEnabled": true },
+            { "kind": "copy", "isEnabled": true },
+            { "kind": "search", "isEnabled": true },
+            { "kind": "pureOCR", "isEnabled": true }
+          ],
+          "screenshotActions": [
+            { "kind": "translate", "isEnabled": true }
+          ],
+          "radialSelectionActions": [
+            { "kind": "explainKISS", "isEnabled": true },
+            { "kind": "ask", "isEnabled": true },
+            { "kind": "copy", "isEnabled": true },
+            { "kind": "search", "isEnabled": true },
+            { "kind": "explainELI5", "isEnabled": true },
+            { "kind": "explain", "isEnabled": true },
+            { "kind": "pureOCR", "isEnabled": true },
+            { "kind": "translate", "isEnabled": true }
+          ]
+        }
+        """
+        let decodedLegacy7 = try JSONDecoder().decode(CapsuleActionConfig.self, from: Data(legacy7RadialJSON.utf8))
+        // Capsule theme allows all 8 without radial cap
+        #expect(decodedLegacy7.enabledKinds(for: .selection, theme: .capsule).count == 8)
+        // Radial theme strictly caps to first 6 enabled
+        #expect(
+            decodedLegacy7.enabledKinds(for: .selection, theme: .radialWheel)
+                == [.explainKISS, .ask, .copy, .search, .explainELI5, .explain]
+        )
+
+        // V4 ViewModel: ALWAYS 6 user actions + 1 fixed trailing adaptive-sweep Smart sector = 7 sectors
         let vm = TriggerCapsuleViewModel()
         vm.context = .selection
         vm.visualTheme = .radialWheel
@@ -407,19 +464,26 @@ struct TriggerRadialWheelThemeTests {
 
         let plainRes = SmartTrailingResolver.resolve(for: "Hello MoePeekPlus", config: .default)
         vm.smartResolution = plainRes
-        #expect(vm.actions.count == 7)
-        #expect(vm.radialItems.count == 8)
-        #expect(!vm.radialItems.contains(where: { $0.isSmartPrimary }))
-        #expect(vm.radialItems.last?.isSmartMore == true)
-        #expect(vm.radialHubLeftAction == RadialHubActionInfo(title: "翻译", iconSystemName: "character.bubble"))
-        #expect(vm.radialHubRightAction == RadialHubActionInfo(title: "智能", iconSystemName: "sparkles"))
+        #expect(vm.actions.count == 6)
+        #expect(vm.radialItems.count == 7)
+        #expect(vm.radialItems.first == .action(.slot(.translate)))
+        #expect(vm.radialItems.last?.isSmartSlot == true)
+        #expect(vm.radialItems.last?.shortTitle == "智能")
+        #expect(vm.radialItems.last?.iconSystemName == "sparkles")
+        #expect(vm.radialItems.last?.smartPrimaryAction == nil)
+        #expect(vm.radialItems.last?.smartMoreCount == plainRes.moreItems.count)
+        #expect(vm.radialHubLeftAction.title == "翻译")
+        #expect(vm.radialHubLeftAction.iconSystemName == "character.bubble")
+        #expect(vm.radialHubRightAction.title == "智能")
+        #expect(vm.radialHubRightAction.iconSystemName == "sparkles")
 
         let urlRes = SmartTrailingResolver.resolve(for: "https://github.com/zhuzhuyule/MoePeekPlus", config: .default)
         vm.smartResolution = urlRes
         #expect(urlRes.primary != nil)
-        #expect(vm.radialItems.count == 8)
-        #expect(!vm.radialItems.contains(where: { $0.isSmartPrimary }))
-        #expect(vm.radialItems.last?.isSmartMore == true)
+        #expect(vm.radialItems.count == 7)
+        #expect(vm.radialItems.last?.isSmartSlot == true)
+        #expect(vm.radialItems.last?.shortTitle == urlRes.primary?.title)
+        #expect(vm.radialItems.last?.smartPrimaryAction == urlRes.primary)
         #expect(vm.radialHubRightAction.isContextualSmart == true)
         #expect(vm.radialHubRightAction.title == urlRes.primary?.title)
         #expect(vm.radialHubRightAction.iconSystemName == urlRes.primary?.iconSystemName)
@@ -427,17 +491,24 @@ struct TriggerRadialWheelThemeTests {
         let colorRes = SmartTrailingResolver.resolve(for: "#1D4ED8", config: .default)
         vm.smartResolution = colorRes
         #expect(colorRes.primary?.swatch != nil)
-        #expect(vm.radialItems.count == 8)
-        #expect(!vm.radialItems.contains(where: { $0.isSmartPrimary }))
+        #expect(vm.radialItems.count == 7)
+        #expect(vm.radialItems.last?.swatch == colorRes.primary?.swatch)
         #expect(vm.radialHubRightAction.swatch == colorRes.primary?.swatch)
         #expect(vm.radialHubRightAction.isContextualSmart == true)
 
+        let fxRes = SmartTrailingResolver.resolve(for: "$29.99", config: .default)
+        vm.smartResolution = fxRes
+        #expect(fxRes.primary != nil)
+        #expect(vm.radialItems.count == 7)
+        #expect(vm.radialItems.last?.shortTitle == fxRes.primary?.title)
+        #expect(vm.radialSectors.last?.sweepDegrees ?? 0 > vm.radialSectors.first?.sweepDegrees ?? 0)
+
         // Theme-isolated mutations & Codable round-trip
         var mutated = decoded
-        let didDisableExplain = mutated.setEnabled(false, for: .explain, in: .selection, theme: .radialWheel)
-        #expect(didDisableExplain)
+        let didDisableOCR = mutated.setEnabled(false, for: .pureOCR, in: .selection, theme: .radialWheel)
+        #expect(didDisableOCR)
         mutated.move(in: .selection, theme: .radialWheel, fromOffsets: IndexSet(integer: 1), toOffset: 0)
-        #expect(mutated.enabledKinds(for: .selection, theme: .radialWheel).first == .ask)
+        #expect(mutated.enabledKinds(for: .selection, theme: .radialWheel).first == .explainKISS)
         #expect(mutated.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
 
         let reencoded = try JSONEncoder().encode(mutated)
@@ -446,8 +517,221 @@ struct TriggerRadialWheelThemeTests {
 
         // Reset only radial selection leaves capsule selection untouched
         mutated.reset(mode: .selection, theme: .radialWheel)
-        #expect(mutated.enabledKinds(for: .selection, theme: .radialWheel).first == .explainKISS)
+        #expect(mutated.enabledKinds(for: .selection, theme: .radialWheel).first == .translate)
         #expect(mutated.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
+    }
+
+    @Test func adaptiveVariableSweepGeometryAndHitTestingZeroDriftAcross1Through6UserSlots() {
+        let center = CGPoint(x: 120, y: 120)
+        let innerRadius = TriggerRadialWheelMetrics.innerRadius
+        let hubRadius = TriggerRadialWheelMetrics.centerHubRadius
+
+        // 1. Smart sector weight curve monotonicity & exact bounds
+        let wShort = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "智能")
+        let wMedium = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "打开链接")
+        let wLongFX = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "≈ ¥217.43")
+        let wLongTS = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "06-01 12:30")
+        let wExtreme = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "≈ ¥999,999,999.99")
+        #expect(abs(wShort - 1.0) < 0.0001)
+        #expect(wMedium >= 1.18 && wMedium <= 1.45)
+        #expect(wLongFX > wMedium && wLongFX <= 1.85)
+        #expect(wLongTS >= wLongFX && wLongTS <= 1.85)
+        #expect(abs(wExtreme - 1.85) < 0.0001)
+
+        // 2. Across N = 1...6 user slots and short/medium/long Smart titles:
+        //    exact 360° closure, sector 0 strictly at +90° bottom, minimum >= 45.8° user sweep at N=6,
+        //    and 0° drift variable-sweep hit testing across every boundary.
+        let sampleTitles = ["智能", "= 1088", "打开链接", "#1D4ED8", "≈ 25.4 cm", "≈ ¥217.43", "06-01 12:30"]
+        for userCount in 1...CapsuleActionConfig.maxRadialUserActions {
+            let totalCount = userCount + 1
+            let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: totalCount, showLabels: true)
+            let midRadius = (innerRadius + outerRadius) / 2.0
+
+            var smartSweepByTitle: [String: Double] = [:]
+
+            for title in sampleTitles {
+                let smartWeight = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: title)
+                let weights = Array(repeating: 1.0, count: userCount) + [smartWeight]
+                let sectors = RadialSectorGeometry.sectors(for: weights)
+                #expect(sectors.count == totalCount)
+
+                // Sector 0 strictly centered at +90° (6 o'clock straight bottom)
+                #expect(abs(sectors[0].midDegrees - 90.0) < 0.0001)
+
+                // Exact 360° full-ring closure and seamless adjacency
+                let sumSweeps = sectors.reduce(0.0) { $0 + $1.sweepDegrees }
+                #expect(abs(sumSweeps - 360.0) < 0.0001)
+                for idx in 1..<sectors.count {
+                    #expect(abs(sectors[idx].startDegrees - sectors[idx - 1].endDegrees) < 0.0001)
+                }
+
+                // At N = 6, every user sector keeps >= 45.8° even at max smart weight 1.85
+                if userCount == 6 {
+                    for idx in 0..<userCount {
+                        #expect(sectors[idx].sweepDegrees >= 45.8)
+                    }
+                }
+                smartSweepByTitle[title] = sectors.last?.sweepDegrees
+
+                // Variable-sweep hitTest hits every sector interior (start+0.4°, mid, end-0.4°) with 0° drift
+                for sector in sectors {
+                    for probeDeg in [sector.startDegrees + 0.4, sector.midDegrees, sector.endDegrees - 0.4] {
+                        let pt = RadialSectorGeometry.labelPoint(center: center, midDegrees: probeDeg, radius: midRadius)
+                        let hit = RadialSectorGeometry.hitTest(
+                            point: pt,
+                            center: center,
+                            sectors: sectors,
+                            innerRadius: innerRadius,
+                            outerRadius: outerRadius,
+                            centerHubRadius: hubRadius
+                        )
+                        #expect(hit == .sector(sector.index))
+                    }
+                }
+
+                // Center hub and outside boundary
+                #expect(
+                    RadialSectorGeometry.hitTest(
+                        point: center,
+                        center: center,
+                        sectors: sectors,
+                        innerRadius: innerRadius,
+                        outerRadius: outerRadius,
+                        centerHubRadius: hubRadius
+                    ) == .centerHub
+                )
+                #expect(
+                    RadialSectorGeometry.hitTest(
+                        point: CGPoint(x: center.x, y: center.y + outerRadius + 8),
+                        center: center,
+                        sectors: sectors,
+                        innerRadius: innerRadius,
+                        outerRadius: outerRadius,
+                        centerHubRadius: hubRadius
+                    ) == .outside
+                )
+            }
+
+            // Smart sector widens dynamically for longer titles
+            let shortSweep = smartSweepByTitle["智能"] ?? 0
+            let mediumSweep = smartSweepByTitle["打开链接"] ?? 0
+            let longSweep = smartSweepByTitle["≈ ¥217.43"] ?? 0
+            #expect(mediumSweep > shortSweep)
+            #expect(longSweep > mediumSweep)
+        }
+    }
+
+    @Test func radialDualRingAndWidenedSmartSectorClearanceAcross1Through6UserSlots() {
+        let center = CGPoint(x: 120, y: 120)
+        let innerRadius = TriggerRadialWheelMetrics.innerRadius
+        let gapWidth: CGFloat = 2.0
+        let iconHalfW: CGFloat = 7.0
+        let iconHalfH: CGFloat = 7.0
+        let labelHalfH: CGFloat = 6.0
+        let smartTitles = ["智能", "打开链接", "≈ ¥217.43", "06-01 12:30"]
+
+        for userCount in 1...CapsuleActionConfig.maxRadialUserActions {
+            let totalCount = userCount + 1
+            let regularLabelHalfW = TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: totalCount) / 2.0
+
+            for showLabels in [true, false] {
+                let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: totalCount, showLabels: showLabels)
+
+                for title in smartTitles {
+                    let smartWeight = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: title)
+                    let weights = Array(repeating: 1.0, count: userCount) + [smartWeight]
+                    let sectors = RadialSectorGeometry.sectors(for: weights)
+
+                    for (idx, sector) in sectors.enumerated() {
+                        let isSmart = (idx == userCount)
+                        let boxes: [(CGPoint, CGFloat, CGFloat)]
+
+                        if isSmart {
+                            let layout = TriggerRadialWheelMetrics.smartSectorContentLayout(
+                                center: center,
+                                sector: sector,
+                                itemCount: totalCount,
+                                showLabels: showLabels,
+                                innerRadius: innerRadius,
+                                outerRadius: outerRadius
+                            )
+                            if showLabels {
+                                let textPt = layout.textPoint ?? center
+                                #expect(layout.maxLabelWidth >= 42.0)
+                                #expect(layout.maxLabelWidth <= 84.0)
+                                let dxSep = max(0, abs(textPt.x - layout.iconPoint.x) - (iconHalfW + layout.maxLabelWidth / 2.0))
+                                let dySep = max(0, abs(textPt.y - layout.iconPoint.y) - (iconHalfH + labelHalfH))
+                                #expect(hypot(dxSep, dySep) >= 3.9)
+                                boxes = [
+                                    (layout.iconPoint, iconHalfW, iconHalfH),
+                                    (textPt, layout.maxLabelWidth / 2.0, labelHalfH),
+                                ]
+                            } else {
+                                #expect(layout.textPoint == nil)
+                                boxes = [(layout.iconPoint, 8.0, 8.0)]
+                            }
+                        } else if showLabels {
+                            let iconR = TriggerRadialWheelMetrics.iconRadius(
+                                forItemCount: totalCount,
+                                showLabels: true,
+                                midDegrees: sector.midDegrees
+                            )
+                            let textR = TriggerRadialWheelMetrics.textRadius(
+                                forItemCount: totalCount,
+                                midDegrees: sector.midDegrees
+                            )
+                            let iconPt = RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: iconR)
+                            let textPt = RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: textR)
+                            let dxSep = max(0, abs(textPt.x - iconPt.x) - (iconHalfW + regularLabelHalfW))
+                            let dySep = max(0, abs(textPt.y - iconPt.y) - (iconHalfH + labelHalfH))
+                            #expect(hypot(dxSep, dySep) >= 3.9)
+                            boxes = [
+                                (iconPt, iconHalfW, iconHalfH),
+                                (textPt, regularLabelHalfW, labelHalfH),
+                            ]
+                        } else {
+                            let iconR = TriggerRadialWheelMetrics.iconRadius(forItemCount: totalCount, showLabels: false)
+                            let iconPt = RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: iconR)
+                            boxes = [(iconPt, 8.0, 8.0)]
+                        }
+
+                        for (pt, hw, hh) in boxes {
+                            let corners = [
+                                CGPoint(x: pt.x - hw, y: pt.y - hh),
+                                CGPoint(x: pt.x + hw, y: pt.y - hh),
+                                CGPoint(x: pt.x - hw, y: pt.y + hh),
+                                CGPoint(x: pt.x + hw, y: pt.y + hh),
+                            ]
+                            for corner in corners {
+                                let dx = corner.x - center.x
+                                let dy = corner.y - center.y
+                                let r = hypot(dx, dy)
+                                #expect(r >= innerRadius + 1.5)
+                                #expect(r <= outerRadius - 1.5)
+
+                                let angleDeg = atan2(Double(dy), Double(dx)) * 180.0 / .pi
+                                var diff = (angleDeg - sector.midDegrees).truncatingRemainder(dividingBy: 360.0)
+                                if diff > 180.0 { diff -= 360.0 }
+                                if diff < -180.0 { diff += 360.0 }
+                                let halfGapDeg = asin(Double((gapWidth / 2.0) / r)) * 180.0 / .pi
+                                #expect(abs(diff) < sector.sweepDegrees / 2.0 - halfGapDeg)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verify widened Smart sector at N=6 yields noticeably wider label budget for "≈ ¥217.43" vs "智能"
+        let shortSectors = RadialSectorGeometry.sectors(
+            for: Array(repeating: 1.0, count: 6) + [TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "智能")]
+        )
+        let longSectors = RadialSectorGeometry.sectors(
+            for: Array(repeating: 1.0, count: 6) + [TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "≈ ¥217.43")]
+        )
+        let shortSmartW = TriggerRadialWheelMetrics.smartSectorLabelWidth(for: shortSectors[6], itemCount: 7)
+        let longSmartW = TriggerRadialWheelMetrics.smartSectorLabelWidth(for: longSectors[6], itemCount: 7)
+        #expect(longSmartW > shortSmartW + 10.0)
     }
 
     @Test func annularSectorShapeProducesClosedFiniteNonEmptyPathsForCount2_3_10() {
@@ -619,23 +903,58 @@ struct TriggerRadialWheelThemeTests {
         #expect(!controller.viewModel.isExpanded)
     }
 
-    @Test @MainActor func radialHubInteractiveNSViewHoldPreviewDragAwayCancelAndControlClick() throws {
-        let size: CGFloat = 56
+    @Test @MainActor func radialWheelInteractiveNSViewUnifiedHoldPreviewDragCancelAndSmartRightClick() throws {
+        let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: 7, showLabels: true) // 208x208
+        let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: 7, showLabels: true) // 92
+        let innerRadius = TriggerRadialWheelMetrics.innerRadius // 28
+        let hubRadius = TriggerRadialWheelMetrics.centerHubRadius // 24
+        let smartWeight = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "≈ ¥217.43")
+        let sectors = RadialSectorGeometry.sectors(for: Array(repeating: 1.0, count: 6) + [smartWeight])
+
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 320),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
-        let hubView = RadialHubInteractiveNSView(frame: NSRect(x: 50, y: 50, width: size, height: size))
-        window.contentView?.addSubview(hubView)
+        let origin = NSPoint(x: 40, y: 40)
+        let wheelView = RadialWheelInteractiveNSView(frame: NSRect(origin: origin, size: visualSize))
+        wheelView.sectors = sectors
+        wheelView.innerRadius = innerRadius
+        wheelView.outerRadius = outerRadius
+        wheelView.centerHubRadius = hubRadius
+        wheelView.tooltipProvider = { hit in
+            switch hit {
+            case .centerHub: "Hub Tip"
+            case let .sector(idx): "Sector \(idx)"
+            case .outside: nil
+            }
+        }
+        window.contentView?.addSubview(wheelView)
 
-        var leftClicks = 0
-        var rightClicks = 0
-        var stateHistory: [RadialHubPressState] = []
-        hubView.onLeftClick = { leftClicks += 1 }
-        hubView.onRightClick = { rightClicks += 1 }
-        hubView.onPressStateChanged = { stateHistory.append($0) }
+        var centerLeftClicks = 0
+        var rightSmartClicks = 0
+        var clickedSectors: [Int] = []
+        var pressHistory: [RadialWheelPressState] = []
+        var hoverHistory: [RadialHitResult] = []
+
+        wheelView.onCenterLeftClick = { centerLeftClicks += 1 }
+        wheelView.onRightSmartClick = { rightSmartClicks += 1 }
+        wheelView.onSectorClick = { clickedSectors.append($0) }
+        wheelView.onPressStateChanged = { pressHistory.append($0) }
+        wheelView.onHoverHitChanged = { hoverHistory.append($0) }
+
+        let localCenter = CGPoint(x: visualSize.width / 2, y: visualSize.height / 2)
+
+        // Helper converting a local flipped (Y-down) point on wheelView into window coordinates (Y-up)
+        func windowPoint(forLocal local: CGPoint) -> NSPoint {
+            wheelView.convert(local, to: nil)
+        }
+
+        func sectorWindowPoint(_ index: Int, radius: CGFloat = (innerRadius + outerRadius) / 2) -> NSPoint {
+            let local = RadialSectorGeometry.labelPoint(center: localCenter, midDegrees: sectors[index].midDegrees, radius: radius)
+            return windowPoint(forLocal: local)
+        }
 
         func makeMouseEvent(
             type: NSEvent.EventType,
@@ -657,97 +976,151 @@ struct TriggerRadialWheelThemeTests {
             )
         }
 
-        // Accepts first mouse & suppresses system context menu
-        #expect(hubView.acceptsFirstMouse(for: nil) == true)
-        let probeRightDown = try makeMouseEvent(type: .rightMouseDown, windowPoint: NSPoint(x: 78, y: 78))
-        #expect(hubView.menu(for: probeRightDown) == nil)
+        let hubPt = windowPoint(forLocal: localCenter)
+        let sector0Pt = sectorWindowPoint(0) // +90° straight bottom
+        let sector2Pt = sectorWindowPoint(2)
+        let smartSectorPt = sectorWindowPoint(6) // widened trailing Smart sector
+        let outsidePt = windowPoint(forLocal: CGPoint(x: localCenter.x, y: localCenter.y + outerRadius + 20))
 
-        // Circular hitTest(_:) in superview coordinates (frame origin = (50, 50), center = (78, 78), radius = 28)
-        #expect(hubView.hitTest(NSPoint(x: 78, y: 78)) === hubView)      // center
-        #expect(hubView.hitTest(NSPoint(x: 78, y: 105)) === hubView)     // inside top edge (r = 27 <= 28)
-        #expect(hubView.hitTest(NSPoint(x: 52, y: 52)) == nil)           // bounding-box bottom-left corner (r ~ 36.8 > 28)
-        #expect(hubView.hitTest(NSPoint(x: 104, y: 104)) == nil)         // bounding-box top-right corner
+        // 0. Non-activating & circular hitTest invariants
+        #expect(wheelView.isFlipped == true)
+        #expect(wheelView.acceptsFirstMouse(for: nil) == true)
+        #expect(wheelView.menu(for: try makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt)) == nil)
 
-        let insidePoint = NSPoint(x: 78, y: 78)
-        let outsidePoint = NSPoint(x: 150, y: 150)
+        // hitTest(_:) takes superview coordinates (window.contentView is non-flipped; frame is (40,40,208,208), center (144,144))
+        #expect(wheelView.hitTest(NSPoint(x: 144, y: 144)) === wheelView) // center
+        #expect(wheelView.hitTest(NSPoint(x: 144 + outerRadius + 3, y: 144)) === wheelView) // inside outerRadius + 4
+        #expect(wheelView.hitTest(NSPoint(x: 42, y: 42)) == nil) // transparent bottom-left corner passes through
+        #expect(wheelView.hitTest(NSPoint(x: 246, y: 246)) == nil) // transparent top-right corner passes through
 
-        // 1. Left hold inside -> drag outside -> release outside = 0 callbacks fired
-        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingLeft(inside: true))
-        #expect(leftClicks == 0 && rightClicks == 0)
+        // 1. Hover tracking & dynamic tooltip
+        wheelView.mouseMoved(with: try makeMouseEvent(type: .mouseMoved, windowPoint: hubPt))
+        #expect(wheelView.hoveredHit == .centerHub)
+        #expect(wheelView.toolTip == "Hub Tip")
 
-        hubView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: outsidePoint))
-        #expect(hubView.pressState == .holdingLeft(inside: false))
+        wheelView.mouseMoved(with: try makeMouseEvent(type: .mouseMoved, windowPoint: smartSectorPt))
+        #expect(wheelView.hoveredHit == .sector(6))
+        #expect(wheelView.toolTip == "Sector 6")
 
-        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: outsidePoint))
-        #expect(hubView.pressState == .idle)
-        #expect(leftClicks == 0 && rightClicks == 0)
+        let exitEvent = try #require(
+            NSEvent.enterExitEvent(
+                with: .mouseExited,
+                location: outsidePt,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                trackingNumber: 0,
+                userData: nil
+            )
+        )
+        wheelView.mouseExited(with: exitEvent)
+        #expect(wheelView.hoveredHit == .outside)
+        #expect(wheelView.toolTip == nil)
+        #expect(hoverHistory.contains(.sector(6)))
 
-        // 2. Left hold inside -> release inside = 1 left callback fired
-        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingLeft(inside: true))
-        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: insidePoint))
-        #expect(hubView.pressState == .idle)
-        #expect(leftClicks == 1 && rightClicks == 0)
+        // 2. Center left hold -> drag outside hub (onto sector 0) -> release = cancel (0 calls)
+        wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: hubPt))
+        #expect(wheelView.pressState == .holdingCenterLeft(inside: true))
+        wheelView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: sector0Pt))
+        #expect(wheelView.pressState == .holdingCenterLeft(inside: false))
+        wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: sector0Pt))
+        #expect(wheelView.pressState == .idle)
+        #expect(centerLeftClicks == 0 && clickedSectors.isEmpty)
 
-        // 3. Right hold inside -> drag outside -> release outside = 0 callbacks fired (never fires on down!)
-        hubView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingRight(inside: true))
-        #expect(leftClicks == 1 && rightClicks == 0)
+        // 3. Center left hold -> release inside hub = direct Translate (1 call)
+        wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: hubPt))
+        #expect(wheelView.pressState == .holdingCenterLeft(inside: true))
+        wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: hubPt))
+        #expect(wheelView.pressState == .idle)
+        #expect(centerLeftClicks == 1)
 
-        hubView.rightMouseDragged(with: try makeMouseEvent(type: .rightMouseDragged, windowPoint: outsidePoint))
-        #expect(hubView.pressState == .holdingRight(inside: false))
+        // 4. Sector 0 left hold -> drag to sector 2 -> release = cancel (0 calls)
+        wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: sector0Pt))
+        #expect(wheelView.pressState == .holdingSector(index: 0, inside: true))
+        #expect(clickedSectors.isEmpty)
+        wheelView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .holdingSector(index: 0, inside: false))
+        wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .idle)
+        #expect(clickedSectors.isEmpty)
 
-        hubView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: outsidePoint))
-        #expect(hubView.pressState == .idle)
-        #expect(leftClicks == 1 && rightClicks == 0)
+        // 5. Sector 6 (Smart sector) left hold -> drag outside -> drag back into sector 6 -> release = fires sector 6 once
+        wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: smartSectorPt))
+        #expect(wheelView.pressState == .holdingSector(index: 6, inside: true))
+        wheelView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: hubPt))
+        #expect(wheelView.pressState == .holdingSector(index: 6, inside: false))
+        wheelView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: smartSectorPt))
+        #expect(wheelView.pressState == .holdingSector(index: 6, inside: true))
+        wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: smartSectorPt))
+        #expect(wheelView.pressState == .idle)
+        #expect(clickedSectors == [6])
 
-        // 4. Right hold inside -> release inside = 1 right callback fired
-        hubView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingRight(inside: true))
-        hubView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: insidePoint))
-        #expect(hubView.pressState == .idle)
-        #expect(leftClicks == 1 && rightClicks == 1)
+        // 6. Right-click hold on outer sector -> drag outside wheel -> release = cancel (0 calls)
+        wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        #expect(rightSmartClicks == 0)
+        wheelView.rightMouseDragged(with: try makeMouseEvent(type: .rightMouseDragged, windowPoint: outsidePt))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: false))
+        wheelView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: outsidePt))
+        #expect(wheelView.pressState == .idle)
+        #expect(rightSmartClicks == 0)
 
-        // 5. Control + left-click routes cleanly to right-click smart action (with drag-away & return support)
-        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint, modifiers: [.control]))
-        #expect(hubView.pressState == .holdingRight(inside: true))
-        hubView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: outsidePoint, modifiers: [.control]))
-        #expect(hubView.pressState == .holdingRight(inside: false))
-        hubView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: insidePoint, modifiers: [.control]))
-        #expect(hubView.pressState == .holdingRight(inside: true))
-        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: insidePoint, modifiers: [.control]))
-        #expect(hubView.pressState == .idle)
-        #expect(leftClicks == 1 && rightClicks == 2)
+        // 7. Right-click hold on hub -> release inside = fires Smart action once
+        wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        wheelView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: hubPt))
+        #expect(wheelView.pressState == .idle)
+        #expect(rightSmartClicks == 1)
 
-        // 6. Simultaneous left+right mouseDown guard: pressing second button while holding first is ignored
-        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingLeft(inside: true))
-        hubView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingLeft(inside: true))
-        hubView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingLeft(inside: true))
-        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: insidePoint))
-        #expect(hubView.pressState == .idle)
-        #expect(leftClicks == 2 && rightClicks == 2)
+        // 8. Control + left-click on wheel -> .holdingRightSmart -> drag outside -> return -> release = fires Smart action
+        wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: sector0Pt, modifiers: [.control]))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        wheelView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: outsidePt, modifiers: [.control]))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: false))
+        wheelView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: sector0Pt, modifiers: [.control]))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: sector0Pt, modifiers: [.control]))
+        #expect(wheelView.pressState == .idle)
+        #expect(rightSmartClicks == 2)
 
-        hubView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingRight(inside: true))
-        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingRight(inside: true))
-        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingRight(inside: true))
-        hubView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: insidePoint))
-        #expect(hubView.pressState == .idle)
-        #expect(leftClicks == 2 && rightClicks == 3)
+        // 9. Simultaneous button press guard (left held ignores right; right held ignores left)
+        wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .holdingSector(index: 2, inside: true))
+        wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .holdingSector(index: 2, inside: true))
+        wheelView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .holdingSector(index: 2, inside: true))
+        wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .idle)
+        #expect(clickedSectors == [6, 2])
+        #expect(rightSmartClicks == 2)
 
-        // 7. Unexpected window detachment while holding resets state cleanly to .idle with no callback
-        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
-        #expect(hubView.pressState == .holdingLeft(inside: true))
-        hubView.removeFromSuperview()
-        #expect(hubView.pressState == .idle)
-        #expect(leftClicks == 2 && rightClicks == 3)
-        #expect(stateHistory.last == .idle)
+        wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: hubPt))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: hubPt))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        wheelView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: hubPt))
+        #expect(wheelView.pressState == .idle)
+        #expect(rightSmartClicks == 3)
+
+        // 10. cancelOperation(_:) & window detachment reset cleanly with 0 callbacks
+        wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: sector0Pt))
+        #expect(wheelView.pressState == .holdingSector(index: 0, inside: true))
+        wheelView.cancelOperation(nil)
+        #expect(wheelView.pressState == .idle)
+
+        wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: hubPt))
+        #expect(wheelView.pressState == .holdingCenterLeft(inside: true))
+        wheelView.removeFromSuperview()
+        #expect(wheelView.pressState == .idle)
+        #expect(centerLeftClicks == 1)
+        #expect(clickedSectors == [6, 2])
+        #expect(rightSmartClicks == 3)
+        #expect(pressHistory.last == .idle)
     }
 
     @Test @MainActor func frostedGlassMaskRendererPixelAlphaAndPassthroughCaching() throws {
@@ -1038,13 +1411,13 @@ struct TriggerRadialWheelThemeTests {
         #expect(controller.isVisible)
         #expect(controller.viewModel.visualTheme == .radialWheel)
         #expect(controller.viewModel.showRadialLabels == true)
-        // Default radial selection has 7 deduplicated fixed actions + 1 smartMore = exact 8 orthogonal items
-        // (smartPrimary lives exclusively on Center Hub Right-Click so outer ring positions never shift).
-        #expect(controller.viewModel.radialItems.count == 8)
-        #expect(!controller.viewModel.radialItems.contains(where: { $0.isSmartPrimary }))
+        // Default V4 radial selection has 6 user actions + 1 fixed trailing Smart sector = 7 sectors total
+        #expect(controller.viewModel.radialItems.count == 7)
+        #expect(controller.viewModel.radialItems.last?.isSmartSlot == true)
+        #expect(controller.viewModel.radialItems.last?.smartPrimaryAction == controller.viewModel.smartResolution.primary)
         #expect(
             controller.viewModel.expandedWindowSize
-                == TriggerRadialWheelMetrics.windowSize(forItemCount: 8, showLabels: true)
+                == TriggerRadialWheelMetrics.windowSize(forItemCount: 7, showLabels: true)
         )
 
         // Expand & collapse transitions
@@ -1052,7 +1425,7 @@ struct TriggerRadialWheelThemeTests {
         #expect(controller.viewModel.isExpanded)
         #expect(
             controller.testingPanelFrame?.size
-                == TriggerRadialWheelMetrics.windowSize(forItemCount: 8, showLabels: true)
+                == TriggerRadialWheelMetrics.windowSize(forItemCount: 7, showLabels: true)
         )
 
         // Open "More" menu in radialWheel mode -> must sit cleanly beside the wheel without overlapping sectors
@@ -1144,15 +1517,15 @@ struct TriggerRadialWheelThemeTests {
             config: .default
         )
 
-        // (fixedActionCount, includeSmartMore, expectedRadialItemCount)
-        // Note: smartPrimary belongs to Center Hub Right-Click, so outer ring = fixed + (more ? 1 : 0).
+        // V4: radialItems = min(fixedCount, 6) + 1 fixed trailing Smart sector (2...7 total)
         let scenarios: [(Int, Bool, Int)] = [
-            (1, false, 1),
-            (4, false, 4),
-            (5, false, 5),
+            (1, false, 2),
+            (3, false, 4),
+            (4, true, 5),
             (5, true, 6),
-            (7, true, 8),
-            (8, true, 9),
+            (6, false, 7),
+            (6, true, 7),
+            (8, true, 7), // legacy 8-enabled capped cleanly to 6 + 1 = 7
         ]
 
         for showLabels in [true, false] {
@@ -1210,14 +1583,15 @@ struct TriggerRadialWheelThemeTests {
         var allPresetsSmart = SmartCapsuleConfig.default
         allPresetsSmart.enabledBuiltInServices = BuiltInSmartServicePreset.allCases
 
-        // 1. Default Radial Wheel exposes both .explainKISS and .explainELI5 directly on the wheel:
-        //    `moreItems` must exclude BOTH preset:explainKISS and preset:explainELI5 BEFORE applying maxMoreItems,
-        //    filling the remaining capacity with genuinely distinct presets/utilities.
+        // 1a. Default V4 Radial Wheel exposes .explainKISS directly on the wheel (with .explainELI5 off by default):
+        //     `moreItems` must exclude preset:explainKISS BEFORE applying maxMoreItems, while keeping distinct presets.
         let radialActions = Set(
             TriggerCapsuleAction.actions(for: .selection, config: .default, theme: .radialWheel)
         )
+        #expect(radialActions.count == 6)
+        #expect(radialActions.contains(.slot(.translate)))
         #expect(radialActions.contains(.explainWithStyle(.kiss)))
-        #expect(radialActions.contains(.explainWithStyle(.eli5)))
+        #expect(!radialActions.contains(.explainWithStyle(.eli5)))
 
         let radialRes = SmartTrailingResolver.resolve(
             for: "TypeError: Cannot read properties of undefined (reading 'token')",
@@ -1226,10 +1600,29 @@ struct TriggerRadialWheelThemeTests {
             defaultExplainLensID: BuiltInExplainLens.kiss.id
         )
         #expect(!radialRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.kiss) }))
-        #expect(!radialRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.eli5) }))
         #expect(radialRes.moreItems.count <= SmartTrailingResolver.maxMoreItems)
         #expect(Set(radialRes.moreItems.map(\.id)).count == radialRes.moreItems.count)
         #expect(Set(radialRes.moreItems.map(\.operation)).count == radialRes.moreItems.count)
+
+        // 1b. When user swaps in .explainELI5 alongside .explainKISS (within max-6 cap), BOTH are excluded from `moreItems`
+        var bothExplainRadialConfig = CapsuleActionConfig.default
+        let disabledOCR = bothExplainRadialConfig.setEnabled(false, for: .pureOCR, in: .selection, theme: .radialWheel)
+        let enabledELI5 = bothExplainRadialConfig.setEnabled(true, for: .explainELI5, in: .selection, theme: .radialWheel)
+        #expect(disabledOCR)
+        #expect(enabledELI5)
+        let bothExplainRadialActions = Set(
+            TriggerCapsuleAction.actions(for: .selection, config: bothExplainRadialConfig, theme: .radialWheel)
+        )
+        #expect(bothExplainRadialActions.contains(.explainWithStyle(.kiss)))
+        #expect(bothExplainRadialActions.contains(.explainWithStyle(.eli5)))
+        let bothExplainRes = SmartTrailingResolver.resolve(
+            for: "TypeError: Cannot read properties of undefined (reading 'token')",
+            config: allPresetsSmart,
+            visibleTriggerActions: bothExplainRadialActions,
+            defaultExplainLensID: BuiltInExplainLens.kiss.id
+        )
+        #expect(!bothExplainRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.kiss) }))
+        #expect(!bothExplainRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.eli5) }))
 
         // 2. Default Capsule exposes `.slot(.explain)` (not explicit KISS/ELI5 buttons):
         //    - When defaultExplainLensID == kiss -> excludes preset:explainKISS, keeps preset:explainELI5.
