@@ -365,8 +365,8 @@ struct TriggerRadialWheelThemeTests {
     }
 
     @Test @MainActor func capsuleActionConfigBackwardCompatibleDecodingAndIndependentRadialPresets() throws {
-        #expect(CapsuleActionConfig.maxRadialUserActions == 6)
-        #expect(TriggerRadialWheelMetrics.maxRadialUserActions == 6)
+        #expect(CapsuleActionConfig.maxRadialUserActions == 7)
+        #expect(TriggerRadialWheelMetrics.maxRadialUserActions == 7)
 
         // Legacy JSON lacking radialSelectionActions / radialScreenshotActions
         let legacyJSON = """
@@ -387,40 +387,41 @@ struct TriggerRadialWheelThemeTests {
         #expect(decoded.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
         #expect(decoded.enabledKinds(for: .screenshot, theme: .capsule) == [.pureOCR])
 
-        // V4 Radial wheel defaults: max 6 user slots starting with .translate -> .explainKISS
-        // (+ 1 fixed trailing adaptive-sweep Smart sector = 7 sectors total).
+        // V5 Radial wheel defaults: max 7 user slots starting with .translate -> .explainKISS
+        // (+ 1 fixed trailing adaptive-sweep Smart/More sector = exact 8-direction wheel).
         #expect(
             decoded.enabledKinds(for: .selection, theme: .radialWheel)
-                == [.translate, .explainKISS, .ask, .copy, .search, .pureOCR]
+                == [.translate, .explainKISS, .ask, .copy, .search, .explainELI5, .pureOCR]
         )
         #expect(
             decoded.enabledKinds(for: .screenshot, theme: .radialWheel)
-                == [.translate, .explainKISS, .pureOCR, .ask, .copy, .search]
+                == [.translate, .explainKISS, .pureOCR, .ask, .copy, .search, .explainELI5]
         )
         #expect(!decoded.isEnabled(.explain, in: .selection, theme: .radialWheel))
-        #expect(!decoded.isEnabled(.explainELI5, in: .selection, theme: .radialWheel))
         #expect(!decoded.isEnabled(.explain, in: .screenshot, theme: .radialWheel))
-        #expect(!decoded.isEnabled(.explainELI5, in: .screenshot, theme: .radialWheel))
 
-        // Max-6 radial invariant: cannot enable a 7th item when 6 are already enabled
+        // Max-7 radial invariant: cannot enable an 8th user slot when 7 are already enabled
         #expect(!decoded.canEnable(.explain, in: .selection, theme: .radialWheel))
-        #expect(!decoded.canEnable(.explainELI5, in: .selection, theme: .radialWheel))
         #expect(decoded.canEnable(.translate, in: .selection, theme: .radialWheel)) // already enabled
 
         var capped = decoded
-        #expect(capped.setEnabled(true, for: .explain, in: .selection, theme: .radialWheel) == false)
-        #expect(capped.toggle(.explainELI5, in: .selection, theme: .radialWheel) == false)
-        #expect(capped.enabledKinds(for: .selection, theme: .radialWheel).count == 6)
+        let rejected8th = capped.setEnabled(true, for: .explain, in: .selection, theme: .radialWheel)
+        let rejectedToggle = capped.toggle(.explain, in: .selection, theme: .radialWheel)
+        #expect(!rejected8th)
+        #expect(!rejectedToggle)
+        #expect(capped.enabledKinds(for: .selection, theme: .radialWheel).count == 7)
 
-        // Disabling 1 radial action allows enabling another (up to 6)
-        #expect(capped.setEnabled(false, for: .pureOCR, in: .selection, theme: .radialWheel) == true)
-        #expect(capped.canEnable(.explainELI5, in: .selection, theme: .radialWheel) == true)
-        #expect(capped.setEnabled(true, for: .explainELI5, in: .selection, theme: .radialWheel) == true)
-        #expect(capped.enabledKinds(for: .selection, theme: .radialWheel).count == 6)
+        // Disabling 1 radial action allows enabling another (up to 7)
+        let disabledOCR = capped.setEnabled(false, for: .pureOCR, in: .selection, theme: .radialWheel)
+        #expect(disabledOCR)
+        #expect(capped.canEnable(.explain, in: .selection, theme: .radialWheel) == true)
+        let enabledExplain = capped.setEnabled(true, for: .explain, in: .selection, theme: .radialWheel)
+        #expect(enabledExplain)
+        #expect(capped.enabledKinds(for: .selection, theme: .radialWheel).count == 7)
         #expect(capped.canEnable(.pureOCR, in: .selection, theme: .radialWheel) == false)
 
-        // Legacy saved 7-item / 8-item radial JSON is cleanly capped to 6 enabled on decode
-        let legacy7RadialJSON = """
+        // Legacy saved 8-item radial JSON is cleanly capped to 7 enabled on decode
+        let legacy8RadialJSON = """
         {
           "selectionActions": [
             { "kind": "translate", "isEnabled": true },
@@ -447,59 +448,66 @@ struct TriggerRadialWheelThemeTests {
           ]
         }
         """
-        let decodedLegacy7 = try JSONDecoder().decode(CapsuleActionConfig.self, from: Data(legacy7RadialJSON.utf8))
+        let decodedLegacy8 = try JSONDecoder().decode(CapsuleActionConfig.self, from: Data(legacy8RadialJSON.utf8))
         // Capsule theme allows all 8 without radial cap
-        #expect(decodedLegacy7.enabledKinds(for: .selection, theme: .capsule).count == 8)
-        // Radial theme strictly caps to first 6 enabled
+        #expect(decodedLegacy8.enabledKinds(for: .selection, theme: .capsule).count == 8)
+        // Radial theme strictly caps to first 7 enabled
         #expect(
-            decodedLegacy7.enabledKinds(for: .selection, theme: .radialWheel)
-                == [.explainKISS, .ask, .copy, .search, .explainELI5, .explain]
+            decodedLegacy8.enabledKinds(for: .selection, theme: .radialWheel)
+                == [.explainKISS, .ask, .copy, .search, .explainELI5, .explain, .pureOCR]
         )
 
-        // V4 ViewModel: ALWAYS 6 user actions + 1 fixed trailing adaptive-sweep Smart sector = 7 sectors
+        // V5 ViewModel: ALWAYS 7 user actions + 1 fixed trailing merged Smart/More sector = 8 sectors total
         let vm = TriggerCapsuleViewModel()
         vm.context = .selection
         vm.visualTheme = .radialWheel
         vm.actionConfig = decoded
 
+        // Plain text (primary == nil): merged trailing sector displays "更多" with "ellipsis" icon
         let plainRes = SmartTrailingResolver.resolve(for: "Hello MoePeekPlus", config: .default)
         vm.smartResolution = plainRes
-        #expect(vm.actions.count == 6)
-        #expect(vm.radialItems.count == 7)
+        #expect(vm.actions.count == 7)
+        #expect(vm.radialItems.count == 8)
         #expect(vm.radialItems.first == .action(.slot(.translate)))
         #expect(vm.radialItems.last?.isSmartSlot == true)
-        #expect(vm.radialItems.last?.shortTitle == "智能")
-        #expect(vm.radialItems.last?.iconSystemName == "sparkles")
+        #expect(vm.radialItems.last?.hasContextualSmartPrimary == false)
+        #expect(vm.radialItems.last?.shortTitle == "更多")
+        #expect(vm.radialItems.last?.iconSystemName == "ellipsis")
         #expect(vm.radialItems.last?.smartPrimaryAction == nil)
         #expect(vm.radialItems.last?.smartMoreCount == plainRes.moreItems.count)
         #expect(vm.radialHubLeftAction.title == "翻译")
         #expect(vm.radialHubLeftAction.iconSystemName == "character.bubble")
-        #expect(vm.radialHubRightAction.title == "智能")
+        #expect(vm.radialHubRightAction.title == "智能 · 更多")
         #expect(vm.radialHubRightAction.iconSystemName == "sparkles")
 
+        // URL (primary != nil): merged trailing sector maps to primary.title + primary.iconSystemName
         let urlRes = SmartTrailingResolver.resolve(for: "https://github.com/zhuzhuyule/MoePeekPlus", config: .default)
         vm.smartResolution = urlRes
         #expect(urlRes.primary != nil)
-        #expect(vm.radialItems.count == 7)
+        #expect(vm.radialItems.count == 8)
         #expect(vm.radialItems.last?.isSmartSlot == true)
+        #expect(vm.radialItems.last?.hasContextualSmartPrimary == true)
         #expect(vm.radialItems.last?.shortTitle == urlRes.primary?.title)
+        #expect(vm.radialItems.last?.iconSystemName == urlRes.primary?.iconSystemName)
         #expect(vm.radialItems.last?.smartPrimaryAction == urlRes.primary)
         #expect(vm.radialHubRightAction.isContextualSmart == true)
         #expect(vm.radialHubRightAction.title == urlRes.primary?.title)
-        #expect(vm.radialHubRightAction.iconSystemName == urlRes.primary?.iconSystemName)
+        #expect(vm.radialHubRightAction.subtitle == "更多选项")
 
+        // Color (primary != nil with swatch)
         let colorRes = SmartTrailingResolver.resolve(for: "#1D4ED8", config: .default)
         vm.smartResolution = colorRes
         #expect(colorRes.primary?.swatch != nil)
-        #expect(vm.radialItems.count == 7)
+        #expect(vm.radialItems.count == 8)
         #expect(vm.radialItems.last?.swatch == colorRes.primary?.swatch)
         #expect(vm.radialHubRightAction.swatch == colorRes.primary?.swatch)
         #expect(vm.radialHubRightAction.isContextualSmart == true)
 
+        // FX / Price (primary != nil, long title): adaptive sweep widens trailing Smart sector dynamically
         let fxRes = SmartTrailingResolver.resolve(for: "$29.99", config: .default)
         vm.smartResolution = fxRes
         #expect(fxRes.primary != nil)
-        #expect(vm.radialItems.count == 7)
+        #expect(vm.radialItems.count == 8)
         #expect(vm.radialItems.last?.shortTitle == fxRes.primary?.title)
         #expect(vm.radialSectors.last?.sweepDegrees ?? 0 > vm.radialSectors.first?.sweepDegrees ?? 0)
 
@@ -521,13 +529,94 @@ struct TriggerRadialWheelThemeTests {
         #expect(mutated.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
     }
 
-    @Test func adaptiveVariableSweepGeometryAndHitTestingZeroDriftAcross1Through6UserSlots() {
+    @Test @MainActor func radialCenterOrbHoverAndReturnToCenterSemantics() {
+        let vm = TriggerCapsuleViewModel()
+        vm.context = .selection
+        vm.visualTheme = .radialWheel
+        vm.actionConfig = .default
+        vm.smartResolution = SmartTrailingResolver.resolve(for: "$29.99", config: .default)
+
+        // 1. Idle outside wheel -> resting brand mark
+        #expect(vm.radialHubReadout(hoveredHit: .outside, pressState: .idle) == .brandGlyph)
+
+        // 2. Hover center hub -> always displays "翻译" (character.bubble)
+        let centerHover = vm.radialHubReadout(hoveredHit: .centerHub, pressState: .idle)
+        #expect(
+            centerHover == .action(
+                title: "翻译",
+                subtitle: nil,
+                iconSystemName: "character.bubble",
+                swatch: nil,
+                isSmartAccent: false
+            )
+        )
+
+        // 3. Move to outer user sector (index 1 = KISS) -> displays sector's icon + title
+        let sector1 = vm.radialItems[1]
+        let sector1Hover = vm.radialHubReadout(hoveredHit: .sector(1), pressState: .idle)
+        #expect(
+            sector1Hover == .action(
+                title: sector1.hubTitle,
+                subtitle: nil,
+                iconSystemName: sector1.iconSystemName,
+                swatch: nil,
+                isSmartAccent: false
+            )
+        )
+
+        // 4. Move to trailing Smart sector (index 7 = "≈ ¥...") -> displays Smart title with smart accent
+        let smartItem = vm.radialItems[7]
+        let smartHover = vm.radialHubReadout(hoveredHit: .sector(7), pressState: .idle)
+        #expect(
+            smartHover == .action(
+                title: smartItem.hubTitle,
+                subtitle: nil,
+                iconSystemName: smartItem.iconSystemName,
+                swatch: smartItem.swatch,
+                isSmartAccent: true
+            )
+        )
+
+        // 5. Return from outer sector back to center hub -> restores "翻译" cleanly!
+        #expect(vm.radialHubReadout(hoveredHit: .centerHub, pressState: .idle) == centerHover)
+
+        // 6. Holding center / sector / right-smart + drag-away cancel
+        #expect(
+            vm.radialHubReadout(hoveredHit: .centerHub, pressState: .holdingCenterLeft(inside: true))
+                == .action(title: "翻译", subtitle: "立即翻译", iconSystemName: "character.bubble", swatch: nil, isSmartAccent: false)
+        )
+        #expect(vm.radialHubReadout(hoveredHit: .sector(0), pressState: .holdingCenterLeft(inside: false)) == .cancel)
+        #expect(
+            vm.radialHubReadout(hoveredHit: .centerHub, pressState: .holdingRightSmart(inside: true))
+                == .action(
+                    title: smartItem.hubTitle,
+                    subtitle: "更多选项",
+                    iconSystemName: smartItem.iconSystemName,
+                    swatch: smartItem.swatch,
+                    isSmartAccent: true
+                )
+        )
+        #expect(vm.radialHubReadout(hoveredHit: .outside, pressState: .holdingRightSmart(inside: false)) == .cancel)
+        #expect(
+            vm.radialHubReadout(hoveredHit: .sector(1), pressState: .holdingSector(index: 1, inside: true))
+                == .action(
+                    title: sector1.hubTitle,
+                    subtitle: sector1.hubSubtitle,
+                    iconSystemName: sector1.iconSystemName,
+                    swatch: nil,
+                    isSmartAccent: false
+                )
+        )
+        #expect(vm.radialHubReadout(hoveredHit: .sector(2), pressState: .holdingSector(index: 1, inside: false)) == .cancel)
+    }
+
+    @Test func adaptiveVariableSweepGeometryAndHitTestingZeroDriftAcross1Through7UserSlots() {
         let center = CGPoint(x: 120, y: 120)
         let innerRadius = TriggerRadialWheelMetrics.innerRadius
         let hubRadius = TriggerRadialWheelMetrics.centerHubRadius
 
         // 1. Smart sector weight curve monotonicity & exact bounds
-        let wShort = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "智能")
+        let wShort = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "更多")
         let wMedium = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "打开链接")
         let wLongFX = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "≈ ¥217.43")
         let wLongTS = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "06-01 12:30")
@@ -538,10 +627,10 @@ struct TriggerRadialWheelThemeTests {
         #expect(wLongTS >= wLongFX && wLongTS <= 1.85)
         #expect(abs(wExtreme - 1.85) < 0.0001)
 
-        // 2. Across N = 1...6 user slots and short/medium/long Smart titles:
-        //    exact 360° closure, sector 0 strictly at +90° bottom, minimum >= 45.8° user sweep at N=6,
+        // 2. Across N = 1...7 user slots (2...8 total sectors) and short/medium/long Smart titles:
+        //    exact 360° closure, sector 0 strictly at +90° bottom,
         //    and 0° drift variable-sweep hit testing across every boundary.
-        let sampleTitles = ["智能", "= 1088", "打开链接", "#1D4ED8", "≈ 25.4 cm", "≈ ¥217.43", "06-01 12:30"]
+        let sampleTitles = ["更多", "= 1088", "打开链接", "#1D4ED8", "≈ 25.4 cm", "≈ ¥217.43", "06-01 12:30"]
         for userCount in 1...CapsuleActionConfig.maxRadialUserActions {
             let totalCount = userCount + 1
             let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: totalCount, showLabels: true)
@@ -565,10 +654,10 @@ struct TriggerRadialWheelThemeTests {
                     #expect(abs(sectors[idx].startDegrees - sectors[idx - 1].endDegrees) < 0.0001)
                 }
 
-                // At N = 6, every user sector keeps >= 45.8° even at max smart weight 1.85
-                if userCount == 6 {
-                    for idx in 0..<userCount {
-                        #expect(sectors[idx].sweepDegrees >= 45.8)
+                // At N = 7 with short "更多" (weight 1.0), forms exact 8-direction 45° orthogonal compass wheel
+                if userCount == 7 && title == "更多" {
+                    for sector in sectors {
+                        #expect(abs(sector.sweepDegrees - 45.0) < 0.0001)
                     }
                 }
                 smartSweepByTitle[title] = sectors.last?.sweepDegrees
@@ -589,7 +678,7 @@ struct TriggerRadialWheelThemeTests {
                     }
                 }
 
-                // Center hub and outside boundary
+                // Center hub and exact unified outerRadius + 4.0 boundary
                 #expect(
                     RadialSectorGeometry.hitTest(
                         point: center,
@@ -602,7 +691,17 @@ struct TriggerRadialWheelThemeTests {
                 )
                 #expect(
                     RadialSectorGeometry.hitTest(
-                        point: CGPoint(x: center.x, y: center.y + outerRadius + 8),
+                        point: CGPoint(x: center.x, y: center.y + outerRadius + TriggerRadialWheelMetrics.hitOuterMargin - 0.1),
+                        center: center,
+                        sectors: sectors,
+                        innerRadius: innerRadius,
+                        outerRadius: outerRadius,
+                        centerHubRadius: hubRadius
+                    ) == .sector(0)
+                )
+                #expect(
+                    RadialSectorGeometry.hitTest(
+                        point: CGPoint(x: center.x, y: center.y + outerRadius + TriggerRadialWheelMetrics.hitOuterMargin + 0.2),
                         center: center,
                         sectors: sectors,
                         innerRadius: innerRadius,
@@ -613,7 +712,7 @@ struct TriggerRadialWheelThemeTests {
             }
 
             // Smart sector widens dynamically for longer titles
-            let shortSweep = smartSweepByTitle["智能"] ?? 0
+            let shortSweep = smartSweepByTitle["更多"] ?? 0
             let mediumSweep = smartSweepByTitle["打开链接"] ?? 0
             let longSweep = smartSweepByTitle["≈ ¥217.43"] ?? 0
             #expect(mediumSweep > shortSweep)
@@ -621,14 +720,26 @@ struct TriggerRadialWheelThemeTests {
         }
     }
 
-    @Test func radialDualRingAndWidenedSmartSectorClearanceAcross1Through6UserSlots() {
+    @Test func radialDualRingAndWidenedSmartSectorClearanceAcross1Through7UserSlots() {
         let center = CGPoint(x: 120, y: 120)
         let innerRadius = TriggerRadialWheelMetrics.innerRadius
         let gapWidth: CGFloat = 2.0
         let iconHalfW: CGFloat = 7.0
         let iconHalfH: CGFloat = 7.0
         let labelHalfH: CGFloat = 6.0
-        let smartTitles = ["智能", "打开链接", "≈ ¥217.43", "06-01 12:30"]
+        let dotRadius = TriggerRadialWheelMetrics.smartIndicatorDotRadius
+        let smartTitles = ["更多", "智能", "打开链接", "#1D4ED8", "≈ ¥217.43", "06-01 12:30"]
+
+        func pointToBoxDistance(
+            point: CGPoint,
+            boxCenter: CGPoint,
+            halfW: CGFloat,
+            halfH: CGFloat
+        ) -> CGFloat {
+            let dx = max(0, abs(point.x - boxCenter.x) - halfW)
+            let dy = max(0, abs(point.y - boxCenter.y) - halfH)
+            return hypot(dx, dy)
+        }
 
         for userCount in 1...CapsuleActionConfig.maxRadialUserActions {
             let totalCount = userCount + 1
@@ -655,19 +766,60 @@ struct TriggerRadialWheelThemeTests {
                                 innerRadius: innerRadius,
                                 outerRadius: outerRadius
                             )
+                            let dotPt = layout.indicatorDotPoint
+                            let dotDx = dotPt.x - center.x
+                            let dotDy = dotPt.y - center.y
+                            let dotR = hypot(dotDx, dotDy)
+                            // Indicator dot strictly clears innerRadius, outerRadius, and both angular sector walls
+                            #expect(dotR >= innerRadius + dotRadius)
+                            #expect(dotR <= outerRadius - dotRadius)
+                            let dotAngleDeg = atan2(Double(dotDy), Double(dotDx)) * 180.0 / .pi
+                            var dotDiff = (dotAngleDeg - sector.midDegrees).truncatingRemainder(dividingBy: 360.0)
+                            if dotDiff > 180.0 { dotDiff -= 360.0 }
+                            if dotDiff < -180.0 { dotDiff += 360.0 }
+                            let dotWallMarginDeg = asin(min(0.99, Double((gapWidth / 2.0 + dotRadius) / dotR))) * 180.0 / .pi
+                            #expect(abs(dotDiff) < sector.sweepDegrees / 2.0 - dotWallMarginDeg)
+
                             if showLabels {
                                 let textPt = layout.textPoint ?? center
-                                #expect(layout.maxLabelWidth >= 42.0)
+                                #expect(layout.maxLabelWidth >= TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: totalCount))
                                 #expect(layout.maxLabelWidth <= 84.0)
                                 let dxSep = max(0, abs(textPt.x - layout.iconPoint.x) - (iconHalfW + layout.maxLabelWidth / 2.0))
                                 let dySep = max(0, abs(textPt.y - layout.iconPoint.y) - (iconHalfH + labelHalfH))
                                 #expect(hypot(dxSep, dySep) >= 3.9)
+
+                                // Indicator dot strictly clears iconBox (>= 1pt breathing room) & textBox (>= 2pt breathing room)
+                                #expect(
+                                    pointToBoxDistance(
+                                        point: dotPt,
+                                        boxCenter: layout.iconPoint,
+                                        halfW: iconHalfW,
+                                        halfH: iconHalfH
+                                    ) >= dotRadius + 1.0
+                                )
+                                #expect(
+                                    pointToBoxDistance(
+                                        point: dotPt,
+                                        boxCenter: textPt,
+                                        halfW: layout.maxLabelWidth / 2.0,
+                                        halfH: labelHalfH
+                                    ) >= dotRadius + 2.0
+                                )
+
                                 boxes = [
                                     (layout.iconPoint, iconHalfW, iconHalfH),
                                     (textPt, layout.maxLabelWidth / 2.0, labelHalfH),
                                 ]
                             } else {
                                 #expect(layout.textPoint == nil)
+                                #expect(
+                                    pointToBoxDistance(
+                                        point: dotPt,
+                                        boxCenter: layout.iconPoint,
+                                        halfW: 8.0,
+                                        halfH: 8.0
+                                    ) >= dotRadius + 1.0
+                                )
                                 boxes = [(layout.iconPoint, 8.0, 8.0)]
                             }
                         } else if showLabels {
@@ -696,6 +848,13 @@ struct TriggerRadialWheelThemeTests {
                         }
 
                         for (pt, hw, hh) in boxes {
+                            // Exact concave inner-ring clearance via closest point on rectangle to center
+                            let relX = pt.x - center.x
+                            let relY = pt.y - center.y
+                            let nearestX = max(relX - hw, min(0.0, relX + hw))
+                            let nearestY = max(relY - hh, min(0.0, relY + hh))
+                            #expect(hypot(nearestX, nearestY) >= innerRadius + 1.5)
+
                             let corners = [
                                 CGPoint(x: pt.x - hw, y: pt.y - hh),
                                 CGPoint(x: pt.x + hw, y: pt.y - hh),
@@ -722,16 +881,16 @@ struct TriggerRadialWheelThemeTests {
             }
         }
 
-        // Verify widened Smart sector at N=6 yields noticeably wider label budget for "≈ ¥217.43" vs "智能"
+        // Verify widened Smart sector at N=7 yields noticeably wider label budget for "≈ ¥217.43" vs "更多"
         let shortSectors = RadialSectorGeometry.sectors(
-            for: Array(repeating: 1.0, count: 6) + [TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "智能")]
+            for: Array(repeating: 1.0, count: 7) + [TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "更多")]
         )
         let longSectors = RadialSectorGeometry.sectors(
-            for: Array(repeating: 1.0, count: 6) + [TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "≈ ¥217.43")]
+            for: Array(repeating: 1.0, count: 7) + [TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "≈ ¥217.43")]
         )
-        let shortSmartW = TriggerRadialWheelMetrics.smartSectorLabelWidth(for: shortSectors[6], itemCount: 7)
-        let longSmartW = TriggerRadialWheelMetrics.smartSectorLabelWidth(for: longSectors[6], itemCount: 7)
-        #expect(longSmartW > shortSmartW + 10.0)
+        let shortSmartW = TriggerRadialWheelMetrics.smartSectorLabelWidth(for: shortSectors[7], itemCount: 8)
+        let longSmartW = TriggerRadialWheelMetrics.smartSectorLabelWidth(for: longSectors[7], itemCount: 8)
+        #expect(longSmartW > shortSmartW + 15.0)
     }
 
     @Test func annularSectorShapeProducesClosedFiniteNonEmptyPathsForCount2_3_10() {
@@ -870,46 +1029,71 @@ struct TriggerRadialWheelThemeTests {
         #expect(!controller.isVisible)
         #expect(!controller.viewModel.isExpanded)
 
-        // Right-click hub on URL -> Direct smartPrimary execution (opens URL), NOT Smart Mode fallback
+        // Right-click on URL -> V5 jumps focus to trailing Smart/More sector and opens click-locked SmartMoreMenuView
+        // with `primary` prepended as top highlighted entry (#1, zero duplicates), actionable via Enter / 1!
         let urlText = "https://github.com/zhuzhuyule/MoePeekPlus"
         controller.show(text: urlText, near: NSPoint(x: 420, y: 420), context: .selection)
-        #expect(controller.viewModel.smartResolution.primary != nil)
+        let urlPrimary = controller.viewModel.smartResolution.primary
+        #expect(urlPrimary != nil)
         controller.triggerExpandForTesting()
         controller.triggerRadialHubRightClickForTesting()
+        #expect(controller.isVisible)
+        #expect(controller.viewModel.isExpanded)
+        #expect(controller.viewModel.isRadialSmartFocused == true)
+        #expect(controller.testingMoreMenuVisible == true)
+        #expect(controller.testingMoreMenuHighlightedIndex == 0)
+        #expect(controller.testingMoreMenuItems.first == urlPrimary)
+        #expect(controller.testingMoreMenuItems.count <= SmartTrailingResolver.maxMoreItems)
+        #expect(Set(controller.testingMoreMenuItems.map(\.id)).count == controller.testingMoreMenuItems.count)
+        #expect(Set(controller.testingMoreMenuItems.map(\.operation)).count == controller.testingMoreMenuItems.count)
+        // Pressing Enter executes top highlighted #1 entry (the URL primary action!)
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 36))
         #expect(openedSmartURLs.count == 1)
         #expect(openedSmartURLs.first?.absoluteString == urlText)
         #expect(smartPrimaryTexts.isEmpty)
         #expect(!controller.isVisible)
+        #expect(!controller.viewModel.isRadialSmartFocused)
 
-        // Right-click hub on Hex Color -> Direct smartPrimary execution (copies color + toast)
+        // Right-click on Hex Color -> jumps to Smart/More sector + opens menu with color primary at #1; pressing '1' executes it
         controller.show(text: "#1D4ED8", near: NSPoint(x: 420, y: 420), context: .selection)
-        #expect(controller.viewModel.smartResolution.primary?.swatch != nil)
+        let colorPrimary = controller.viewModel.smartResolution.primary
+        #expect(colorPrimary?.swatch != nil)
         controller.triggerExpandForTesting()
         controller.triggerRadialHubRightClickForTesting()
+        #expect(controller.viewModel.isRadialSmartFocused == true)
+        #expect(controller.testingMoreMenuVisible == true)
+        #expect(controller.testingMoreMenuItems.first == colorPrimary)
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 18, characters: "1"))
         #expect(!smartToasts.isEmpty)
         #expect(smartPrimaryTexts.isEmpty)
         #expect(!controller.isVisible)
 
-        // Right-click hub on plain text (smartPrimary == nil) -> Falls back to Smart Mode
+        // Right-click on plain text (smartPrimary == nil) -> jumps to "更多" sector + opens click-locked SmartMoreMenuView
         controller.show(text: "Smart mode hub", near: NSPoint(x: 420, y: 420), context: .selection)
         #expect(controller.viewModel.smartResolution.primary == nil)
+        #expect(!controller.viewModel.smartResolution.moreItems.isEmpty)
         controller.triggerExpandForTesting()
         #expect(controller.viewModel.isExpanded)
 
         controller.triggerRadialHubRightClickForTesting()
-        #expect(smartPrimaryTexts == ["Smart mode hub"])
+        #expect(controller.viewModel.isRadialSmartFocused == true)
+        #expect(controller.testingMoreMenuVisible == true)
+        #expect(controller.testingMoreMenuHighlightedIndex == 0)
+        #expect(controller.testingMoreMenuItems == controller.viewModel.smartResolution.moreItems)
+        // Escape closes menu cleanly and clears Smart focus
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 53))
+        #expect(!controller.testingMoreMenuVisible)
+        #expect(!controller.viewModel.isRadialSmartFocused)
         #expect(directActions.count == 1)
-        #expect(!controller.isVisible)
-        #expect(!controller.viewModel.isExpanded)
     }
 
-    @Test @MainActor func radialWheelInteractiveNSViewUnifiedHoldPreviewDragCancelAndSmartRightClick() throws {
-        let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: 7, showLabels: true) // 208x208
-        let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: 7, showLabels: true) // 92
+    @Test @MainActor func radialWheelInteractiveNSViewUnifiedHoldPreviewDragCancelAndSmartRightClick() async throws {
+        let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: 8, showLabels: true) // 208x208
+        let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: 8, showLabels: true) // 92
         let innerRadius = TriggerRadialWheelMetrics.innerRadius // 28
         let hubRadius = TriggerRadialWheelMetrics.centerHubRadius // 24
         let smartWeight = TriggerRadialWheelMetrics.smartSectorWeight(forTitle: "≈ ¥217.43")
-        let sectors = RadialSectorGeometry.sectors(for: Array(repeating: 1.0, count: 6) + [smartWeight])
+        let sectors = RadialSectorGeometry.sectors(for: Array(repeating: 1.0, count: 7) + [smartWeight])
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 320),
@@ -979,19 +1163,31 @@ struct TriggerRadialWheelThemeTests {
         let hubPt = windowPoint(forLocal: localCenter)
         let sector0Pt = sectorWindowPoint(0) // +90° straight bottom
         let sector2Pt = sectorWindowPoint(2)
-        let smartSectorPt = sectorWindowPoint(6) // widened trailing Smart sector
+        let smartSectorPt = sectorWindowPoint(7) // widened trailing Smart/More sector (index 7 of 8)
         let outsidePt = windowPoint(forLocal: CGPoint(x: localCenter.x, y: localCenter.y + outerRadius + 20))
 
-        // 0. Non-activating & circular hitTest invariants
+        // 0. Non-activating & exact outerRadius + 4.0 hover/click boundary parity
         #expect(wheelView.isFlipped == true)
         #expect(wheelView.acceptsFirstMouse(for: nil) == true)
         #expect(wheelView.menu(for: try makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt)) == nil)
+        #expect(TriggerRadialWheelMetrics.hitOuterMargin == 4.0)
 
         // hitTest(_:) takes superview coordinates (window.contentView is non-flipped; frame is (40,40,208,208), center (144,144))
+        let insideEdgeR = outerRadius + TriggerRadialWheelMetrics.hitOuterMargin - 0.1
+        let outsideEdgeR = outerRadius + TriggerRadialWheelMetrics.hitOuterMargin + 0.2
         #expect(wheelView.hitTest(NSPoint(x: 144, y: 144)) === wheelView) // center
-        #expect(wheelView.hitTest(NSPoint(x: 144 + outerRadius + 3, y: 144)) === wheelView) // inside outerRadius + 4
+        #expect(wheelView.hitTest(NSPoint(x: 144 + insideEdgeR, y: 144)) === wheelView) // inside outerRadius + 4.0
+        #expect(wheelView.hitTest(NSPoint(x: 144 + outsideEdgeR, y: 144)) == nil) // outside outerRadius + 4.0
         #expect(wheelView.hitTest(NSPoint(x: 42, y: 42)) == nil) // transparent bottom-left corner passes through
         #expect(wheelView.hitTest(NSPoint(x: 246, y: 246)) == nil) // transparent top-right corner passes through
+
+        // Exact 1:1 parity between NSView outer circle and RadialSectorGeometry.hitTest
+        let localInsideEdge = CGPoint(x: localCenter.x + insideEdgeR, y: localCenter.y)
+        let localOutsideEdge = CGPoint(x: localCenter.x + outsideEdgeR, y: localCenter.y)
+        #expect(wheelView.isPointInsideOuterWheel(localInsideEdge) == true)
+        #expect(wheelView.hitTestRadial(localPoint: localInsideEdge) != .outside)
+        #expect(wheelView.isPointInsideOuterWheel(localOutsideEdge) == false)
+        #expect(wheelView.hitTestRadial(localPoint: localOutsideEdge) == .outside)
 
         // 1. Hover tracking & dynamic tooltip
         wheelView.mouseMoved(with: try makeMouseEvent(type: .mouseMoved, windowPoint: hubPt))
@@ -999,8 +1195,8 @@ struct TriggerRadialWheelThemeTests {
         #expect(wheelView.toolTip == "Hub Tip")
 
         wheelView.mouseMoved(with: try makeMouseEvent(type: .mouseMoved, windowPoint: smartSectorPt))
-        #expect(wheelView.hoveredHit == .sector(6))
-        #expect(wheelView.toolTip == "Sector 6")
+        #expect(wheelView.hoveredHit == .sector(7))
+        #expect(wheelView.toolTip == "Sector 7")
 
         let exitEvent = try #require(
             NSEvent.enterExitEvent(
@@ -1018,7 +1214,7 @@ struct TriggerRadialWheelThemeTests {
         wheelView.mouseExited(with: exitEvent)
         #expect(wheelView.hoveredHit == .outside)
         #expect(wheelView.toolTip == nil)
-        #expect(hoverHistory.contains(.sector(6)))
+        #expect(hoverHistory.contains(.sector(7)))
 
         // 2. Center left hold -> drag outside hub (onto sector 0) -> release = cancel (0 calls)
         wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: hubPt))
@@ -1046,16 +1242,16 @@ struct TriggerRadialWheelThemeTests {
         #expect(wheelView.pressState == .idle)
         #expect(clickedSectors.isEmpty)
 
-        // 5. Sector 6 (Smart sector) left hold -> drag outside -> drag back into sector 6 -> release = fires sector 6 once
+        // 5. Sector 7 (Smart/More sector) left hold -> drag outside -> drag back into sector 7 -> release = fires sector 7 once
         wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: smartSectorPt))
-        #expect(wheelView.pressState == .holdingSector(index: 6, inside: true))
+        #expect(wheelView.pressState == .holdingSector(index: 7, inside: true))
         wheelView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: hubPt))
-        #expect(wheelView.pressState == .holdingSector(index: 6, inside: false))
+        #expect(wheelView.pressState == .holdingSector(index: 7, inside: false))
         wheelView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: smartSectorPt))
-        #expect(wheelView.pressState == .holdingSector(index: 6, inside: true))
+        #expect(wheelView.pressState == .holdingSector(index: 7, inside: true))
         wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: smartSectorPt))
         #expect(wheelView.pressState == .idle)
-        #expect(clickedSectors == [6])
+        #expect(clickedSectors == [7])
 
         // 6. Right-click hold on outer sector -> drag outside wheel -> release = cancel (0 calls)
         wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: sector2Pt))
@@ -1067,14 +1263,14 @@ struct TriggerRadialWheelThemeTests {
         #expect(wheelView.pressState == .idle)
         #expect(rightSmartClicks == 0)
 
-        // 7. Right-click hold on hub -> release inside = fires Smart action once
+        // 7. Right-click hold on hub -> release inside = fires Smart/More jump once
         wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt))
         #expect(wheelView.pressState == .holdingRightSmart(inside: true))
         wheelView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: hubPt))
         #expect(wheelView.pressState == .idle)
         #expect(rightSmartClicks == 1)
 
-        // 8. Control + left-click on wheel -> .holdingRightSmart -> drag outside -> return -> release = fires Smart action
+        // 8. Control + left-click on wheel -> .holdingRightSmart -> drag outside -> return -> release = fires Smart/More jump
         wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: sector0Pt, modifiers: [.control]))
         #expect(wheelView.pressState == .holdingRightSmart(inside: true))
         wheelView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: outsidePt, modifiers: [.control]))
@@ -1094,7 +1290,7 @@ struct TriggerRadialWheelThemeTests {
         #expect(wheelView.pressState == .holdingSector(index: 2, inside: true))
         wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: sector2Pt))
         #expect(wheelView.pressState == .idle)
-        #expect(clickedSectors == [6, 2])
+        #expect(clickedSectors == [7, 2])
         #expect(rightSmartClicks == 2)
 
         wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt))
@@ -1108,6 +1304,7 @@ struct TriggerRadialWheelThemeTests {
         #expect(rightSmartClicks == 3)
 
         // 10. cancelOperation(_:) & window detachment reset cleanly with 0 callbacks
+        //     (detachment defers SwiftUI state callback asynchronously off viewWillMove(toWindow: nil))
         wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: sector0Pt))
         #expect(wheelView.pressState == .holdingSector(index: 0, inside: true))
         wheelView.cancelOperation(nil)
@@ -1117,8 +1314,9 @@ struct TriggerRadialWheelThemeTests {
         #expect(wheelView.pressState == .holdingCenterLeft(inside: true))
         wheelView.removeFromSuperview()
         #expect(wheelView.pressState == .idle)
+        await Task.yield()
         #expect(centerLeftClicks == 1)
-        #expect(clickedSectors == [6, 2])
+        #expect(clickedSectors == [7, 2])
         #expect(rightSmartClicks == 3)
         #expect(pressHistory.last == .idle)
     }
@@ -1286,11 +1484,11 @@ struct TriggerRadialWheelThemeTests {
                 )
                 #expect(hit == .sector(sector.index))
 
-                // Near outer edge (+5pt inside +6pt hit tolerance) still hits the exact sector
+                // Near outer edge (+3.5pt inside unified +4pt hit tolerance) still hits the exact sector
                 let outerEdgePt = RadialSectorGeometry.labelPoint(
                     center: center,
                     midDegrees: sector.midDegrees,
-                    radius: outerRadius + 5
+                    radius: outerRadius + 3.5
                 )
                 let outerEdgeHit = RadialSectorGeometry.hitTest(
                     point: outerEdgePt,
@@ -1314,8 +1512,8 @@ struct TriggerRadialWheelThemeTests {
                 #expect(!path.isEmpty)
             }
 
-            // Strictly outside outerRadius + 6pt returns .outside
-            let outsidePt = CGPoint(x: center.x, y: center.y + (outerRadius + 7))
+            // Strictly outside outerRadius + 4pt returns .outside
+            let outsidePt = CGPoint(x: center.x, y: center.y + (outerRadius + 5))
             let outsideHit = RadialSectorGeometry.hitTest(
                 point: outsidePt,
                 center: center,
@@ -1411,13 +1609,13 @@ struct TriggerRadialWheelThemeTests {
         #expect(controller.isVisible)
         #expect(controller.viewModel.visualTheme == .radialWheel)
         #expect(controller.viewModel.showRadialLabels == true)
-        // Default V4 radial selection has 6 user actions + 1 fixed trailing Smart sector = 7 sectors total
-        #expect(controller.viewModel.radialItems.count == 7)
+        // Default V5 radial selection has 7 user actions + 1 fixed trailing Smart/More sector = 8 sectors total
+        #expect(controller.viewModel.radialItems.count == 8)
         #expect(controller.viewModel.radialItems.last?.isSmartSlot == true)
         #expect(controller.viewModel.radialItems.last?.smartPrimaryAction == controller.viewModel.smartResolution.primary)
         #expect(
             controller.viewModel.expandedWindowSize
-                == TriggerRadialWheelMetrics.windowSize(forItemCount: 7, showLabels: true)
+                == TriggerRadialWheelMetrics.windowSize(forItemCount: 8, showLabels: true)
         )
 
         // Expand & collapse transitions
@@ -1425,7 +1623,7 @@ struct TriggerRadialWheelThemeTests {
         #expect(controller.viewModel.isExpanded)
         #expect(
             controller.testingPanelFrame?.size
-                == TriggerRadialWheelMetrics.windowSize(forItemCount: 7, showLabels: true)
+                == TriggerRadialWheelMetrics.windowSize(forItemCount: 8, showLabels: true)
         )
 
         // Open "More" menu in radialWheel mode -> must sit cleanly beside the wheel without overlapping sectors
@@ -1517,15 +1715,15 @@ struct TriggerRadialWheelThemeTests {
             config: .default
         )
 
-        // V4: radialItems = min(fixedCount, 6) + 1 fixed trailing Smart sector (2...7 total)
+        // V5: radialItems = min(fixedCount, 7) + 1 fixed trailing Smart/More sector (2...8 total)
         let scenarios: [(Int, Bool, Int)] = [
             (1, false, 2),
             (3, false, 4),
-            (4, true, 5),
             (5, true, 6),
-            (6, false, 7),
             (6, true, 7),
-            (8, true, 7), // legacy 8-enabled capped cleanly to 6 + 1 = 7
+            (7, false, 8),
+            (7, true, 8),
+            (8, true, 8), // legacy 8-enabled capped cleanly to 7 + 1 = 8
         ]
 
         for showLabels in [true, false] {
@@ -1583,15 +1781,15 @@ struct TriggerRadialWheelThemeTests {
         var allPresetsSmart = SmartCapsuleConfig.default
         allPresetsSmart.enabledBuiltInServices = BuiltInSmartServicePreset.allCases
 
-        // 1a. Default V4 Radial Wheel exposes .explainKISS directly on the wheel (with .explainELI5 off by default):
-        //     `moreItems` must exclude preset:explainKISS BEFORE applying maxMoreItems, while keeping distinct presets.
+        // 1. Default V5 Radial Wheel exposes BOTH .explainKISS and .explainELI5 directly on the wheel (7 user slots):
+        //    `moreItems` must exclude BOTH preset:explainKISS and preset:explainELI5 BEFORE applying maxMoreItems.
         let radialActions = Set(
             TriggerCapsuleAction.actions(for: .selection, config: .default, theme: .radialWheel)
         )
-        #expect(radialActions.count == 6)
+        #expect(radialActions.count == 7)
         #expect(radialActions.contains(.slot(.translate)))
         #expect(radialActions.contains(.explainWithStyle(.kiss)))
-        #expect(!radialActions.contains(.explainWithStyle(.eli5)))
+        #expect(radialActions.contains(.explainWithStyle(.eli5)))
 
         let radialRes = SmartTrailingResolver.resolve(
             for: "TypeError: Cannot read properties of undefined (reading 'token')",
@@ -1600,29 +1798,10 @@ struct TriggerRadialWheelThemeTests {
             defaultExplainLensID: BuiltInExplainLens.kiss.id
         )
         #expect(!radialRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.kiss) }))
+        #expect(!radialRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.eli5) }))
         #expect(radialRes.moreItems.count <= SmartTrailingResolver.maxMoreItems)
         #expect(Set(radialRes.moreItems.map(\.id)).count == radialRes.moreItems.count)
         #expect(Set(radialRes.moreItems.map(\.operation)).count == radialRes.moreItems.count)
-
-        // 1b. When user swaps in .explainELI5 alongside .explainKISS (within max-6 cap), BOTH are excluded from `moreItems`
-        var bothExplainRadialConfig = CapsuleActionConfig.default
-        let disabledOCR = bothExplainRadialConfig.setEnabled(false, for: .pureOCR, in: .selection, theme: .radialWheel)
-        let enabledELI5 = bothExplainRadialConfig.setEnabled(true, for: .explainELI5, in: .selection, theme: .radialWheel)
-        #expect(disabledOCR)
-        #expect(enabledELI5)
-        let bothExplainRadialActions = Set(
-            TriggerCapsuleAction.actions(for: .selection, config: bothExplainRadialConfig, theme: .radialWheel)
-        )
-        #expect(bothExplainRadialActions.contains(.explainWithStyle(.kiss)))
-        #expect(bothExplainRadialActions.contains(.explainWithStyle(.eli5)))
-        let bothExplainRes = SmartTrailingResolver.resolve(
-            for: "TypeError: Cannot read properties of undefined (reading 'token')",
-            config: allPresetsSmart,
-            visibleTriggerActions: bothExplainRadialActions,
-            defaultExplainLensID: BuiltInExplainLens.kiss.id
-        )
-        #expect(!bothExplainRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.kiss) }))
-        #expect(!bothExplainRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.eli5) }))
 
         // 2. Default Capsule exposes `.slot(.explain)` (not explicit KISS/ELI5 buttons):
         //    - When defaultExplainLensID == kiss -> excludes preset:explainKISS, keeps preset:explainELI5.

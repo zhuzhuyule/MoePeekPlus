@@ -99,15 +99,21 @@ enum TriggerRadialWheelMetrics {
     static let centerHubRadius: CGFloat = 24
     static let innerRadius: CGFloat = 28
     static let visualPadding: CGFloat = 12
-    static let hitOuterMargin: CGFloat = 6
-    static let radialOverflowWarningThreshold: Int = 8
+    /// Shared outer hit-testing margin (`outerRadius + 4pt`) used identically by both
+    /// `RadialSectorGeometry.hitTest` and `RadialWheelInteractiveNSView.hitTest(_:)` so hover
+    /// and click regions match 1:1 with zero boundary discrepancy.
+    static let hitOuterMargin: CGFloat = 4
 
-    /// Content placement for the adaptive-sweep trailing Smart sector.
+    /// Content placement for the adaptive-sweep trailing Smart/More sector.
     struct SmartSectorContentLayout: Equatable, Sendable {
         let iconPoint: CGPoint
         let textPoint: CGPoint?
         let maxLabelWidth: CGFloat
+        let indicatorDotPoint: CGPoint
     }
+
+    static let smartIndicatorDotDiameter: CGFloat = 4.5
+    static let smartIndicatorDotRadius: CGFloat = smartIndicatorDotDiameter / 2.0
 
     /// Estimates visual display width (in points) for a Smart sector title (`CJK/non-ASCII = 10.0pt`, `ASCII = 6.2pt`).
     static func estimatedTextWidth(forTitle title: String) -> Double {
@@ -133,9 +139,10 @@ enum TriggerRadialWheelMetrics {
         }
     }
 
-    /// Computes exact inscribed icon + upright label placement and dynamic width for the trailing Smart sector,
-    /// guaranteeing every corner of both the `14×14pt` icon and `maxLabelWidth×12pt` label stays inside
-    /// `[innerRadius + 1.5, outerRadius - 1.5]` and inside the sector's angular walls with a `4.0pt` vertical gap.
+    /// Computes exact inscribed icon + upright label + indicator-dot placement and dynamic width for the
+    /// trailing Smart/More sector, guaranteeing every corner of both the `14×14pt` icon and `maxLabelWidth×12pt`
+    /// label and the `4.5pt` live-detection dot stay inside `[innerRadius, outerRadius]` and angular sector walls
+    /// with clean breathing room and zero overlap.
     static func smartSectorContentLayout(
         center: CGPoint,
         sector: RadialSectorGeometry,
@@ -146,30 +153,121 @@ enum TriggerRadialWheelMetrics {
     ) -> SmartSectorContentLayout {
         let clampedCount = max(1, itemCount)
         let resolvedOuter = outerRadius ?? Self.outerRadius(forItemCount: clampedCount, showLabels: showLabels)
-        guard showLabels else {
-            let compactR = iconRadius(forItemCount: clampedCount, showLabels: false)
-            return SmartSectorContentLayout(
-                iconPoint: RadialSectorGeometry.labelPoint(
-                    center: center,
-                    midDegrees: sector.midDegrees,
-                    radius: compactR
-                ),
-                textPoint: nil,
-                maxLabelWidth: 0
-            )
-        }
-
         let iconHalfW: CGFloat = 7.0
         let iconHalfH: CGFloat = 7.0
         let labelHalfH: CGFloat = 6.0
-        let verticalHalfOffset: CGFloat = 8.5 // (7 + 6 + 4.0pt gap) / 2
         let gapWidth: CGFloat = 2.0
         let sweep = sector.sweepDegrees
+        let dotRadius = smartIndicatorDotRadius
+
+        func pointToBoxDistance(
+            px: CGFloat,
+            py: CGFloat,
+            bx: CGFloat,
+            by: CGFloat,
+            halfW: CGFloat,
+            halfH: CGFloat
+        ) -> CGFloat {
+            let dx = max(0, abs(px - bx) - halfW)
+            let dy = max(0, abs(py - by) - halfH)
+            return hypot(dx, dy)
+        }
+
+        func resolveIndicatorDotOffset(
+            iconOffset: CGPoint,
+            iconBoxHalf: CGFloat,
+            textOffset: CGPoint?,
+            labelHalfW: CGFloat
+        ) -> CGPoint {
+            func dotFits(_ candidate: CGPoint) -> Bool {
+                let r = hypot(candidate.x, candidate.y)
+                if r < innerRadius + dotRadius + 1.0 || r > resolvedOuter - dotRadius - 1.0 {
+                    return false
+                }
+                if sweep < 359.9 {
+                    let angleDeg = atan2(Double(candidate.y), Double(candidate.x)) * 180.0 / .pi
+                    var diff = (angleDeg - sector.midDegrees).truncatingRemainder(dividingBy: 360.0)
+                    if diff > 180.0 { diff -= 360.0 }
+                    if diff < -180.0 { diff += 360.0 }
+                    let wallMarginDeg = asin(min(0.99, Double((gapWidth / 2.0 + dotRadius + 0.5) / r))) * 180.0 / .pi
+                    if abs(diff) >= sweep / 2.0 - wallMarginDeg {
+                        return false
+                    }
+                }
+                if pointToBoxDistance(
+                    px: candidate.x,
+                    py: candidate.y,
+                    bx: iconOffset.x,
+                    by: iconOffset.y,
+                    halfW: iconBoxHalf,
+                    halfH: iconBoxHalf
+                ) < dotRadius + 1.0 {
+                    return false
+                }
+                if let textOffset, labelHalfW > 0 {
+                    if pointToBoxDistance(
+                        px: candidate.x,
+                        py: candidate.y,
+                        bx: textOffset.x,
+                        by: textOffset.y,
+                        halfW: labelHalfW,
+                        halfH: labelHalfH
+                    ) < dotRadius + 2.0 {
+                        return false
+                    }
+                }
+                return true
+            }
+
+            let shoulderX = iconBoxHalf + 3.5
+            let candidates: [CGPoint] = [
+                CGPoint(x: iconOffset.x + shoulderX, y: iconOffset.y - (iconBoxHalf + 0.5)), // top-right shoulder
+                CGPoint(x: iconOffset.x + shoulderX, y: iconOffset.y - iconBoxHalf + 1.5),   // lower right shoulder
+                CGPoint(x: iconOffset.x - shoulderX, y: iconOffset.y - (iconBoxHalf + 0.5)), // top-left shoulder
+                CGPoint(x: iconOffset.x, y: iconOffset.y - (iconBoxHalf + 3.5)),             // above icon
+                CGPoint(x: iconOffset.x + shoulderX + 0.5, y: iconOffset.y),                 // right of icon
+                CGPoint(x: iconOffset.x - (shoulderX + 0.5), y: iconOffset.y),               // left of icon
+            ]
+            for candidate in candidates where dotFits(candidate) {
+                return candidate
+            }
+            return candidates[0]
+        }
+
+        guard showLabels else {
+            let compactR = iconRadius(forItemCount: clampedCount, showLabels: false)
+            let iconOffset = RadialSectorGeometry.labelPoint(
+                center: .zero,
+                midDegrees: sector.midDegrees,
+                radius: compactR
+            )
+            let dotOffset = resolveIndicatorDotOffset(
+                iconOffset: iconOffset,
+                iconBoxHalf: 8.0,
+                textOffset: nil,
+                labelHalfW: 0
+            )
+            return SmartSectorContentLayout(
+                iconPoint: CGPoint(x: center.x + iconOffset.x, y: center.y + iconOffset.y),
+                textPoint: nil,
+                maxLabelWidth: 0,
+                indicatorDotPoint: CGPoint(x: center.x + dotOffset.x, y: center.y + dotOffset.y)
+            )
+        }
+
+        let verticalHalfOffset: CGFloat = 8.5 // (7 + 6 + 4.0pt gap) / 2
         let rad = sector.midDegrees * .pi / 180.0
         let cosMid = CGFloat(cos(rad))
         let sinMid = CGFloat(sin(rad))
 
         func boxFits(cx: CGFloat, cy: CGFloat, halfW: CGFloat, halfH: CGFloat) -> Bool {
+            // Check exact closest point on the rectangle to the origin for concave inner-ring clearance
+            let nearestX = max(cx - halfW, min(0.0, cx + halfW))
+            let nearestY = max(cy - halfH, min(0.0, cy + halfH))
+            if hypot(nearestX, nearestY) < innerRadius + 1.5 {
+                return false
+            }
+
             for sx in [CGFloat(-1), CGFloat(1)] {
                 for sy in [CGFloat(-1), CGFloat(1)] {
                     let x = cx + sx * halfW
@@ -196,7 +294,7 @@ enum TriggerRadialWheelMetrics {
         var bestWidth: CGFloat = 0
         var bestIconOffset = CGPoint.zero
         var bestTextOffset = CGPoint.zero
-        let candidateRadii: [CGFloat] = [58, 56, 60, 54, 62, 52]
+        let candidateRadii: [CGFloat] = [58, 56, 60, 54, 62, 52, 64]
 
         for candidateR in candidateRadii {
             let cx = candidateR * cosMid
@@ -209,8 +307,8 @@ enum TriggerRadialWheelMetrics {
 
             let effectiveSweepRad = min(sweep, 170.0) * .pi / 180.0
             let rawChord = 2.0 * candidateR * CGFloat(sin(effectiveSweepRad / 2.0)) - 10.0
-            let chordCap = min(84.0, max(42.0, rawChord))
             let minWidth: CGFloat = maxLabelWidth(forItemCount: clampedCount)
+            let chordCap = min(84.0, max(minWidth, rawChord))
             guard boxFits(cx: tx, cy: ty, halfW: minWidth / 2.0, halfH: labelHalfH) else { continue }
 
             var lo = minWidth
@@ -232,20 +330,38 @@ enum TriggerRadialWheelMetrics {
         }
 
         if bestWidth > 0 {
+            let quantizedWidth = floor(bestWidth * 2.0) / 2.0
+            let dotOffset = resolveIndicatorDotOffset(
+                iconOffset: bestIconOffset,
+                iconBoxHalf: iconHalfW,
+                textOffset: bestTextOffset,
+                labelHalfW: quantizedWidth / 2.0
+            )
             return SmartSectorContentLayout(
                 iconPoint: CGPoint(x: center.x + bestIconOffset.x, y: center.y + bestIconOffset.y),
                 textPoint: CGPoint(x: center.x + bestTextOffset.x, y: center.y + bestTextOffset.y),
-                maxLabelWidth: floor(bestWidth * 2.0) / 2.0
+                maxLabelWidth: quantizedWidth,
+                indicatorDotPoint: CGPoint(x: center.x + dotOffset.x, y: center.y + dotOffset.y)
             )
         }
 
         // Safe fallback to standard radial pairing if an extreme custom radius is passed
         let fallbackIconR = iconRadius(forItemCount: clampedCount, showLabels: true, midDegrees: sector.midDegrees)
         let fallbackTextR = textRadius(forItemCount: clampedCount, midDegrees: sector.midDegrees)
+        let fallbackIconOffset = RadialSectorGeometry.labelPoint(center: .zero, midDegrees: sector.midDegrees, radius: fallbackIconR)
+        let fallbackTextOffset = RadialSectorGeometry.labelPoint(center: .zero, midDegrees: sector.midDegrees, radius: fallbackTextR)
+        let fallbackWidth = maxLabelWidth(forItemCount: clampedCount)
+        let fallbackDotOffset = resolveIndicatorDotOffset(
+            iconOffset: fallbackIconOffset,
+            iconBoxHalf: iconHalfW,
+            textOffset: fallbackTextOffset,
+            labelHalfW: fallbackWidth / 2.0
+        )
         return SmartSectorContentLayout(
-            iconPoint: RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: fallbackIconR),
-            textPoint: RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: fallbackTextR),
-            maxLabelWidth: maxLabelWidth(forItemCount: clampedCount)
+            iconPoint: CGPoint(x: center.x + fallbackIconOffset.x, y: center.y + fallbackIconOffset.y),
+            textPoint: CGPoint(x: center.x + fallbackTextOffset.x, y: center.y + fallbackTextOffset.y),
+            maxLabelWidth: fallbackWidth,
+            indicatorDotPoint: CGPoint(x: center.x + fallbackDotOffset.x, y: center.y + fallbackDotOffset.y)
         )
     }
 
@@ -445,7 +561,7 @@ struct RadialSectorGeometry: Equatable, Sendable {
     }
 
     /// Exact polar hit-test against variable-sweep `[RadialSectorGeometry]` sectors covering the center hub
-    /// (`r <= max(innerRadius, centerHubRadius)`), every annular sector (`innerRadius < r <= outerRadius + 6`),
+    /// (`r <= max(innerRadius, centerHubRadius)`), every annular sector (`innerRadius < r <= outerRadius + 4`),
     /// and `.outside` beyond. Normalizes polar angle relative to `sectors[0].startDegrees` into `[0, 360)` with 0° drift.
     static func hitTest(
         point: CGPoint,

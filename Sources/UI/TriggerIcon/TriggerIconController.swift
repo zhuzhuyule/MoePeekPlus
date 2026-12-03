@@ -335,6 +335,10 @@ final class TriggerIconController: NSObject {
         moreMenuViewModel?.highlightedIndex
     }
 
+    var testingMoreMenuItems: [SmartTrailingAction] {
+        moreMenuViewModel?.resolution.moreItems ?? []
+    }
+
     /// Testing hook to expand the capsule or radial wheel headlessly.
     func triggerExpandForTesting() {
         send(.mouseEntered)
@@ -371,15 +375,41 @@ final class TriggerIconController: NSObject {
         send(.actionClicked(.translate))
     }
 
-    /// Testing hook to simulate right-clicking the expanded radial wheel center hub
-    /// (direct `smartPrimary` execution when available, falling back to Smart Mode).
+    /// Builds the merged menu resolution shown when right-clicking the radial wheel:
+    /// when a contextual `primary` exists, prepends `primary` as the top entry (`#1`, zero duplicates),
+    /// strictly capped at `SmartTrailingResolver.maxMoreItems` (8).
+    static func radialMoreMenuResolution(for resolution: SmartTrailingResolution) -> SmartTrailingResolution {
+        guard let primary = resolution.primary else {
+            return resolution
+        }
+        let filteredMore = resolution.moreItems.filter {
+            $0.id != primary.id && $0.operation != primary.operation
+        }
+        var merged = [primary]
+        merged.append(contentsOf: filteredMore)
+        return SmartTrailingResolution(
+            primary: primary,
+            moreItems: Array(merged.prefix(SmartTrailingResolver.maxMoreItems))
+        )
+    }
+
+    /// Testing hook to simulate right-clicking the expanded radial wheel (jumps focus to the
+    /// trailing Smart/More sector and opens click-locked `SmartMoreMenuView` with `primary` at top).
     func triggerRadialHubRightClickForTesting() {
         handleRadialHubRightClick()
     }
 
     private func handleRadialHubRightClick() {
-        if let primary = viewModel.smartResolution.primary {
-            executeSmartAction(primary)
+        cancelMoreHoverOpenTimer()
+        cancelMoreBridgeCloseTimer()
+        let menuResolution = Self.radialMoreMenuResolution(for: viewModel.smartResolution)
+        if !menuResolution.moreItems.isEmpty {
+            openMoreMenu(
+                clickLocked: true,
+                resolutionOverride: menuResolution,
+                highlightFirst: true,
+                focusRadialSmart: true
+            )
         } else {
             lastTriggerWasPrimaryBall = true
             send(.primaryCircleClicked)
@@ -454,8 +484,14 @@ final class TriggerIconController: NSObject {
         }
     }
 
-    private func openMoreMenu(clickLocked: Bool) {
-        guard !viewModel.smartResolution.moreItems.isEmpty else { return }
+    private func openMoreMenu(
+        clickLocked: Bool,
+        resolutionOverride: SmartTrailingResolution? = nil,
+        highlightFirst: Bool = false,
+        focusRadialSmart: Bool = false
+    ) {
+        let effectiveResolution = resolutionOverride ?? viewModel.smartResolution
+        guard !effectiveResolution.moreItems.isEmpty else { return }
         closeMoreMenu(notifyExitIfOutside: false)
 
         cancelLeaveGraceTimer()
@@ -463,13 +499,14 @@ final class TriggerIconController: NSObject {
         cancelMoreBridgeCloseTimer()
 
         let menuVM = SmartMoreMenuViewModel(
-            resolution: viewModel.smartResolution,
-            highlightedIndex: nil,
+            resolution: effectiveResolution,
+            highlightedIndex: highlightFirst ? 0 : nil,
             showsShortcutBadges: false
         )
         moreMenuViewModel = menuVM
         isMoreMenuClickLocked = clickLocked
         viewModel.isMoreMenuOpen = true
+        viewModel.isRadialSmartFocused = focusRadialSmart
 
         let shadowPad: CGFloat = 4
         let panelSize = SmartMoreMenuView.measuredPanelSize(for: menuVM, includesShadowPadding: true)
@@ -558,6 +595,7 @@ final class TriggerIconController: NSObject {
         isMouseInsideMoreMenu = false
         isMoreMenuClickLocked = false
         viewModel.isMoreMenuOpen = false
+        viewModel.isRadialSmartFocused = false
 
         if notifyExitIfOutside,
            viewModel.isExpanded,
@@ -1012,6 +1050,7 @@ final class TriggerIconController: NSObject {
         viewModel.isExpanded = false
         viewModel.isBallHovered = false
         viewModel.isMoreMenuOpen = false
+        viewModel.isRadialSmartFocused = false
     }
 
     // MARK: - Timers

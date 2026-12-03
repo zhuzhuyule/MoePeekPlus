@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Unified item represented as an annular sector inside the expanded Radial Wheel (`转盘模式`).
-/// V4 layout: `1...6` user-configured actions + 1 fixed trailing adaptive-sweep Smart sector (`2...7` sectors total).
+/// V5 layout: `1...7` user-configured actions + 1 fixed trailing adaptive-sweep Smart/More sector (`2...8` sectors total).
 enum TriggerRadialWheelItem: Identifiable, Equatable, Sendable {
     case action(TriggerCapsuleAction)
     case smartSlot(primary: SmartTrailingAction?, moreCount: Int)
@@ -13,21 +13,21 @@ enum TriggerRadialWheelItem: Identifiable, Equatable, Sendable {
     var id: String {
         switch self {
         case let .action(action): "action:\(action.id)"
-        case let .smartSlot(primary, _): "smartSlot:\(primary?.id ?? "default")"
+        case let .smartSlot(primary, _): "smartSlot:\(primary?.id ?? "more")"
         }
     }
 
     var shortTitle: String {
         switch self {
         case let .action(action): action.title
-        case let .smartSlot(primary, _): primary?.title ?? String(localized: "智能")
+        case let .smartSlot(primary, _): primary?.title ?? String(localized: "更多")
         }
     }
 
     var hubTitle: String {
         switch self {
         case let .action(action): action.title
-        case let .smartSlot(primary, _): primary?.title ?? String(localized: "智能")
+        case let .smartSlot(primary, _): primary?.title ?? String(localized: "更多")
         }
     }
 
@@ -45,15 +45,15 @@ enum TriggerRadialWheelItem: Identifiable, Equatable, Sendable {
                     : String(localized: "智能直达")
             }
             return moreCount > 0
-                ? String(localized: "智能 · \(moreCount)项")
-                : String(localized: "智能模式")
+                ? String(localized: "\(moreCount) 项选项")
+                : String(localized: "更多选项")
         }
     }
 
     var iconSystemName: String {
         switch self {
         case let .action(action): action.iconSystemName
-        case let .smartSlot(primary, _): primary?.iconSystemName ?? "sparkles"
+        case let .smartSlot(primary, _): primary?.iconSystemName ?? "ellipsis"
         }
     }
 
@@ -67,6 +67,10 @@ enum TriggerRadialWheelItem: Identifiable, Equatable, Sendable {
     var isSmartSlot: Bool {
         if case .smartSlot = self { return true }
         return false
+    }
+
+    var hasContextualSmartPrimary: Bool {
+        smartPrimaryAction != nil
     }
 
     var smartPrimaryAction: SmartTrailingAction? {
@@ -91,14 +95,38 @@ enum TriggerRadialWheelItem: Identifiable, Equatable, Sendable {
             if let primary {
                 let base = primary.subtitle.map { "\(primary.title) · \($0)" } ?? primary.title
                 if moreCount > 0 {
-                    return String(localized: "\(base)（悬停展开 \(moreCount) 项更多）")
+                    return String(localized: "\(base)（左键直达 · 悬停或右键展开 \(moreCount) 项更多）")
                 }
                 return base
             }
             if moreCount > 0 {
-                return String(localized: "智能模式（点击直达 · 悬停展开 \(moreCount) 项更多）")
+                return String(localized: "更多快捷操作（\(moreCount) 项，悬停或点击展开）")
             }
-            return String(localized: "智能模式")
+            return String(localized: "更多快捷操作")
+        }
+    }
+}
+
+/// Pure, unit-testable readout displayed inside the radial wheel center orb across idle, hover, and hold states.
+enum RadialHubReadout: Equatable, Sendable {
+    case brandGlyph
+    case cancel
+    case action(
+        title: String,
+        subtitle: String?,
+        iconSystemName: String,
+        swatch: SmartColorSwatch?,
+        isSmartAccent: Bool
+    )
+
+    var transitionID: String {
+        switch self {
+        case .brandGlyph:
+            return "brand"
+        case .cancel:
+            return "cancel"
+        case let .action(title, subtitle, icon, swatch, isSmart):
+            return "action:\(title):\(subtitle ?? ""):\(icon):\(swatch != nil):\(isSmart)"
         }
     }
 }
@@ -385,6 +413,8 @@ final class TriggerCapsuleViewModel {
     var isExpanded = false
     var isBallHovered = false
     var isMoreMenuOpen = false
+    /// `true` while right-click jumped focus directly onto the trailing Smart/More sector.
+    var isRadialSmartFocused = false
     var context: TriggerCapsuleContext = .selection
     var actionConfig: CapsuleActionConfig = .default
     var smartResolution: SmartTrailingResolution = .empty
@@ -395,8 +425,8 @@ final class TriggerCapsuleViewModel {
         TriggerCapsuleAction.actions(for: context, config: actionConfig, theme: visualTheme)
     }
 
-    /// Canonical radial wheel outer-ring sector order (V4):
-    /// `1...6` user-configured actions + 1 fixed trailing adaptive-sweep Smart sector (`2...7` sectors total).
+    /// Canonical radial wheel outer-ring sector order (V5):
+    /// `1...7` user-configured actions + 1 fixed trailing adaptive-sweep Smart/More sector (`2...8` sectors total).
     var radialItems: [TriggerRadialWheelItem] {
         let userActions = Array(actions.prefix(CapsuleActionConfig.maxRadialUserActions))
         var items: [TriggerRadialWheelItem] = userActions.map { .action($0) }
@@ -409,7 +439,7 @@ final class TriggerCapsuleViewModel {
         return items
     }
 
-    /// Adaptive sector angular weights matching `radialItems` (`1.0` per user action, adaptive `1.0...1.85` for Smart).
+    /// Adaptive sector angular weights matching `radialItems` (`1.0` per user action, adaptive `1.0...1.85` for Smart/More).
     var radialSectorWeights: [Double] {
         radialItems.map { item in
             if item.isSmartSlot {
@@ -424,7 +454,7 @@ final class TriggerCapsuleViewModel {
         RadialSectorGeometry.sectors(for: radialSectorWeights)
     }
 
-    /// Center Hub Left-Click action (always direct Translate).
+    /// Center Hub Left-Click & Hover action (always direct Translate).
     var radialHubLeftAction: RadialHubActionInfo {
         RadialHubActionInfo(
             title: String(localized: "翻译"),
@@ -433,23 +463,103 @@ final class TriggerCapsuleViewModel {
         )
     }
 
-    /// Right-Click / Control-Click Smart action: detected contextual `smartResolution.primary` when available,
-    /// otherwise Smart Mode (`sparkles` + `"智能"`).
+    /// Right-Click / Control-Click preview action: jumps to the trailing Smart/More sector
+    /// and opens the click-locked `SmartMoreMenuView` (with `primary` as top entry when detected).
     var radialHubRightAction: RadialHubActionInfo {
         if let primary = smartResolution.primary {
             return RadialHubActionInfo(
                 title: primary.title,
-                subtitle: primary.subtitle,
+                subtitle: String(localized: "更多选项"),
                 iconSystemName: primary.iconSystemName,
                 swatch: primary.swatch,
                 isContextualSmart: true
             )
         }
         return RadialHubActionInfo(
-            title: String(localized: "智能"),
-            subtitle: String(localized: "智能模式"),
+            title: String(localized: "智能 · 更多"),
+            subtitle: smartResolution.moreItems.isEmpty
+                ? String(localized: "智能模式")
+                : String(localized: "\(smartResolution.moreItems.count) 项选项"),
             iconSystemName: "sparkles"
         )
+    }
+
+    /// Resolves the exact readout displayed inside the center orb for any `(hoveredHit, pressState)` pair:
+    /// - Dragging outside while holding -> `.cancel`
+    /// - Holding center left -> `"翻译"` + `"立即翻译"`
+    /// - Holding right/Control smart -> `"智能 · 更多"` (or `primary.title` + `"更多选项"`)
+    /// - Holding outer sector `i` -> sector `i`'s full icon/swatch + title + subtitle
+    /// - Idle + hovering `.centerHub` (including returning from any outer sector) -> `"翻译"`
+    /// - Idle + hovering `.sector(i)` -> sector `i`'s icon/swatch + title
+    /// - Idle + `.outside` -> resting brand mark
+    func radialHubReadout(
+        hoveredHit: RadialHitResult,
+        pressState: RadialWheelPressState
+    ) -> RadialHubReadout {
+        let items = radialItems
+        let leftAction = radialHubLeftAction
+        let rightAction = radialHubRightAction
+
+        switch pressState {
+        case .holdingCenterLeft(inside: false),
+             .holdingRightSmart(inside: false),
+             .holdingSector(_, inside: false):
+            return .cancel
+
+        case .holdingCenterLeft(inside: true):
+            return .action(
+                title: leftAction.title,
+                subtitle: leftAction.subtitle,
+                iconSystemName: leftAction.iconSystemName,
+                swatch: leftAction.swatch,
+                isSmartAccent: false
+            )
+
+        case .holdingRightSmart(inside: true):
+            return .action(
+                title: rightAction.title,
+                subtitle: rightAction.subtitle,
+                iconSystemName: rightAction.iconSystemName,
+                swatch: rightAction.swatch,
+                isSmartAccent: true
+            )
+
+        case let .holdingSector(idx, inside: true):
+            if items.indices.contains(idx) {
+                let item = items[idx]
+                return .action(
+                    title: item.hubTitle,
+                    subtitle: item.hubSubtitle,
+                    iconSystemName: item.iconSystemName,
+                    swatch: item.swatch,
+                    isSmartAccent: item.isSmartSlot
+                )
+            }
+            return .brandGlyph
+
+        case .idle:
+            switch hoveredHit {
+            case let .sector(idx) where items.indices.contains(idx):
+                let item = items[idx]
+                return .action(
+                    title: item.hubTitle,
+                    subtitle: nil,
+                    iconSystemName: item.iconSystemName,
+                    swatch: item.swatch,
+                    isSmartAccent: item.isSmartSlot && item.hasContextualSmartPrimary
+                )
+            case .centerHub:
+                return .action(
+                    title: leftAction.title,
+                    subtitle: nil,
+                    iconSystemName: leftAction.iconSystemName,
+                    swatch: nil,
+                    isSmartAccent: false
+                )
+            case .sector, .outside:
+                return .brandGlyph
+            }
+        }
     }
 
     var expandedVisualSize: CGSize {
@@ -492,7 +602,7 @@ final class TriggerCapsuleViewModel {
 final class RadialWheelInteractiveNSView: NSView {
     var sectors: [RadialSectorGeometry] = []
     var innerRadius: CGFloat = TriggerRadialWheelMetrics.innerRadius
-    var outerRadius: CGFloat = TriggerRadialWheelMetrics.outerRadius(forItemCount: 7, showLabels: true)
+    var outerRadius: CGFloat = TriggerRadialWheelMetrics.outerRadius(forItemCount: 8, showLabels: true)
     var centerHubRadius: CGFloat = TriggerRadialWheelMetrics.centerHubRadius
 
     var tooltipProvider: ((RadialHitResult) -> String?)?
@@ -543,7 +653,7 @@ final class RadialWheelInteractiveNSView: NSView {
     }
 
     func isPointInsideOuterWheel(_ localPoint: NSPoint) -> Bool {
-        let radius = outerRadius + 4.0
+        let radius = outerRadius + TriggerRadialWheelMetrics.hitOuterMargin
         guard radius > 0 else { return false }
         let dx = localPoint.x - bounds.midX
         let dy = localPoint.y - bounds.midY
@@ -569,7 +679,20 @@ final class RadialWheelInteractiveNSView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            cancelTracking()
+            activeTrackKind = nil
+            let hadPress = pressState != .idle
+            let hadHover = hoveredHit != .outside
+            pressState = .idle
+            hoveredHit = .outside
+            toolTip = nil
+            if hadPress || hadHover {
+                let notifyPress = hadPress ? onPressStateChanged : nil
+                let notifyHover = hadHover ? onHoverHitChanged : nil
+                Task { @MainActor in
+                    notifyPress?(.idle)
+                    notifyHover?(.outside)
+                }
+            }
         }
     }
 
@@ -1185,7 +1308,7 @@ struct TriggerCapsuleView: View {
         .help(String(localized: "更多快捷操作（悬停或点击展开）"))
     }
 
-    // MARK: - Radial Wheel Expanded Theme (转盘模式 V4 · 6+1 Adaptive Smart Sector & Unified Hold-to-Preview)
+    // MARK: - Radial Wheel Expanded Theme (转盘模式 V5 · 7+1 Merged Smart/More & Intrinsic Diffusing Bloom)
 
     private var expandedRadialWheel: some View {
         let items = viewModel.radialItems
@@ -1203,13 +1326,6 @@ struct TriggerCapsuleView: View {
         let backdropMaterial: NSVisualEffectView.Material = isPreview ? .popover : .hudWindow
         let backdropBlending: NSVisualEffectView.BlendingMode = isPreview ? .withinWindow : .behindWindow
 
-        let hoveredItem: TriggerRadialWheelItem? = {
-            if case let .sector(idx) = hoveredRadialHit, items.indices.contains(idx) {
-                return items[idx]
-            }
-            return nil
-        }()
-
         let specularRimGradient = LinearGradient(
             stops: [
                 .init(color: Color.white.opacity(0.92), location: 0.0),
@@ -1221,12 +1337,15 @@ struct TriggerCapsuleView: View {
         )
 
         let inkPrimary = LightThemeTokens.textPrimaryToken.color()
+        let inkSecondary = LightThemeTokens.textSecondaryToken.color()
         let cobaltInk = LightThemeTokens.activePillTextToken.color()
-        let cobaltBorder = LightThemeTokens.activePillBorderToken.color(opacity: 0.88)
-        let smartIndigoBorder = Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.82)
+        let pinnedCobalt = LightThemeTokens.pinnedAccentToken.color()
+        let cobaltInnerRim = LightThemeTokens.activePillBorderToken.color(opacity: 0.62)
+        let smartRestRim = LightThemeTokens.activePillBorderToken.color(opacity: 0.55)
+        let smartIndigoRim = Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.72)
         let rightAction = viewModel.radialHubRightAction
         let hubTooltip = String(
-            localized: "左键长按/点击：翻译 · 右键长按/点击：\(rightAction.title)（移开松手取消）"
+            localized: "左键点击：翻译 · 右键跳转：\(rightAction.title)（长按预览，移开松手取消）"
         )
 
         return ZStack {
@@ -1268,7 +1387,7 @@ struct TriggerCapsuleView: View {
                     value: radialSectorsRevealed
                 )
 
-            // Delicate frosted-glass radial dividers between sectors
+            // Delicate frosted-glass radial dividers between sectors (always stationary, zero border squeeze)
             if sectors.count > 1 {
                 radialGlassDividers(
                     sectors: sectors,
@@ -1285,14 +1404,14 @@ struct TriggerCapsuleView: View {
                 )
             }
 
-            // Layer 3: Per-Sector Glass Wedge, Hover/Press Illumination & Dual-Ring Icon + Label
+            // Layer 3: Per-Sector Stationary Glass Wedge with Intrinsic Diffusing Radial Bloom & Dual-Ring Icon + Label
             ForEach(sectors, id: \.index) { sector in
                 let item = items[sector.index]
                 let isSectorHeldInside = wheelPressState == .holdingSector(index: sector.index, inside: true)
                 let isRightSmartHeldInside = item.isSmartSlot && wheelPressState == .holdingRightSmart(inside: true)
                 let isPressedInside = isSectorHeldInside || isRightSmartHeldInside
                 let isHovered = !wheelPressState.isHolding && hoveredRadialHit == .sector(sector.index)
-                let isSmartMenuActive = item.isSmartSlot && viewModel.isMoreMenuOpen
+                let isSmartMenuActive = item.isSmartSlot && (viewModel.isMoreMenuOpen || viewModel.isRadialSmartFocused)
                 let isHighlighted = isPressedInside || isHovered || isSmartMenuActive
                 let isRevealed = reduceMotion || radialSectorsRevealed
                 let enterAnimation: Animation? = reduceMotion
@@ -1306,6 +1425,18 @@ struct TriggerCapsuleView: View {
                     innerRadius: innerRadius,
                     outerRadius: outerRadius,
                     gapWidth: items.count > 1 ? 0.8 : 0
+                )
+
+                // Inner-mid bloom anchor inside this sector so highlight emanates organically from within the glass
+                let bloomRadius = innerRadius + (outerRadius - innerRadius) * 0.34
+                let bloomPoint = RadialSectorGeometry.labelPoint(
+                    center: center,
+                    midDegrees: sector.midDegrees,
+                    radius: bloomRadius
+                )
+                let bloomAnchor = UnitPoint(
+                    x: bloomPoint.x / visualSize.width,
+                    y: bloomPoint.y / visualSize.height
                 )
 
                 let smartLayout: TriggerRadialWheelMetrics.SmartSectorContentLayout? = item.isSmartSlot
@@ -1353,112 +1484,141 @@ struct TriggerCapsuleView: View {
                 let sectorLabelMaxWidth: CGFloat = smartLayout?.maxLabelWidth ?? regularMaxLabelWidth
 
                 let foregroundColor: Color = {
-                    if isHighlighted || item.isSmartSlot {
+                    if isHighlighted || item.hasContextualSmartPrimary {
                         return cobaltInk
+                    }
+                    if item.isSmartSlot {
+                        return inkSecondary
                     }
                     return inkPrimary
                 }()
 
-                let sectorScale: CGFloat = if isPressedInside {
-                    0.988
-                } else if isHighlighted {
-                    1.028
-                } else {
-                    1.0
-                }
-
                 ZStack {
-                    if isPressedInside {
+                    // Clipped intrinsic sector glass surface (never bleeds outside wedge, never scales or squeezes dividers)
+                    ZStack {
+                        // Resting glass surface tint
+                        if item.isSmartSlot && item.hasContextualSmartPrimary {
+                            // Luminous translucent indigo-cobalt pearl tint for active contextual Smart detection
+                            visualShape
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.15),
+                                            Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.09),
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            visualShape
+                                .stroke(smartRestRim, lineWidth: 1.0)
+                        } else if item.isSmartSlot {
+                            // Calm cool-slate pearl tint gently distinguishing trailing "更多"
+                            visualShape
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color(red: 0.38, green: 0.46, blue: 0.58).opacity(0.075),
+                                            Color(red: 0.50, green: 0.58, blue: 0.68).opacity(0.035),
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        } else {
+                            visualShape
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(0.14),
+                                            Color.clear,
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                        }
+
+                        // Intrinsic diffusing radial bloom emanating outward inside the clipped wedge
                         visualShape
                             .fill(
                                 RadialGradient(
-                                    colors: item.isSmartSlot
+                                    stops: item.isSmartSlot
                                         ? [
-                                            Color(red: 0.310, green: 0.275, blue: 0.898).opacity(0.24),
-                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.14),
+                                            .init(
+                                                color: Color(red: 0.145, green: 0.388, blue: 0.922)
+                                                    .opacity(isPressedInside ? 0.34 : 0.28),
+                                                location: 0.0
+                                            ),
+                                            .init(
+                                                color: Color(red: 0.388, green: 0.400, blue: 0.945)
+                                                    .opacity(isPressedInside ? 0.21 : 0.16),
+                                                location: 0.55
+                                            ),
+                                            .init(
+                                                color: Color(red: 0.388, green: 0.400, blue: 0.945)
+                                                    .opacity(isPressedInside ? 0.12 : 0.09),
+                                                location: 1.0
+                                            ),
                                         ]
                                         : [
-                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.26),
-                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.14),
+                                            .init(
+                                                color: Color(red: 0.145, green: 0.388, blue: 0.922)
+                                                    .opacity(isPressedInside ? 0.28 : 0.22),
+                                                location: 0.0
+                                            ),
+                                            .init(
+                                                color: Color(red: 0.145, green: 0.388, blue: 0.922)
+                                                    .opacity(isPressedInside ? 0.17 : 0.13),
+                                                location: 0.55
+                                            ),
+                                            .init(
+                                                color: Color(red: 0.231, green: 0.510, blue: 0.965)
+                                                    .opacity(isPressedInside ? 0.10 : 0.07),
+                                                location: 1.0
+                                            ),
                                         ],
-                                    center: .center,
-                                    startRadius: innerRadius,
-                                    endRadius: outerRadius
+                                    center: bloomAnchor,
+                                    startRadius: 2,
+                                    endRadius: isHighlighted ? (outerRadius - innerRadius) * 1.15 : 8
                                 )
                             )
+                            .opacity(isHighlighted ? 1.0 : 0.0)
+
+                        // Delicate luminous inner rim strictly clipped inside the wedge (zero outward border shift)
                         visualShape
-                            .stroke(item.isSmartSlot ? smartIndigoBorder : cobaltBorder, lineWidth: 1.45)
-                    } else if isHighlighted {
-                        visualShape
-                            .fill(
-                                RadialGradient(
-                                    colors: [
-                                        Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.20),
-                                        Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.10),
-                                    ],
-                                    center: .center,
-                                    startRadius: innerRadius,
-                                    endRadius: outerRadius
-                                )
+                            .stroke(
+                                item.isSmartSlot ? smartIndigoRim : cobaltInnerRim,
+                                lineWidth: 1.1
                             )
-                        visualShape
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(0.35),
-                                        Color.clear,
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
+                            .opacity(isHighlighted ? 1.0 : 0.0)
+                    }
+                    .clipShape(visualShape)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isHighlighted)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isPressedInside)
+
+                    // Delicate glowing live-detection dot perched cleanly on the Smart icon shoulder (zero overlap)
+                    if item.isSmartSlot && item.hasContextualSmartPrimary, let smartLayout {
+                        Circle()
+                            .fill(pinnedCobalt)
+                            .frame(
+                                width: TriggerRadialWheelMetrics.smartIndicatorDotDiameter,
+                                height: TriggerRadialWheelMetrics.smartIndicatorDotDiameter
                             )
-                        visualShape
-                            .stroke(cobaltBorder, lineWidth: 1.25)
-                    } else if item.isSmartSlot {
-                        // Subtle translucent cobalt-pearl glass tint at rest distinguishing the adaptive Smart sector
-                        visualShape
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.085),
-                                        Color(red: 0.310, green: 0.275, blue: 0.898).opacity(0.045),
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                        visualShape
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(0.22),
-                                        Color.clear,
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                    } else {
-                        visualShape
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(0.14),
-                                        Color.clear,
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
+                            .shadow(color: pinnedCobalt.opacity(0.55), radius: 2.5, x: 0, y: 0)
+                            .position(smartLayout.indicatorDotPoint)
                     }
 
-                    // Icon or color swatch
+                    // Icon or color swatch (subtle tactile lift while sector shell stays 100% stationary)
                     radialSectorIcon(
                         for: item,
                         isHighlighted: isHighlighted,
                         showLabels: showLabels
                     )
                     .foregroundStyle(foregroundColor)
+                    .scaleEffect(isPressedInside ? 0.95 : (isHighlighted ? 1.08 : 1.0))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHighlighted)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isPressedInside)
                     .position(iconPoint)
 
                     // Upright 1-line text label (when enabled)
@@ -1466,32 +1626,24 @@ struct TriggerCapsuleView: View {
                         Text(item.shortTitle)
                             .font(.system(
                                 size: 9.5,
-                                weight: (isHighlighted || item.isSmartSlot) ? .semibold : .medium
+                                weight: (isHighlighted || item.hasContextualSmartPrimary) ? .semibold : .medium
                             ))
                             .foregroundStyle(foregroundColor)
                             .lineLimit(1)
                             .minimumScaleFactor(0.80)
                             .truncationMode(.tail)
                             .frame(maxWidth: sectorLabelMaxWidth)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHighlighted)
                             .position(textPoint)
                     }
                 }
                 .frame(width: visualSize.width, height: visualSize.height)
                 .allowsHitTesting(false)
-                .scaleEffect(sectorScale, anchor: .center)
-                .shadow(
-                    color: isHighlighted ? Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.22) : .clear,
-                    radius: isHighlighted ? 5 : 0,
-                    x: 0,
-                    y: isHighlighted ? 1 : 0
-                )
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: isHighlighted)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: isPressedInside)
                 .scaleEffect(isRevealed ? 1.0 : 0.80, anchor: .center)
                 .rotationEffect(.degrees(isRevealed ? 0 : -10), anchor: .center)
                 .opacity(isRevealed ? 1.0 : 0.0)
                 .animation(enterAnimation, value: radialSectorsRevealed)
-                .zIndex(isHighlighted ? 3 : 1)
+                .zIndex(1)
             }
 
             // Layer 4: Outer & Inner Optical Specular Glass Rims + Razor-Sharp Hairline Contour
@@ -1520,9 +1672,6 @@ struct TriggerCapsuleView: View {
 
             // Raised Floating Glass Center Orb (pure visual; interaction driven by unified overlay at zIndex 10)
             radialCenterHub(
-                items: items,
-                hoveredItem: hoveredItem,
-                isHubHovered: hoveredRadialHit == .centerHub,
                 centerHubRadius: centerHubRadius,
                 backdropMaterial: backdropMaterial,
                 backdropBlending: backdropBlending
@@ -1584,7 +1733,7 @@ struct TriggerCapsuleView: View {
                     if let onHubRightClick {
                         onHubRightClick()
                     } else {
-                        onPrimaryClick()
+                        onToggleMoreMenu()
                     }
                 },
                 onSectorClick: { idx in
@@ -1658,43 +1807,30 @@ struct TriggerCapsuleView: View {
             Image(systemName: item.iconSystemName)
                 .font(.system(
                     size: showLabels ? 13.5 : 15.5,
-                    weight: (isHighlighted || item.isSmartSlot) ? .semibold : .medium
+                    weight: (isHighlighted || item.hasContextualSmartPrimary) ? .semibold : .medium
                 ))
         }
     }
 
     private func radialCenterHub(
-        items: [TriggerRadialWheelItem],
-        hoveredItem: TriggerRadialWheelItem?,
-        isHubHovered: Bool,
         centerHubRadius: CGFloat,
         backdropMaterial: NSVisualEffectView.Material,
         backdropBlending: NSVisualEffectView.BlendingMode
     ) -> some View {
         let hubDiameter = centerHubRadius * 2
-        let leftAction = viewModel.radialHubLeftAction
-        let rightAction = viewModel.radialHubRightAction
-        let isDirectHubHover = !wheelPressState.isHolding && isHubHovered && hoveredItem == nil
+        let readout = viewModel.radialHubReadout(
+            hoveredHit: hoveredRadialHit,
+            pressState: wheelPressState
+        )
+        let isDirectHubHover = !wheelPressState.isHolding && hoveredRadialHit == .centerHub
+        let isAnyHover = !wheelPressState.isHolding && hoveredRadialHit != .outside
 
-        let heldSectorItem: TriggerRadialWheelItem? = {
-            if case let .holdingSector(idx, inside: true) = wheelPressState, items.indices.contains(idx) {
-                return items[idx]
-            }
-            return nil
-        }()
-
-        let isCancelledHold: Bool = switch wheelPressState {
-        case .holdingCenterLeft(inside: false),
-             .holdingRightSmart(inside: false),
-             .holdingSector(_, inside: false):
-            true
-        case .idle, .holdingCenterLeft(inside: true), .holdingRightSmart(inside: true), .holdingSector(_, inside: true):
-            false
-        }
-
+        let isCancelledHold: Bool = (readout == .cancel)
         let isSmartActiveHold: Bool = {
-            if case .holdingRightSmart(inside: true) = wheelPressState { return true }
-            if let heldSectorItem, heldSectorItem.isSmartSlot { return true }
+            guard wheelPressState.isHolding else { return false }
+            if case let .action(_, _, _, _, isSmart) = readout {
+                return isSmart
+            }
             return false
         }()
 
@@ -1719,21 +1855,19 @@ struct TriggerCapsuleView: View {
             if isSmartActiveHold {
                 return Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.85)
             }
-            switch wheelPressState {
-            case .holdingCenterLeft(inside: true), .holdingSector(_, inside: true):
+            if wheelPressState.isHolding {
                 return LightThemeTokens.activePillBorderToken.color(opacity: 0.95)
-            default:
-                if isDirectHubHover || hoveredItem != nil {
-                    return LightThemeTokens.activePillBorderToken.color(opacity: 0.85)
-                }
-                return Color.black.opacity(0.10)
             }
+            if isAnyHover {
+                return LightThemeTokens.activePillBorderToken.color(opacity: 0.85)
+            }
+            return Color.black.opacity(0.10)
         }()
 
         let hubOuterBorderWidth: CGFloat = {
             if isCancelledHold { return 1.0 }
             if wheelPressState.isHolding { return 1.35 }
-            return (isDirectHubHover || hoveredItem != nil) ? 1.15 : 0.75
+            return isAnyHover ? 1.15 : 0.75
         }()
 
         return ZStack(alignment: .topTrailing) {
@@ -1800,7 +1934,7 @@ struct TriggerCapsuleView: View {
                         )
                 } else if isDirectHubHover {
                     Circle()
-                        .fill(Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.08))
+                        .fill(Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.10))
                 }
 
                 // Directional white specular rim + crisp hairline contour
@@ -1819,65 +1953,46 @@ struct TriggerCapsuleView: View {
                 Circle()
                     .stroke(hubOuterBorderColor, lineWidth: hubOuterBorderWidth)
 
-                // Center readout morphing smoothly across hold / cancel / hover / idle states
-                if isCancelledHold {
-                    VStack(spacing: 1) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(String(localized: "取消"))
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.68)
-                            .frame(maxWidth: hubDiameter - 12)
+                // Center readout with smooth cross-fade + subtle scale transition across center/sector/hold states
+                ZStack {
+                    switch readout {
+                    case .cancel:
+                        VStack(spacing: 1) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(String(localized: "取消"))
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.68)
+                                .frame(maxWidth: hubDiameter - 12)
+                        }
+                        .foregroundStyle(mutedInk)
+
+                    case let .action(title, subtitle, iconSystemName, swatch, isSmartAccent):
+                        hubReadout(
+                            iconSystemName: iconSystemName,
+                            swatch: swatch,
+                            title: title,
+                            subtitle: subtitle,
+                            hubDiameter: hubDiameter,
+                            tint: isSmartAccent ? smartIndigoInk : cobaltInk
+                        )
+
+                    case .brandGlyph:
+                        MoePeekPlusBrandGlyph(size: 19, tint: pinnedCobalt)
                     }
-                    .foregroundStyle(mutedInk)
-                } else if case .holdingCenterLeft(inside: true) = wheelPressState {
-                    hubReadout(
-                        iconSystemName: leftAction.iconSystemName,
-                        swatch: leftAction.swatch,
-                        title: leftAction.title,
-                        subtitle: leftAction.subtitle,
-                        hubDiameter: hubDiameter,
-                        tint: cobaltInk
-                    )
-                } else if case .holdingRightSmart(inside: true) = wheelPressState {
-                    hubReadout(
-                        iconSystemName: rightAction.iconSystemName,
-                        swatch: rightAction.swatch,
-                        title: rightAction.title,
-                        subtitle: rightAction.subtitle,
-                        hubDiameter: hubDiameter,
-                        tint: smartIndigoInk
-                    )
-                } else if let heldSectorItem {
-                    hubReadout(
-                        iconSystemName: heldSectorItem.iconSystemName,
-                        swatch: heldSectorItem.swatch,
-                        title: heldSectorItem.hubTitle,
-                        subtitle: heldSectorItem.hubSubtitle,
-                        hubDiameter: hubDiameter,
-                        tint: heldSectorItem.isSmartSlot ? smartIndigoInk : cobaltInk
-                    )
-                } else if let hoveredItem {
-                    hubReadout(
-                        iconSystemName: hoveredItem.iconSystemName,
-                        swatch: hoveredItem.swatch,
-                        title: hoveredItem.hubTitle,
-                        subtitle: nil,
-                        hubDiameter: hubDiameter,
-                        tint: cobaltInk
-                    )
-                } else {
-                    MoePeekPlusBrandGlyph(size: 19, tint: pinnedCobalt)
                 }
+                .id(readout.transitionID)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: readout.transitionID)
             }
             .frame(width: hubDiameter, height: hubDiameter)
             .scaleEffect(hubScale)
             .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: isDirectHubHover)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: wheelPressState)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isAnyHover)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: wheelPressState)
 
-            if wheelPressState == .idle, hoveredItem == nil, viewModel.smartResolution.hasContextualPrimary {
+            if readout == .brandGlyph, viewModel.smartResolution.hasContextualPrimary {
                 Circle()
                     .fill(pinnedCobalt)
                     .frame(width: 7, height: 7)
@@ -1952,9 +2067,11 @@ struct TriggerCapsuleView: View {
             case .searchInBrowser:
                 onSearchInBrowser()
             }
-        case let .smartSlot(primary, _):
+        case let .smartSlot(primary, moreCount):
             if let primary {
                 onSmartAction(primary)
+            } else if moreCount > 0 {
+                onToggleMoreMenu()
             } else {
                 onPrimaryClick()
             }

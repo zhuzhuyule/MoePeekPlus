@@ -244,7 +244,7 @@ struct CapsuleCustomizationView: View {
 
             if triggerVisualTheme == .radialWheel {
                 HStack(spacing: 10) {
-                    Text(String(localized: "中心球：左键翻译 · 右键智能直达；长按任意扇区或中心球预览，移开松手取消；外圈最多 6 格自选 + 固定 1 格自适应「智能」。"))
+                    Text(String(localized: "中心球：悬停/左键翻译 · 右键跳转智能/更多并展开选项；外圈最多 7 格自选 + 固定 1 格自适应「智能/更多」（上限 8 项）。"))
                         .font(.system(size: 11))
                         .foregroundStyle(LightThemeTokens.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -475,23 +475,7 @@ struct CapsuleCustomizationView: View {
                 )
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(LightThemeTokens.textPrimary)
-
-                if triggerVisualTheme == .radialWheel {
-                    Text(
-                        String(
-                            localized: "已启用 \(enabledCount)/\(CapsuleActionConfig.maxRadialUserActions)（+ 固定 1 格智能 = 共 \(enabledCount + 1) 格）"
-                        )
-                    )
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(LightThemeTokens.activePillText)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(LightThemeTokens.activePillBackground, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 0.75)
-                    )
-                }
+                .lineLimit(1)
 
                 Spacer()
 
@@ -504,14 +488,37 @@ struct CapsuleCustomizationView: View {
                 .controlSize(.small)
             }
 
-            if isRadialCapReached {
-                HStack(spacing: 5) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 11, weight: .medium))
-                    Text(String(localized: "转盘自选区上限 6 格，取消任一项即可替换"))
-                        .font(.system(size: 11))
+            if triggerVisualTheme == .radialWheel {
+                HStack(spacing: 8) {
+                    Text(
+                        String(
+                            localized: "已启用 \(enabledCount)/\(CapsuleActionConfig.maxRadialUserActions)（+ 固定 1 格智能/更多 = 共 \(enabledCount + 1) 格，上限 8 项）"
+                        )
+                    )
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(LightThemeTokens.activePillBackground, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 0.75)
+                    )
+
+                    if isRadialCapReached {
+                        HStack(spacing: 4) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 11, weight: .medium))
+                            Text(String(localized: "转盘自选区上限 7 格，取消任一项即可替换"))
+                                .font(.system(size: 11))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                    }
+
+                    Spacer(minLength: 0)
                 }
-                .foregroundStyle(LightThemeTokens.textSecondary)
             }
 
             VStack(spacing: 0) {
@@ -609,7 +616,7 @@ struct CapsuleCustomizationView: View {
                             .foregroundStyle(LightThemeTokens.activePillText)
                             .frame(width: 18)
 
-                        Text(String(localized: "智能（动态自适应扇区）"))
+                        Text(String(localized: "智能 / 更多（动态自适应扇区）"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(LightThemeTokens.textPrimary)
 
