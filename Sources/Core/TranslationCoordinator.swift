@@ -169,6 +169,9 @@ final class TranslationCoordinator {
     private(set) var askTier: ModelTier = .fast
     private(set) var isLookupMode: Bool = false
     private(set) var lookupTier: ModelTier = .fast
+    /// Lightweight plain-text temporary scratchpad mode (never persisted to disk or history).
+    private(set) var isTempEditorMode: Bool = false
+    var tempEditorText: String = ""
     private var translateFallbackNotice: String?
     private var explainFallbackNotice: String?
     private var askFallbackNotice: String?
@@ -1035,7 +1038,70 @@ final class TranslationCoordinator {
         activeAction = .translate
         isSourceCollapsed = false
         isLookupMode = false
+        isTempEditorMode = false
+        tempEditorText = ""
         phase = .active
+    }
+
+    // MARK: - Lightweight Temporary Editor Mode (Popup Scratchpad)
+
+    /// Opens the popup in lightweight plain-text temporary edit mode pre-filled with `initialText`.
+    /// Never writes to `ActionHistoryStore` or disk; closing/exiting clears all temporary state.
+    func prepareTempEditorMode(initialText: String) {
+        invalidatePendingAction()
+        cancelAll()
+        cancelActionTasks()
+        clearCopyFeedback()
+        releaseScreenshotContext()
+        canReplaceSelection = false
+        sessionCache.removeAll()
+        globalError = nil
+        sourceText = ""
+        microDataItems = []
+        detectedBarcodes = []
+        smartDecision = nil
+        sourceAttachments = [:]
+        detectedLanguage = nil
+        providerStates = [:]
+        detectionResult = nil
+        activeSlots = []
+        resetActionSlotStates()
+        activeAction = .translate
+        isSourceCollapsed = false
+        isLookupMode = false
+        isTempEditorMode = true
+        tempEditorText = initialText
+        phase = .active
+    }
+
+    /// Clears temporary scratchpad state cleanly.
+    func exitTempEditorMode() {
+        isTempEditorMode = false
+        tempEditorText = ""
+    }
+
+    /// Copies the current temporary scratchpad text to the pasteboard (suppressing clipboard self-trigger).
+    @discardableResult
+    func copyTempEditorText() -> String? {
+        let value = tempEditorText
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        ClipboardWriteCoordinator.suppressNextChange(matching: value)
+        ocrPasteboard.clearContents()
+        ocrPasteboard.setString(value, forType: .string)
+        return value
+    }
+
+    /// Hands the edited temporary draft into regular translation mode, exiting temp edit mode.
+    @discardableResult
+    func handoffTempEditorToTranslate() -> Bool {
+        let draft = tempEditorText.trimmingCharacters(in: .whitespacesAndNewlines)
+        isTempEditorMode = false
+        tempEditorText = ""
+        guard !draft.isEmpty else { return false }
+        isLookupMode = false
+        canReplaceSelection = false
+        translate(draft)
+        return true
     }
 
     // MARK: - Phase 2.5 Lightweight Lookup Mode (`输入查词`)
@@ -1786,6 +1852,8 @@ final class TranslationCoordinator {
         sourceAttachments = [:]
         activeAction = slot
         isSourceCollapsed = false
+        isTempEditorMode = false
+        tempEditorText = ""
         phase = .active
     }
 
@@ -1845,6 +1913,8 @@ final class TranslationCoordinator {
         }
         activePromptStyle = promptStyle
         sourceAttachments = attachments
+        isTempEditorMode = false
+        tempEditorText = ""
         activeAction = .translate
 
         let forcedSource = Defaults[.sourceLanguage]
@@ -2019,6 +2089,8 @@ final class TranslationCoordinator {
         microDataItems = []
         detectedBarcodes = []
         isLookupMode = false
+        isTempEditorMode = false
+        tempEditorText = ""
         isPinned = false
     }
 

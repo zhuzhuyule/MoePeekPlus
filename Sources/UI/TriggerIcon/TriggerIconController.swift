@@ -79,6 +79,8 @@ final class TriggerIconController: NSObject {
     var onStyledExplainRequested: ((_ style: SmartPromptStyle, _ selectedText: String) -> Void)?
     /// Invoked when a built-in or user custom AI Prompt action is selected from「更多」.
     var onCustomPromptRequested: ((_ title: String, _ instruction: String, _ selectedText: String) -> Void)?
+    /// Invoked when「临时编辑」is selected from「更多」to open the popup lightweight scratchpad.
+    var onTempEditorRequested: ((String) -> Void)?
     /// Optional testing/override hook for QR code presentation.
     var onQRCodeRequested: ((_ payload: String, _ subtitle: String) -> Void)?
     /// Legacy translate-only callback kept for backward compatibility.
@@ -847,6 +849,9 @@ final class TriggerIconController: NSObject {
 
         case let .runCustomPrompt(title, instruction):
             onCustomPromptRequested?(title, instruction, text)
+
+        case .openTempEditor:
+            onTempEditorRequested?(text)
         }
 
         onDismissed?()

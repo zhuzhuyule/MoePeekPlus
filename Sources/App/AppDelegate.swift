@@ -86,6 +86,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // never launches Tier 1 ACP sessions on startup).
         ACPDiscoveryCoordinator.shared.triggerBackgroundDiscoveryIfNeeded()
 
+        // Non-blocking once-per-day background exchange rate refresh (never blocks startup or detection).
+        ExchangeRateStore.shared.triggerBackgroundRefreshIfNeeded()
+
         ClipboardWriteCoordinator.register(clipboardMonitorService)
         setupMainMenu()
         setupStatusBar()
@@ -599,6 +602,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.coordinator.triggerCustomPromptAction(title: title, instruction: instruction, text: text)
                 if case .idle = self.coordinator.phase { return }
                 self.panelController.showAtCursor()
+            }
+        }
+
+        triggerIconController.onTempEditorRequested = { [weak self] text in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.cancelSmartTranslationAndWait()
+                self.coordinator.prepareTempEditorMode(initialText: text)
+                self.panelController.showTempEditorAtCursor()
             }
         }
 

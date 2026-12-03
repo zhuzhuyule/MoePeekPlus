@@ -92,6 +92,50 @@ final class PopupPanelController {
         }
     }
 
+    /// Presents the popup panel near the cursor in lightweight temporary editor mode and activates
+    /// the scratchpad text view so the user can edit immediately with full `⌘Z`/`⇧⌘Z` and IME support.
+    func showTempEditorAtCursor() {
+        let scratchSize = CGSize(
+            width: max(CGFloat(Defaults[.popupDefaultWidth]), 440),
+            height: max(CGFloat(Defaults[.popupDefaultHeight]), 340)
+        )
+        let initialSize = setupPanel(overrideSize: scratchSize)
+        guard let panel else { return }
+        panel.configureMinimumSize(forLookupMode: false)
+
+        let frame: NSRect
+        if let origin = restoredOrigin(for: initialSize) {
+            frame = NSRect(origin: origin, size: initialSize)
+        } else {
+            let cursorPos = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first(where: { $0.frame.contains(cursorPos) })
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+            if let screen {
+                frame = PopupPositioning.panelFrame(
+                    contentSize: initialSize,
+                    cursor: cursorPos,
+                    screen: screen
+                )
+            } else {
+                frame = NSRect(origin: NSPoint(x: 200, y: 200), size: initialSize)
+            }
+        }
+
+        panel.suppressNextMoveSave += 1
+        panel.setFrame(frame, display: !suppressWindowOrdering)
+        if suppressWindowOrdering {
+            isHeadlessVisible = true
+            panel.contentView?.layoutSubtreeIfNeeded()
+        } else {
+            previouslyActiveApp = NSWorkspace.shared.frontmostApplication
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+            panel.focusTempEditorInput()
+            startDismissMonitor()
+        }
+    }
+
     /// Present the lightweight Lookup (`输入查词`) popup centered on screen with 440pt width
     /// and compact 132pt empty height (or active result height when pre-populated via URL/CLI).
     func showLookupAtScreenCenter() {
@@ -329,7 +373,8 @@ final class PopupPanelController {
     }
 
     private func resizeForResultContent() {
-        guard let panel, isVisible, !panel.isUserResizing,
+        guard !coordinator.isTempEditorMode,
+              let panel, isVisible, !panel.isUserResizing,
               panel.manualResizeGeneration != coordinator.translationGeneration,
               let resultContentHeight = resultLayout.contentHeight,
               let resultViewportHeight = resultLayout.viewportHeight,
@@ -434,6 +479,26 @@ final class PopupPanelController {
     }
 
     private func handlePopupShortcut(_ shortcut: PopupPanelShortcut) -> Bool {
+        if coordinator.isTempEditorMode {
+            switch shortcut {
+            case .copyAndClose:
+                if coordinator.copyTempEditorText() != nil {
+                    copyToastController.show(message: String(localized: "已复制"))
+                    dismiss()
+                    return true
+                }
+                return false
+            case .togglePin:
+                coordinator.isPinned.toggle()
+                return true
+            case .focusLookupInput:
+                panel?.focusTempEditorInput()
+                return true
+            default:
+                return false
+            }
+        }
+
         switch shortcut {
         case let .selectSlot(slot):
             coordinator.selectAction(slot)

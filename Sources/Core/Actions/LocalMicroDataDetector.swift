@@ -10,6 +10,7 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
     case filePath(raw: String, expandedPath: String)
     case currency(raw: String, sourceCurrency: String, targetCurrency: String, convertedDisplay: String)
     case unitConversion(raw: String, convertedDisplay: String)
+    case mathResult(expression: String, formattedResult: String)
     case jwtToken(summary: String, formattedJSON: String)
     case cronExpression(raw: String, humanReadable: String)
 
@@ -21,6 +22,7 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case let .filePath(raw, _): "path:\(raw)"
         case let .currency(raw, _, _, _): "fx:\(raw)"
         case let .unitConversion(raw, _): "unit:\(raw)"
+        case let .mathResult(expression, _): "math:\(expression)"
         case let .jwtToken(summary, _): "jwt:\(summary)"
         case let .cronExpression(raw, _): "cron:\(raw)"
         }
@@ -34,6 +36,7 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case .filePath: "路径"
         case .currency: "汇率"
         case .unitConversion: "换算"
+        case .mathResult: "算式"
         case .jwtToken: "JWT"
         case .cronExpression: "Cron"
         }
@@ -47,6 +50,7 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case let .filePath(raw, _): raw
         case let .currency(raw, _, _, converted): "\(raw) ≈ \(converted)"
         case let .unitConversion(raw, converted): "\(raw) ≈ \(converted)"
+        case let .mathResult(expression, formatted): "\(expression) = \(formatted)"
         case let .jwtToken(summary, _): summary
         case let .cronExpression(_, readable): readable
         }
@@ -60,6 +64,7 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case let .filePath(_, expanded): expanded
         case let .currency(_, _, _, converted): converted
         case let .unitConversion(_, converted): converted
+        case let .mathResult(_, formatted): formatted
         case let .jwtToken(_, formattedJSON): formattedJSON
         case let .cronExpression(_, readable): readable
         }
@@ -73,6 +78,7 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case .filePath: "folder"
         case .currency: "yensign.circle"
         case .unitConversion: "ruler"
+        case .mathResult: "equal.circle"
         case .jwtToken: "key.viewfinder"
         case .cronExpression: "calendar.badge.clock"
         }
@@ -180,7 +186,11 @@ enum LocalMicroDataDetector {
         pattern: #"(?<![0-9A-Za-z:])((?:~/|/(?:Users|Applications|Library|System|Volumes|opt|etc|var|tmp|usr|private|home)/)[^\s<>\"'\)\]]+)"#
     )
 
-    static func detect(in text: String, maxItems: Int = 4) -> [LocalMicroDataItem] {
+    static func detect(
+        in text: String,
+        maxItems: Int = 4,
+        rateStore: ExchangeRateStore = .shared
+    ) -> [LocalMicroDataItem] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, maxItems > 0 else { return [] }
 
@@ -273,19 +283,31 @@ enum LocalMicroDataDetector {
             appendUnique(.cronExpression(raw: trimmed, humanReadable: readableCron))
         }
 
-        // 7. Currency / FX conversion (offline reference rates)
-        if results.count < maxItems, let fx = detectCurrencyConversion(in: trimmed) {
-            appendUnique(
-                .currency(
-                    raw: fx.raw,
-                    sourceCurrency: fx.sourceCurrency,
-                    targetCurrency: fx.targetCurrency,
-                    convertedDisplay: fx.convertedDisplay
-                )
-            )
+        // 7. Inline arithmetic expression (zero-latency pure Swift evaluator)
+        if results.count < maxItems, let math = evaluateSimpleMath(trimmed) {
+            appendUnique(.mathResult(expression: math.expression, formattedResult: math.formattedResult))
         }
 
-        // 8. Common Unit conversion (°F↔°C, in/ft/mi/lb/oz/gal)
+        // 8. Currency / FX conversion (all non-overlapping prices, up to remaining slots, <1ms snapshot read)
+        if results.count < maxItems {
+            let fxList = detectCurrencyConversions(
+                in: trimmed,
+                maxCount: maxItems - results.count,
+                rateStore: rateStore
+            )
+            for fx in fxList {
+                appendUnique(
+                    .currency(
+                        raw: fx.raw,
+                        sourceCurrency: fx.sourceCurrency,
+                        targetCurrency: fx.targetCurrency,
+                        convertedDisplay: fx.convertedDisplay
+                    )
+                )
+            }
+        }
+
+        // 9. Common Unit conversion (°F↔°C, in/ft/mi/lb/oz/gal)
         if results.count < maxItems, let unit = detectUnitConversion(in: trimmed) {
             appendUnique(.unitConversion(raw: unit.raw, convertedDisplay: unit.convertedDisplay))
         }
@@ -800,132 +822,566 @@ enum LocalMicroDataDetector {
         let expirationNote: String?
     }
 
-    /// Reference CNY rates for zero-latency offline conversion (1 unit of currency → CNY).
-    static let referenceCNYRates: [String: Double] = [
-        "USD": 7.24,
-        "EUR": 7.86,
-        "GBP": 9.18,
-        "JPY": 0.0485,
-        "HKD": 0.93,
-        "TWD": 0.224,
-        "KRW": 0.0052,
-        "SGD": 5.40,
-        "AUD": 4.72,
-        "CAD": 5.18,
-        "CHF": 8.20,
-        "CNY": 1.0,
-        "RMB": 1.0,
+    /// Reference CNY rates for zero-latency offline conversion (1 unit of currency → CNY),
+    /// derived directly from `ExchangeRateStore.fallbackRates` covering all 35 FxPeek currencies + RMB.
+    static let referenceCNYRates: [String: Double] = {
+        let cnyPerUSD = ExchangeRateStore.fallbackRates["CNY"] ?? 7.24
+        var map: [String: Double] = [:]
+        for (code, perUSD) in ExchangeRateStore.fallbackRates where perUSD > 0 {
+            map[code] = cnyPerUSD / perUSD
+        }
+        map["CNY"] = 1.0
+        map["RMB"] = 1.0
+        return map
+    }()
+
+    // MARK: - FxPeek-Aligned 35-Currency Multi-Price Parser (<1ms Sync)
+
+    private static let euroDotThousandCodes: Set<String> = [
+        "EUR", "PLN", "CZK", "HUF", "DKK", "SEK", "NOK",
+        "IDR", "VND", "CLP", "BRL", "TRY",
     ]
 
-    private static let fxPrefixRegex = try! NSRegularExpression(
-        pattern: #"(?<![A-Za-z0-9_.,])(US\$|HK\$|NT\$|S\$|A\$|C\$|CA\$|AU\$|\$|€|£|₩)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,6})?|[0-9]+(?:\.[0-9]{1,6})?)([kK])?(?![0-9A-Za-z.])"#
+    private static let fxNumCore = #"(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,6})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{1,3}(?:[\u00A0\u202F ]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,6})?)"#
+    private static let fxNumPrefixBounded = #"(?<![\d.,])("# + fxNumCore + #")(?:([kK])(?![A-Za-z0-9_.]))?(?![\dA-Za-z]|[.,]\d)"#
+    private static let fxNumSuffixBounded = #"(?<![$€£¥₩₺₱฿₽₹₫₪\d.,])("# + fxNumCore + #")(?:([kK])(?![A-Za-z0-9_.]))?(?![\d]|[.,]\d)"#
+
+    private static let prefixedSymbolAlternation = [
+        #"CLP\s*\$"#, #"US\s*\$"#, #"AU\s*\$"#, #"CA\s*\$"#, #"HK\s*\$"#,
+        #"NT\s*\$"#, #"TW\s*\$"#, #"SG\s*\$"#, #"NZ\s*\$"#, #"MX\s*\$"#,
+        #"CN\s*¥"#, #"JP\s*¥"#, #"E\s*£"#,
+        #"A\$"#, #"C\$"#, #"S\$"#, #"R\$"#,
+    ].joined(separator: "|")
+
+    private static let fxPrefixedSymBeforeRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z])("# + prefixedSymbolAlternation + #")\s*"# + fxNumPrefixBounded
     )
-    private static let fxCodeAfterRegex = try! NSRegularExpression(
-        pattern: #"(?<![A-Za-z0-9_.,])([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,6})?|[0-9]+(?:\.[0-9]{1,6})?)\s*(USD|EUR|GBP|JPY|HKD|TWD|KRW|SGD|AUD|CAD|CHF|CNY|RMB|美元|欧元|英镑|日元|港币|韩元|人民币)(?![A-Za-z0-9_.])"#,
-        options: [.caseInsensitive]
-    )
-    private static let fxCodeBeforeRegex = try! NSRegularExpression(
-        pattern: #"(?<![A-Za-z0-9_.,])(USD|EUR|GBP|JPY|HKD|TWD|KRW|SGD|AUD|CAD|CHF|CNY|RMB)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,6})?|[0-9]+(?:\.[0-9]{1,6})?)(?![0-9A-Za-z.])"#,
-        options: [.caseInsensitive]
+    private static let fxPrefixedSymAfterRegex = try! NSRegularExpression(
+        pattern: fxNumSuffixBounded + #"\s*(?<![A-Za-z])("# + prefixedSymbolAlternation + #")(?![A-Za-z\d])"#
     )
 
-    static func detectCurrencyConversion(in text: String) -> CurrencyConversionResult? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 240 else { return nil }
-        // Never treat code/shell variables like `$1` or `$HOME` as currency unless `$1` is standalone or has decimals/comma
-        let fullRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+    private static let graphicSymbolMap: [String: String] = [
+        "$": "USD",
+        "€": "EUR",
+        "£": "GBP",
+        "¥": "YEN_AMBIGUOUS",
+        "円": "JPY",
+        "₩": "KRW",
+        "₺": "TRY",
+        "₱": "PHP",
+        "฿": "THB",
+        "₽": "RUB",
+        "₹": "INR",
+        "₫": "VND",
+        "₪": "ILS",
+    ]
 
-        func buildResult(raw: String, code: String, amount: Double) -> CurrencyConversionResult? {
-            guard amount.isFinite, amount > 0, amount <= 1_000_000_000_000 else { return nil }
-            let normalizedCode = normalizeCurrencyCode(code)
-            guard let cnyRate = referenceCNYRates[normalizedCode] else { return nil }
+    private static let fxGraphicBeforeRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z])([$€£¥₩₺₱฿₽₹₫₪])\s*"# + fxNumPrefixBounded
+    )
+    private static let fxGraphicAfterRegex = try! NSRegularExpression(
+        pattern: fxNumSuffixBounded + #"\s*([$€£¥円₩₺₱฿₽₹₫₪])(?![A-Za-z\d])"#
+    )
 
-            let targetCode: String
-            let converted: Double
-            let formatted: String
-            if normalizedCode == "CNY" {
-                targetCode = "USD"
-                converted = amount / (referenceCNYRates["USD"] ?? 7.24)
-                formatted = "$\(formatCurrencyAmount(converted))"
-            } else {
-                targetCode = "CNY"
-                converted = amount * cnyRate
-                formatted = "¥\(formatCurrencyAmount(converted))"
+    private static let fxLetterSymBeforeRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z])(RM|Rp\.?|zł|Kč|Ft|kr\.?|R)(?![A-Za-z])\s*"# + fxNumPrefixBounded
+    )
+    private static let fxLetterSymAfterRegex = try! NSRegularExpression(
+        pattern: fxNumSuffixBounded + #"\s*(?<![A-Za-z])(RM|zł|Kč|Ft|kr\.?)(?![A-Za-z])"#
+    )
+
+    /// Strict uppercase 3-letter ISO codes (all 35 FxPeek currencies + RMB alias). Case-sensitive to prevent
+    /// false positives like `Try 14 days`, `rub 2`, `php 8.3`.
+    private static let isoCodeAlternation: String = {
+        var codes = ExchangeRateStore.allCurrencies.map(\.code)
+        codes.append("RMB")
+        return codes.sorted { $0.count > $1.count }.joined(separator: "|")
+    }()
+
+    private static let fxISOBeforeRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z])("# + isoCodeAlternation + #")(?![A-Za-z])\s*:?\s*"# + fxNumPrefixBounded
+    )
+    private static let fxISOAfterRegex = try! NSRegularExpression(
+        pattern: fxNumSuffixBounded + #"\s*(?<![A-Za-z])("# + isoCodeAlternation + #")(?![A-Za-z])"#
+    )
+
+    private static let zhMultiCurrencyMap: [String: String] = {
+        var map: [String: String] = [:]
+        for cur in ExchangeRateStore.allCurrencies {
+            if cur.name.count >= 2 {
+                map[cur.name] = cur.code
             }
-            return CurrencyConversionResult(
-                raw: raw,
-                sourceCurrency: normalizedCode,
-                sourceAmount: amount,
-                targetCurrency: targetCode,
-                convertedAmount: converted,
-                convertedDisplay: formatted
+            for alias in cur.zhAliases where alias.count >= 2 && alias.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) {
+                map[alias] = cur.code
+            }
+        }
+        return map
+    }()
+
+    private static let zhMultiAlternation: String = zhMultiCurrencyMap.keys
+        .sorted { $0.count > $1.count }
+        .map { NSRegularExpression.escapedPattern(for: $0) }
+        .joined(separator: "|")
+
+    private static let fxZHMultiBeforeRegex = try! NSRegularExpression(
+        pattern: #"("# + zhMultiAlternation + #")\s*:?\s*"# + fxNumPrefixBounded
+    )
+    private static let fxZHMultiAfterRegex = try! NSRegularExpression(
+        pattern: fxNumSuffixBounded + #"\s*("# + zhMultiAlternation + #")"#
+    )
+
+    private static let zhUnitPostfixMap: [String: String] = [
+        "元": "CNY",
+        "块": "CNY",
+        "刀": "USD",
+        "欧": "EUR",
+        "镑": "GBP",
+    ]
+    private static let fxZHUnitAfterRegex = try! NSRegularExpression(
+        pattern: fxNumSuffixBounded + #"\s*([元块刀欧镑])"#
+    )
+    private static let zhYuanBeforeBlockRegex = try! NSRegularExpression(
+        pattern: #"(?:公元|西元|纪元|前)\s*$"#
+    )
+    private static let zhUnitNextBlock: [String: NSRegularExpression] = [
+        "元": try! NSRegularExpression(pattern: #"^[旦年素宵帅首老气凶曲代史宝朝]"#),
+        "块": try! NSRegularExpression(pattern: #"^[屏板砖头木肉地田肌石链硬电铁钢玻璃芯片卡状物]"#),
+        "刀": try! NSRegularExpression(pattern: #"^[片锋刃口法客剑枪]"#),
+        "欧": try! NSRegularExpression(pattern: #"^[洲美亚盟冠姆拉]"#),
+        "镑": try! NSRegularExpression(pattern: #"^[重]"#),
+    ]
+
+    private static let phpVersionNumRegex = try! NSRegularExpression(pattern: #"^[1-9]\.\d$"#)
+    private static let phpAfterGuardRegex = try! NSRegularExpression(pattern: #"^\s*(?:version|release|-fpm|-cli)"#, options: [.caseInsensitive])
+    private static let tryAfterGuardRegex = try! NSRegularExpression(pattern: #"^\s*(?:days?|weeks?|months?|hours?|minutes?|times?|free|now|for)\b"#, options: [.caseInsensitive])
+    private static let usCommaThousandsRegex = try! NSRegularExpression(pattern: #"^\d{1,3}(?:,\d{3})+$"#)
+    private static let euroCommaDecimalRegex = try! NSRegularExpression(pattern: #"^\d+,\d{1,2}$"#)
+    private static let euroMultiDotThousandsRegex = try! NSRegularExpression(pattern: #"^\d{1,3}(?:\.\d{3}){2,}$"#)
+    private static let euroSingleDotThousandsRegex = try! NSRegularExpression(pattern: #"^[1-9]\d{0,2}\.\d{3}$"#)
+    private static let standardDecimalRegex = try! NSRegularExpression(pattern: #"^\d+\.\d{1,6}$"#)
+    private static let twoDecimalTailRegex = try! NSRegularExpression(pattern: #"[.,]\d{2}$"#)
+    private static let explicitJPYMarkerRegex = try! NSRegularExpression(pattern: #"JP\s*¥|円|日元|日币|日圆|\bJPY\b"#)
+    private static let explicitCNYMarkerRegex = try! NSRegularExpression(pattern: #"CN\s*¥|人民币|人名币|\bCNY\b|\bRMB\b"#)
+    private static let jpContextWordsRegex = try! NSRegularExpression(pattern: #"(?:税込|税抜|送料|価格|本体|ポイント|カート|円|発売元|販売元|出荷元|日元|日币|日圆|\bJPY\b|JP\s*¥)"#)
+    private static let cnContextWordsRegex = try! NSRegularExpression(pattern: #"(?:包邮|免运费|现价|售价|原价|券后|到手价|到手|人民币|人名币|满减|月销|折后|立减|特价|\bCNY\b|\bRMB\b|CN\s*¥)"#)
+
+    /// 1:1 full-width to half-width currency symbol normalization preserving UTF-16 indices.
+    static func normalizeFullWidthCurrencySymbols(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\u{FFE5}", with: "¥")
+            .replacingOccurrences(of: "\u{FF04}", with: "$")
+    }
+
+    /// Localized number parser supporting US (`1,299.50`, `0.0015`), European (`1.299,50`, `19,99`, `1.299` for EUR etc.),
+    /// and space/NBSP/narrow-NBSP thousands separators while rejecting malformed decimals (`1.2.3`).
+    static func parseLocalizedNumber(_ numStr: String, currencyHint: String? = nil) -> Double? {
+        let cleaned = numStr
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\u{00A0}", with: "")
+            .replacingOccurrences(of: "\u{202F}", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        guard !cleaned.isEmpty,
+              let first = cleaned.first, first.isASCII, first.isNumber,
+              cleaned.allSatisfy({ ($0.isASCII && $0.isNumber) || $0 == "." || $0 == "," })
+        else { return nil }
+
+        let hasDot = cleaned.contains(".")
+        let hasComma = cleaned.contains(",")
+        let cleanedRange = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+
+        let canonical: String
+        if hasDot && hasComma {
+            guard let lastDot = cleaned.lastIndex(of: "."),
+                  let lastComma = cleaned.lastIndex(of: ",")
+            else { return nil }
+            if lastComma > lastDot {
+                // European: 1.299,50 -> 1299.50
+                let parts = cleaned.split(separator: ",", omittingEmptySubsequences: false)
+                guard parts.count == 2, parts[1].count >= 1, parts[1].count <= 2 else { return nil }
+                canonical = cleaned.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+            } else {
+                // US/UK: 1,299.50 -> 1299.50
+                let parts = cleaned.split(separator: ".", omittingEmptySubsequences: false)
+                guard parts.count == 2, parts[1].count >= 1, parts[1].count <= 6 else { return nil }
+                canonical = cleaned.replacingOccurrences(of: ",", with: "")
+            }
+        } else if hasComma {
+            if usCommaThousandsRegex.firstMatch(in: cleaned, range: cleanedRange) != nil {
+                canonical = cleaned.replacingOccurrences(of: ",", with: "")
+            } else if euroCommaDecimalRegex.firstMatch(in: cleaned, range: cleanedRange) != nil {
+                canonical = cleaned.replacingOccurrences(of: ",", with: ".")
+            } else {
+                return nil
+            }
+        } else if hasDot {
+            if euroMultiDotThousandsRegex.firstMatch(in: cleaned, range: cleanedRange) != nil {
+                canonical = cleaned.replacingOccurrences(of: ".", with: "")
+            } else if euroSingleDotThousandsRegex.firstMatch(in: cleaned, range: cleanedRange) != nil,
+                      let hint = currencyHint,
+                      euroDotThousandCodes.contains(hint)
+            {
+                canonical = cleaned.replacingOccurrences(of: ".", with: "")
+            } else if standardDecimalRegex.firstMatch(in: cleaned, range: cleanedRange) != nil {
+                canonical = cleaned
+            } else {
+                return nil
+            }
+        } else {
+            canonical = cleaned
+        }
+
+        guard let val = Double(canonical), val.isFinite else { return nil }
+        return val
+    }
+
+    /// Disambiguates bare `¥` between `JPY` and `CNY` using explicit markers, Japanese kana/words,
+    /// Chinese shopping words, and numeric heuristics (decimal favors CNY; integer >= 1000 favors JPY).
+    static func detectBareYenCurrency(
+        matchedText: String,
+        context: String,
+        amount: Double,
+        rawNumberString: String
+    ) -> String {
+        let normMatch = normalizeFullWidthCurrencySymbols(matchedText)
+        let matchRange = NSRange(normMatch.startIndex..<normMatch.endIndex, in: normMatch)
+        if explicitJPYMarkerRegex.firstMatch(in: normMatch, range: matchRange) != nil { return "JPY" }
+        if explicitCNYMarkerRegex.firstMatch(in: normMatch, range: matchRange) != nil { return "CNY" }
+
+        let combined = normalizeFullWidthCurrencySymbols(context + " " + matchedText)
+        let combinedRange = NSRange(combined.startIndex..<combined.endIndex, in: combined)
+
+        let hasKana = combined.unicodeScalars.contains { scalar in
+            (0x3040...0x309F).contains(scalar.value) || (0x30A0...0x30FF).contains(scalar.value)
+        }
+        if hasKana || jpContextWordsRegex.firstMatch(in: combined, range: combinedRange) != nil {
+            return "JPY"
+        }
+        if cnContextWordsRegex.firstMatch(in: combined, range: combinedRange) != nil {
+            return "CNY"
+        }
+
+        // Decimal prices (e.g., ¥1000.00, ¥99.90) strongly favor CNY
+        let cleanedNum = rawNumberString.trimmingCharacters(in: .whitespaces)
+        if cleanedNum.contains(".")
+            || (cleanedNum.contains(",")
+                && euroCommaDecimalRegex.firstMatch(in: cleanedNum, range: NSRange(cleanedNum.startIndex..<cleanedNum.endIndex, in: cleanedNum)) != nil)
+        {
+            return "CNY"
+        }
+
+        // Integer >= 1000 without Chinese context favors JPY
+        if amount >= 1000 && abs(amount - amount.rounded()) < 1e-9 {
+            return "JPY"
+        }
+        return "CNY"
+    }
+
+    private static func resolvePrefixedSymbolCode(_ token: String) -> String? {
+        let compact = token.replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+        switch compact {
+        case "CLP$": return "CLP"
+        case "US$": return "USD"
+        case "AU$", "A$": return "AUD"
+        case "CA$", "C$": return "CAD"
+        case "HK$": return "HKD"
+        case "NT$", "TW$": return "TWD"
+        case "SG$", "S$": return "SGD"
+        case "NZ$": return "NZD"
+        case "MX$": return "MXN"
+        case "R$": return "BRL"
+        case "CN¥": return "CNY"
+        case "JP¥": return "JPY"
+        case "E£": return "EGP"
+        default: return nil
+        }
+    }
+
+    /// Extracts all non-overlapping currency prices in original text order (deduplicated, capped at `maxCount`).
+    /// Runs purely synchronously (<1ms) against `rateStore`'s in-memory snapshot.
+    static func detectCurrencyConversions(
+        in text: String,
+        maxCount: Int = 4,
+        rateStore: ExchangeRateStore = .shared
+    ) -> [CurrencyConversionResult] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 2_000, maxCount > 0 else { return [] }
+
+        let norm = normalizeFullWidthCurrencySymbols(trimmed)
+        let nsNorm = norm as NSString
+        let nsTrimmed = trimmed as NSString
+        let fullRange = NSRange(location: 0, length: nsNorm.length)
+
+        struct RawCandidate {
+            let start: Int
+            let end: Int
+            let raw: String
+            let code: String
+            let amount: Double
+            let priority: Int
+        }
+
+        var candidates: [RawCandidate] = []
+
+        func pushCandidate(range: NSRange, code: String, numStr: String, hasK: Bool, priority: Int) {
+            guard range.location != NSNotFound,
+                  range.location + range.length <= nsTrimmed.length,
+                  var amount = parseLocalizedNumber(numStr, currencyHint: code)
+            else { return }
+            if hasK { amount *= 1_000 }
+            guard amount.isFinite, amount > 0, amount <= 1_000_000_000_000 else { return }
+            let rawSlice = nsTrimmed.substring(with: range)
+            candidates.append(
+                RawCandidate(
+                    start: range.location,
+                    end: range.location + range.length,
+                    raw: rawSlice,
+                    code: code,
+                    amount: amount,
+                    priority: priority
+                )
             )
         }
 
-        if let match = fxPrefixRegex.firstMatch(in: trimmed, range: fullRange),
-           let rawRange = Range(match.range(at: 0), in: trimmed),
-           let symRange = Range(match.range(at: 1), in: trimmed),
-           let numRange = Range(match.range(at: 2), in: trimmed)
-        {
-            let raw = String(trimmed[rawRange])
-            let sym = String(trimmed[symRange])
-            let numStr = String(trimmed[numRange]).replacingOccurrences(of: ",", with: "")
+        // 1. Prefixed multi-char symbols (priority 5)
+        for match in fxPrefixedSymBeforeRegex.matches(in: norm, range: fullRange) {
+            let tok = nsNorm.substring(with: match.range(at: 1))
+            let numStr = nsNorm.substring(with: match.range(at: 2))
             let hasK = match.range(at: 3).location != NSNotFound
+            if let code = resolvePrefixedSymbolCode(tok) {
+                pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 5)
+            }
+        }
+        for match in fxPrefixedSymAfterRegex.matches(in: norm, range: fullRange) {
+            let numStr = nsNorm.substring(with: match.range(at: 1))
+            let hasK = match.range(at: 2).location != NSNotFound
+            let tok = nsNorm.substring(with: match.range(at: 3))
+            if let code = resolvePrefixedSymbolCode(tok) {
+                pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 5)
+            }
+        }
+
+        // 2. Single graphic currency symbols (priority 4)
+        for match in fxGraphicBeforeRegex.matches(in: norm, range: fullRange) {
+            let sym = nsNorm.substring(with: match.range(at: 1))
+            let numStr = nsNorm.substring(with: match.range(at: 2))
+            let hasK = match.range(at: 3).location != NSNotFound
+            let whole = nsNorm.substring(with: match.range(at: 0))
             // Guard against shell positional args like `$1` / `$2` inside longer shell text
-            if sym == "$", !hasK, !numStr.contains("."), numStr.count == 1, trimmed != raw {
-                return nil
+            if sym == "$", !hasK, !numStr.contains("."), !numStr.contains(","), numStr.count == 1, trimmed != whole {
+                continue
             }
-            if var amount = Double(numStr) {
-                if hasK { amount *= 1_000 }
-                return buildResult(raw: raw, code: sym, amount: amount)
+            guard let mapped = graphicSymbolMap[sym] else { continue }
+            let isYen = mapped == "YEN_AMBIGUOUS"
+            guard var parsedVal = parseLocalizedNumber(numStr, currencyHint: isYen ? "JPY" : mapped) else { continue }
+            if hasK { parsedVal *= 1_000 }
+            guard parsedVal > 0 else { continue }
+            let code = isYen
+                ? detectBareYenCurrency(matchedText: whole, context: trimmed, amount: parsedVal, rawNumberString: numStr)
+                : mapped
+            pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 4)
+        }
+        for match in fxGraphicAfterRegex.matches(in: norm, range: fullRange) {
+            let numStr = nsNorm.substring(with: match.range(at: 1))
+            let hasK = match.range(at: 2).location != NSNotFound
+            let sym = nsNorm.substring(with: match.range(at: 3))
+            let whole = nsNorm.substring(with: match.range(at: 0))
+            guard let mapped = graphicSymbolMap[sym] else { continue }
+            let isYen = mapped == "YEN_AMBIGUOUS"
+            guard var parsedVal = parseLocalizedNumber(numStr, currencyHint: isYen ? "JPY" : mapped) else { continue }
+            if hasK { parsedVal *= 1_000 }
+            guard parsedVal > 0 else { continue }
+            let code = isYen
+                ? detectBareYenCurrency(matchedText: whole, context: trimmed, amount: parsedVal, rawNumberString: numStr)
+                : mapped
+            pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 4)
+        }
+
+        // 3. Letter / diacritic currency symbols (priority 4, strict case)
+        for match in fxLetterSymBeforeRegex.matches(in: norm, range: fullRange) {
+            let tok = nsNorm.substring(with: match.range(at: 1))
+            let numStr = nsNorm.substring(with: match.range(at: 2))
+            let hasK = match.range(at: 3).location != NSNotFound
+            let code: String?
+            switch tok {
+            case "RM": code = "MYR"
+            case "Rp", "Rp.": code = "IDR"
+            case "zł": code = "PLN"
+            case "Kč": code = "CZK"
+            case "Ft": code = "HUF"
+            case "kr", "kr.": code = "SEK"
+            case "R":
+                let numRange = NSRange(numStr.startIndex..<numStr.endIndex, in: numStr)
+                code = (twoDecimalTailRegex.firstMatch(in: numStr, range: numRange) != nil) ? "ZAR" : nil
+            default: code = nil
+            }
+            if let code {
+                pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 4)
+            }
+        }
+        for match in fxLetterSymAfterRegex.matches(in: norm, range: fullRange) {
+            let numStr = nsNorm.substring(with: match.range(at: 1))
+            let hasK = match.range(at: 2).location != NSNotFound
+            let tok = nsNorm.substring(with: match.range(at: 3))
+            let code: String?
+            switch tok {
+            case "RM": code = "MYR"
+            case "zł": code = "PLN"
+            case "Kč": code = "CZK"
+            case "Ft": code = "HUF"
+            case "kr", "kr.": code = "SEK"
+            default: code = nil
+            }
+            if let code {
+                pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 4)
             }
         }
 
-        if let match = fxCodeAfterRegex.firstMatch(in: trimmed, range: fullRange),
-           let rawRange = Range(match.range(at: 0), in: trimmed),
-           let numRange = Range(match.range(at: 1), in: trimmed),
-           let codeRange = Range(match.range(at: 2), in: trimmed)
-        {
-            let raw = String(trimmed[rawRange])
-            let numStr = String(trimmed[numRange]).replacingOccurrences(of: ",", with: "")
-            let code = String(trimmed[codeRange])
-            if let amount = Double(numStr) {
-                return buildResult(raw: raw, code: code, amount: amount)
+        // 4. Strict uppercase 3-letter ISO codes + RMB alias (priority 3)
+        for match in fxISOBeforeRegex.matches(in: norm, range: fullRange) {
+            let rawCode = nsNorm.substring(with: match.range(at: 1))
+            let numStr = nsNorm.substring(with: match.range(at: 2))
+            let hasK = match.range(at: 3).location != NSNotFound
+            let code = rawCode == "RMB" ? "CNY" : rawCode
+            let matchEnd = match.range(at: 0).location + match.range(at: 0).length
+            let afterLen = min(24, nsNorm.length - matchEnd)
+            let afterSlice = afterLen > 0 ? nsNorm.substring(with: NSRange(location: matchEnd, length: afterLen)) : ""
+            let afterRange = NSRange(afterSlice.startIndex..<afterSlice.endIndex, in: afterSlice)
+            let numRange = NSRange(numStr.startIndex..<numStr.endIndex, in: numStr)
+
+            // Guard against `PHP 8.3` / `PHP 7.4` programming language versions
+            if code == "PHP", !hasK,
+               (phpVersionNumRegex.firstMatch(in: numStr, range: numRange) != nil
+                || phpAfterGuardRegex.firstMatch(in: afterSlice, range: afterRange) != nil)
+            {
+                continue
+            }
+            // Guard against uppercase banners like `TRY 14 DAYS`
+            if code == "TRY", tryAfterGuardRegex.firstMatch(in: afterSlice, range: afterRange) != nil {
+                continue
+            }
+            pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 3)
+        }
+        for match in fxISOAfterRegex.matches(in: norm, range: fullRange) {
+            let numStr = nsNorm.substring(with: match.range(at: 1))
+            let hasK = match.range(at: 2).location != NSNotFound
+            let rawCode = nsNorm.substring(with: match.range(at: 3))
+            let code = rawCode == "RMB" ? "CNY" : rawCode
+            pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 3)
+        }
+
+        // 5. Multi-character Chinese currency names (priority 3)
+        for match in fxZHMultiBeforeRegex.matches(in: norm, range: fullRange) {
+            let name = nsNorm.substring(with: match.range(at: 1))
+            let numStr = nsNorm.substring(with: match.range(at: 2))
+            let hasK = match.range(at: 3).location != NSNotFound
+            if let code = zhMultiCurrencyMap[name] {
+                pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 3)
+            }
+        }
+        for match in fxZHMultiAfterRegex.matches(in: norm, range: fullRange) {
+            let numStr = nsNorm.substring(with: match.range(at: 1))
+            let hasK = match.range(at: 2).location != NSNotFound
+            let name = nsNorm.substring(with: match.range(at: 3))
+            if let code = zhMultiCurrencyMap[name] {
+                pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 3)
             }
         }
 
-        if let match = fxCodeBeforeRegex.firstMatch(in: trimmed, range: fullRange),
-           let rawRange = Range(match.range(at: 0), in: trimmed),
-           let codeRange = Range(match.range(at: 1), in: trimmed),
-           let numRange = Range(match.range(at: 2), in: trimmed)
-        {
-            let raw = String(trimmed[rawRange])
-            let code = String(trimmed[codeRange])
-            let numStr = String(trimmed[numRange]).replacingOccurrences(of: ",", with: "")
-            if let amount = Double(numStr) {
-                return buildResult(raw: raw, code: code, amount: amount)
+        // 6. Single-character Chinese postfix units (priority 2, strictly postfix with lexical exclusions)
+        for match in fxZHUnitAfterRegex.matches(in: norm, range: fullRange) {
+            let numStr = nsNorm.substring(with: match.range(at: 1))
+            let hasK = match.range(at: 2).location != NSNotFound
+            let unit = nsNorm.substring(with: match.range(at: 3))
+            guard let code = zhUnitPostfixMap[unit] else { continue }
+
+            let matchStart = match.range(at: 0).location
+            let matchEnd = matchStart + match.range(at: 0).length
+            let beforeStart = max(0, matchStart - 6)
+            let beforeSlice = nsNorm.substring(with: NSRange(location: beforeStart, length: matchStart - beforeStart))
+            let afterLen = min(4, nsNorm.length - matchEnd)
+            let afterSlice = afterLen > 0 ? nsNorm.substring(with: NSRange(location: matchEnd, length: afterLen)) : ""
+
+            if unit == "元" {
+                let beforeRange = NSRange(beforeSlice.startIndex..<beforeSlice.endIndex, in: beforeSlice)
+                if zhYuanBeforeBlockRegex.firstMatch(in: beforeSlice, range: beforeRange) != nil {
+                    continue
+                }
             }
+            if let nextBlock = zhUnitNextBlock[unit] {
+                let afterRange = NSRange(afterSlice.startIndex..<afterSlice.endIndex, in: afterSlice)
+                if nextBlock.firstMatch(in: afterSlice, range: afterRange) != nil {
+                    continue
+                }
+            }
+
+            pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 2)
         }
 
-        return nil
+        guard !candidates.isEmpty else { return [] }
+
+        // Sort & resolve overlapping matches (prefer left-most, longer span, higher priority)
+        candidates.sort { a, b in
+            if a.start != b.start { return a.start < b.start }
+            let lenDiff = (b.end - b.start) - (a.end - a.start)
+            if lenDiff != 0 { return lenDiff < 0 ? false : true }
+            return a.priority > b.priority
+        }
+
+        var resolved: [RawCandidate] = []
+        for cur in candidates {
+            var overlapped = false
+            for idx in resolved.indices {
+                let prev = resolved[idx]
+                if cur.start < prev.end && cur.end > prev.start {
+                    let curLen = cur.end - cur.start
+                    let prevLen = prev.end - prev.start
+                    if (curLen > prevLen && cur.priority >= prev.priority)
+                        || (curLen == prevLen && cur.priority > prev.priority)
+                    {
+                        resolved[idx] = cur
+                    }
+                    overlapped = true
+                    break
+                }
+            }
+            if !overlapped {
+                resolved.append(cur)
+            }
+        }
+        resolved.sort { $0.start < $1.start }
+
+        var results: [CurrencyConversionResult] = []
+        var seenKeys = Set<String>()
+        for item in resolved {
+            guard results.count < maxCount else { break }
+            let dedupKey = "\(item.code):\(String(format: "%.6f", item.amount))"
+            guard seenKeys.insert(dedupKey).inserted else { continue }
+
+            let targetCode = item.code == "CNY" ? "USD" : "CNY"
+            guard let converted = rateStore.convert(item.amount, from: item.code, to: targetCode) else { continue }
+            let formatted = targetCode == "USD"
+                ? "$\(formatCurrencyAmount(converted))"
+                : "¥\(formatCurrencyAmount(converted))"
+
+            results.append(
+                CurrencyConversionResult(
+                    raw: item.raw,
+                    sourceCurrency: item.code,
+                    sourceAmount: item.amount,
+                    targetCurrency: targetCode,
+                    convertedAmount: converted,
+                    convertedDisplay: formatted
+                )
+            )
+        }
+        return results
     }
 
-    private static func normalizeCurrencyCode(_ raw: String) -> String {
-        switch raw.uppercased() {
-        case "$", "US$", "USD", "美元": return "USD"
-        case "€", "EUR", "欧元": return "EUR"
-        case "£", "GBP", "英镑": return "GBP"
-        case "HK$", "HKD", "港币": return "HKD"
-        case "NT$", "TWD": return "TWD"
-        case "₩", "KRW", "韩元": return "KRW"
-        case "S$", "SGD": return "SGD"
-        case "A$", "AU$", "AUD": return "AUD"
-        case "C$", "CA$", "CAD": return "CAD"
-        case "JPY", "日元": return "JPY"
-        case "CHF": return "CHF"
-        case "CNY", "RMB", "人民币": return "CNY"
-        default: return raw.uppercased()
-        }
+    static func detectCurrencyConversion(
+        in text: String,
+        rateStore: ExchangeRateStore = .shared
+    ) -> CurrencyConversionResult? {
+        detectCurrencyConversions(in: text, maxCount: 1, rateStore: rateStore).first
     }
 
     private static func formatCurrencyAmount(_ value: Double) -> String {
@@ -1800,6 +2256,7 @@ enum SmartTrailingOperation: Equatable, Hashable, Sendable {
     case translateToLanguage(code: String, displayName: String)
     case explainWithStyle(SmartPromptStyle)
     case runCustomPrompt(title: String, instruction: String)
+    case openTempEditor
 }
 
 struct SmartTrailingAction: Identifiable, Equatable, Hashable, Sendable {
@@ -2157,27 +2614,46 @@ enum SmartTrailingResolver {
         }
 
         // 6. P1 Currency / FX & Common Unit Conversion context
-        if primary == nil, config.enableFXAndUnit,
-           let fx = LocalMicroDataDetector.detectCurrencyConversion(in: trimmed)
-        {
-            primary = SmartTrailingAction(
-                id: "copy-fx:\(fx.raw)",
-                title: "≈ \(fx.convertedDisplay)",
-                subtitle: "\(fx.raw) → \(fx.targetCurrency) 参考汇率",
-                iconSystemName: "yensign.circle",
-                operation: .copyText(value: fx.convertedDisplay, toastMessage: String(localized: "已复制 \(fx.convertedDisplay)"))
-            )
-            append(
-                SmartTrailingAction(
-                    id: "copy-fx-full",
-                    title: String(localized: "复制完整换算"),
-                    subtitle: "\(fx.raw) ≈ \(fx.convertedDisplay)",
-                    iconSystemName: "arrow.left.arrow.right",
-                    section: .context,
-                    operation: .copyText(value: "\(fx.raw) ≈ \(fx.convertedDisplay)", toastMessage: String(localized: "已复制汇率换算"))
-                ),
-                to: &contextBucket
-            )
+        if primary == nil, config.enableFXAndUnit {
+            let fxList = LocalMicroDataDetector.detectCurrencyConversions(in: trimmed, maxCount: 4)
+            if let fx = fxList.first {
+                primary = SmartTrailingAction(
+                    id: "copy-fx:\(fx.raw)",
+                    title: "≈ \(fx.convertedDisplay)",
+                    subtitle: "\(fx.raw) → \(fx.targetCurrency) 参考汇率",
+                    iconSystemName: "yensign.circle",
+                    operation: .copyText(value: fx.convertedDisplay, toastMessage: String(localized: "已复制 \(fx.convertedDisplay)"))
+                )
+                if fxList.count > 1 {
+                    for extraFX in fxList.dropFirst() {
+                        append(
+                            SmartTrailingAction(
+                                id: "copy-fx:\(extraFX.raw)",
+                                title: "\(extraFX.raw) ≈ \(extraFX.convertedDisplay)",
+                                subtitle: "\(extraFX.sourceCurrency) → \(extraFX.targetCurrency)",
+                                iconSystemName: "yensign.circle",
+                                section: .context,
+                                operation: .copyText(
+                                    value: extraFX.convertedDisplay,
+                                    toastMessage: String(localized: "已复制 \(extraFX.convertedDisplay)")
+                                )
+                            ),
+                            to: &contextBucket
+                        )
+                    }
+                }
+                append(
+                    SmartTrailingAction(
+                        id: "copy-fx-full",
+                        title: String(localized: "复制完整换算"),
+                        subtitle: "\(fx.raw) ≈ \(fx.convertedDisplay)",
+                        iconSystemName: "arrow.left.arrow.right",
+                        section: .context,
+                        operation: .copyText(value: "\(fx.raw) ≈ \(fx.convertedDisplay)", toastMessage: String(localized: "已复制汇率换算"))
+                    ),
+                    to: &contextBucket
+                )
+            }
         }
 
         if primary == nil, config.enableFXAndUnit,
@@ -2325,6 +2801,7 @@ enum SmartTrailingResolver {
             }
 
             // 8c. High-signal contextual utilities (only shown when genuinely useful; zero bloat)
+            var hasRedactedUtility = false
             if config.enableRedactedCopy,
                let redacted = LocalMicroDataDetector.redactSensitiveText(trimmed)
             {
@@ -2339,20 +2816,35 @@ enum SmartTrailingResolver {
                     ),
                     to: &essentialUtilityBucket
                 )
+                hasRedactedUtility = true
             }
 
+            append(
+                SmartTrailingAction(
+                    id: "open-temp-editor",
+                    title: String(localized: "临时编辑"),
+                    subtitle: String(localized: "标号 · 代码块 · 整理"),
+                    iconSystemName: "square.and.pencil",
+                    section: .utilities,
+                    operation: .openTempEditor
+                ),
+                to: &essentialUtilityBucket
+            )
+
             if config.enableQRCode && trimmed.utf8.count <= 1_800 {
-                append(
-                    SmartTrailingAction(
-                        id: "qr-code",
-                        title: String(localized: "生成二维码"),
-                        subtitle: nil,
-                        iconSystemName: "qrcode",
-                        section: .utilities,
-                        operation: .showQRCode(payload: trimmed, displaySubtitle: trimmed)
-                    ),
-                    to: &essentialUtilityBucket
+                let qrAction = SmartTrailingAction(
+                    id: "qr-code",
+                    title: String(localized: "生成二维码"),
+                    subtitle: nil,
+                    iconSystemName: "qrcode",
+                    section: .utilities,
+                    operation: .showQRCode(payload: trimmed, displaySubtitle: trimmed)
                 )
+                if hasRedactedUtility {
+                    append(qrAction, to: &extraUtilityBucket)
+                } else {
+                    append(qrAction, to: &essentialUtilityBucket)
+                }
             }
 
             if config.enableDevTools,

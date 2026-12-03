@@ -17,6 +17,7 @@ extension EnvironmentValues {
 enum PopupPanelViewIdentifier {
     static let sourceInputTextView = "SourceInputTextView"
     static let pureOCRTextView = "PureOCRTextView"
+    static let tempEditorTextView = "TempEditorTextView"
 }
 
 /// Conflict-free popup-local keyboard shortcuts (Phase 1 spec).
@@ -114,6 +115,8 @@ final class PopupPanel: NSPanel {
 
     /// Set when `focusSourceInput()` is called before the source text view has been mounted.
     private(set) var pendingSourceInputFocus = false
+    /// Set when `focusTempEditorInput()` is called before the temp editor text view has been mounted.
+    private(set) var pendingTempEditorFocus = false
 
     var suppressNextMoveSave: Int = 0
     var isUserResizing = false
@@ -259,6 +262,25 @@ final class PopupPanel: NSPanel {
         }
     }
 
+    func focusTempEditorInput() {
+        if let contentView, let textView = findTempEditorTextView(in: contentView) {
+            makeKey()
+            _ = makeFirstResponder(textView)
+            return
+        }
+        pendingTempEditorFocus = true
+    }
+
+    func consumePendingTempEditorFocus(into textView: NSTextView) {
+        guard pendingTempEditorFocus else { return }
+        pendingTempEditorFocus = false
+        Task { @MainActor [weak self, weak textView] in
+            guard let self, let textView, textView.window === self else { return }
+            self.makeKey()
+            _ = self.makeFirstResponder(textView)
+        }
+    }
+
     // MARK: - Selective Window Dragging & Shortcut Dispatch
 
     override func sendEvent(_ event: NSEvent) {
@@ -394,6 +416,20 @@ final class PopupPanel: NSPanel {
         }
         for subview in view.subviews {
             if let textView = findSourceInputTextView(in: subview) {
+                return textView
+            }
+        }
+        return nil
+    }
+
+    private func findTempEditorTextView(in view: NSView) -> NSTextView? {
+        guard !view.isHidden else { return nil }
+        if view.identifier?.rawValue == PopupPanelViewIdentifier.tempEditorTextView,
+           let textView = view as? NSTextView {
+            return textView
+        }
+        for subview in view.subviews {
+            if let textView = findTempEditorTextView(in: subview) {
                 return textView
             }
         }

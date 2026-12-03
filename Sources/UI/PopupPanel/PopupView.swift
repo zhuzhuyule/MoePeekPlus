@@ -80,7 +80,9 @@ struct PopupView: View {
                 EmptyView()
 
             case .active:
-                if coordinator.isLookupMode {
+                if coordinator.isTempEditorMode {
+                    tempEditorActiveContent
+                } else if coordinator.isLookupMode {
                     lookupActiveContent
                 } else {
                     activeContent
@@ -285,6 +287,13 @@ struct PopupView: View {
             .padding(.bottom, 8)
 
             Divider()
+
+            if !isLookupEmpty && !visibleMicroDataItems.isEmpty {
+                MicroDataCardView(items: visibleMicroDataItems) { _ in
+                    onShowCopyToast?(String(localized: "已复制"))
+                }
+                Divider()
+            }
 
             if let message = coordinator.globalError {
                 lookupErrorView(message: message)
@@ -619,6 +628,41 @@ struct PopupView: View {
         }
     }
 
+    // MARK: - Lightweight Temporary Editor Mode
+
+    private var tempEditorTextBinding: Binding<String> {
+        Binding(
+            get: { coordinator.tempEditorText },
+            set: { coordinator.tempEditorText = $0 }
+        )
+    }
+
+    private var tempEditorActiveContent: some View {
+        TempEditorView(
+            text: tempEditorTextBinding,
+            isPinned: coordinator.isPinned,
+            onTogglePin: {
+                coordinator.isPinned.toggle()
+            },
+            onCopyAndClose: {
+                if coordinator.copyTempEditorText() != nil {
+                    onShowCopyToast?(String(localized: "已复制"))
+                    onDismiss?()
+                }
+            },
+            onSendToTranslate: {
+                _ = coordinator.handoffTempEditorToTranslate()
+            },
+            onExit: {
+                coordinator.exitTempEditorMode()
+                onDismiss?()
+            },
+            onShowToast: { msg in
+                onShowCopyToast?(msg)
+            }
+        )
+    }
+
     // MARK: - Active Content
 
     @ViewBuilder
@@ -674,6 +718,13 @@ struct PopupView: View {
             }
 
             if !visibleMicroDataItems.isEmpty {
+                MicroDataCardView(items: visibleMicroDataItems) { _ in
+                    onShowCopyToast?(String(localized: "已复制"))
+                }
+                Divider()
+            }
+
+            if !isLookupEmpty && !visibleMicroDataItems.isEmpty {
                 MicroDataCardView(items: visibleMicroDataItems) { _ in
                     onShowCopyToast?(String(localized: "已复制"))
                 }

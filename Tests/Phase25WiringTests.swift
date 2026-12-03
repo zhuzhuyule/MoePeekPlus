@@ -721,7 +721,9 @@ struct Phase25DynamicCapsuleTests {
             for: "今天天气真不错",
             config: .default
         )
-        #expect(resolution.moreItems.count == 4)
+        // Default plain text menu: 3 adapted AI/translate presets + 2 utilities (临时编辑 + 生成二维码) = 5 items
+        #expect(resolution.moreItems.count == 5)
+        #expect(resolution.moreItems.contains(where: { $0.id == "open-temp-editor" }))
 
         let hoverVM = SmartMoreMenuViewModel(
             resolution: resolution,
@@ -744,7 +746,7 @@ struct Phase25DynamicCapsuleTests {
         #expect(hoverSize.width >= 264)
         #expect(hoverSize.height >= 180)
 
-        // 8-item packed menu must grow cleanly beyond the 4-item height without clipping
+        // 8-item packed menu must grow cleanly beyond the 5-item height without clipping
         var packed = SmartCapsuleConfig.default
         packed.enabledBuiltInServices = BuiltInSmartServicePreset.allCases
         let packedResolution = SmartTrailingResolver.resolve(
@@ -754,7 +756,7 @@ struct Phase25DynamicCapsuleTests {
         #expect(packedResolution.moreItems.count == SmartTrailingResolver.maxMoreItems)
         let packedVM = SmartMoreMenuViewModel(resolution: packedResolution, showsShortcutBadges: false)
         let packedSize = SmartMoreMenuView.measuredPanelSize(for: packedVM, includesShadowPadding: true)
-        #expect(packedSize.height >= hoverSize.height + 120)
+        #expect(packedSize.height >= hoverSize.height + 90)
     }
 
     @Test @MainActor func advancedExplainELI5AndKISSCapsuleAndMoreMenuRouting() {
