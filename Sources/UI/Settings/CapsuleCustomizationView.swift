@@ -130,6 +130,7 @@ private enum SmartPreviewScenario: String, CaseIterable, Identifiable {
 struct CapsuleCustomizationView: View {
     @Default(.capsuleActionConfig) private var capsuleConfig
     @Default(.triggerVisualTheme) private var triggerVisualTheme
+    @Default(.radialWheelShowLabels) private var radialWheelShowLabels
     @Default(.smartCapsuleConfig) private var smartConfig
     @Default(.popupToolbarConfig) private var popupToolbarConfig
     @Default(.searchEngineConfig) private var persistedSearchConfig
@@ -139,6 +140,7 @@ struct CapsuleCustomizationView: View {
     @State private var selectedMode: CapsuleActionMode = .selection
     @State private var previewScenario: SmartPreviewScenario = .url
     @State private var showMorePreview = true
+    @State private var radialReplayToken = 0
     @State private var newCustomTitle = ""
     @State private var newCustomKind: CustomCapsuleActionKind = .openURL
     @State private var newCustomPayload = ""
@@ -151,11 +153,11 @@ struct CapsuleCustomizationView: View {
     )
 
     private var currentItems: [CapsuleActionItem] {
-        capsuleConfig.actions(for: selectedMode)
+        capsuleConfig.actions(for: selectedMode, theme: triggerVisualTheme)
     }
 
     private var enabledCount: Int {
-        capsuleConfig.enabledActions(for: selectedMode).count
+        capsuleConfig.enabledActions(for: selectedMode, theme: triggerVisualTheme).count
     }
 
     private var previewSmartResolution: SmartTrailingResolution {
@@ -178,6 +180,16 @@ struct CapsuleCustomizationView: View {
         .background(LightThemeTokens.subtleSurface)
         .onAppear {
             searchState = SearchEngineSettingsState(persistedConfig: persistedSearchConfig)
+        }
+        .onChange(of: triggerVisualTheme) { _, newTheme in
+            if newTheme == .radialWheel {
+                radialReplayToken += 1
+            }
+        }
+        .onChange(of: selectedMode) { _, _ in
+            if triggerVisualTheme == .radialWheel {
+                radialReplayToken += 1
+            }
         }
     }
 
@@ -218,10 +230,21 @@ struct CapsuleCustomizationView: View {
             }
 
             if triggerVisualTheme == .radialWheel {
-                Text(String(localized: "转盘模式以触发球为圆心展开，向四周轻滑即可触发，移动距离更短"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(LightThemeTokens.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Text(String(localized: "转盘以正下方（6 点钟）为首项顺时针 8 方向展开；中心圆左键直接翻译，右键智能模式"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Spacer(minLength: 8)
+
+                    Toggle(String(localized: "显示外圈文字"), isOn: $radialWheelShowLabels)
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .fixedSize()
+                }
             }
 
             // Preview context switcher + "More ▾" preview toggle
@@ -273,24 +296,26 @@ struct CapsuleCustomizationView: View {
                     Group {
                         if triggerVisualTheme == .radialWheel {
                             HStack(alignment: .center, spacing: 14) {
-                                if showsMoreCard {
-                                    SmartMoreMenuView(
-                                        resolution: resolution,
-                                        isPreview: true
-                                    )
-                                }
-
                                 TriggerCapsuleView(
                                     isPreview: true,
                                     mode: selectedMode,
                                     config: capsuleConfig,
                                     smartResolution: resolution,
                                     visualTheme: .radialWheel,
+                                    showRadialLabels: radialWheelShowLabels,
                                     isMoreMenuOpen: showsMoreCard,
+                                    replayTrigger: radialReplayToken,
                                     onToggleMoreMenu: {
                                         showMorePreview.toggle()
                                     }
                                 )
+
+                                if showsMoreCard {
+                                    SmartMoreMenuView(
+                                        resolution: resolution,
+                                        isPreview: true
+                                    )
+                                }
                             }
                         } else {
                             VStack(alignment: .trailing, spacing: 6) {
@@ -321,7 +346,32 @@ struct CapsuleCustomizationView: View {
                     .frame(minWidth: 560)
                 }
             }
-            .frame(minHeight: showsMoreCard ? 360 : (triggerVisualTheme == .radialWheel ? 244 : 116))
+            .overlay(alignment: .topTrailing) {
+                if triggerVisualTheme == .radialWheel {
+                    Button {
+                        radialReplayToken += 1
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(String(localized: "重播动效"))
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(LightThemeTokens.cardBackground.opacity(0.92), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .padding(8)
+                    .help(String(localized: "重播顺时针扫入动效"))
+                }
+            }
+            .frame(minHeight: showsMoreCard ? 360 : (triggerVisualTheme == .radialWheel ? 260 : 116))
             .frame(maxWidth: .infinity)
             .background(LightThemeTokens.subtleSurface)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -335,6 +385,27 @@ struct CapsuleCustomizationView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
                     Text(String(localized: "当前固定按钮已启用 \(enabledCount) 项，建议保持 5 项以内以获得更紧凑的悬浮胶囊体验。"))
+                        .font(.system(size: 11.5))
+                }
+                .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    LightThemeTokens.fallbackBannerBackground,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(LightThemeTokens.fallbackBannerBorder, lineWidth: 1)
+                )
+            } else if triggerVisualTheme == .radialWheel,
+                      enabledCount > TriggerRadialWheelMetrics.radialOverflowWarningThreshold
+            {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                    Text(String(localized: "当前转盘固定动作已启用 \(enabledCount) 项，建议保持 8 项以内以保持正交 8 方向舒适间距。"))
                         .font(.system(size: 11.5))
                 }
                 .foregroundStyle(LightThemeTokens.fallbackBannerText)
@@ -374,17 +445,22 @@ struct CapsuleCustomizationView: View {
     // MARK: - Reorderable Action List (38pt rows)
 
     private var actionListSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let firstEnabledKind = currentItems.first(where: \.isEnabled)?.kind
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(String(localized: "固定动作排序与开关（拖拽调整顺序）"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(LightThemeTokens.textPrimary)
+                Text(
+                    triggerVisualTheme == .radialWheel
+                        ? String(localized: "转盘动作排序与开关（拖拽调整顺序，顺时针排布）")
+                        : String(localized: "固定动作排序与开关（拖拽调整顺序）")
+                )
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LightThemeTokens.textPrimary)
 
                 Spacer()
 
                 Button(String(localized: "恢复默认")) {
                     var updated = capsuleConfig
-                    updated.reset(mode: selectedMode)
+                    updated.reset(mode: selectedMode, theme: triggerVisualTheme)
                     capsuleConfig = updated
                 }
                 .buttonStyle(.bordered)
@@ -393,7 +469,11 @@ struct CapsuleCustomizationView: View {
 
             List {
                 ForEach(currentItems) { item in
-                    let isLastEnabled = item.isEnabled && !capsuleConfig.canDisable(item.kind, in: selectedMode)
+                    let isLastEnabled = item.isEnabled && !capsuleConfig.canDisable(
+                        item.kind,
+                        in: selectedMode,
+                        theme: triggerVisualTheme
+                    )
                     HStack(spacing: 10) {
                         Image(systemName: "line.3.horizontal")
                             .font(.system(size: 11, weight: .medium))
@@ -412,6 +492,19 @@ struct CapsuleCustomizationView: View {
                             .foregroundStyle(
                                 item.isEnabled ? LightThemeTokens.textPrimary : LightThemeTokens.textSecondary
                             )
+
+                        if triggerVisualTheme == .radialWheel && item.kind == firstEnabledKind {
+                            Text(String(localized: "正下方 · 首选"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.activePillText)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(LightThemeTokens.activePillBackground, in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 0.75)
+                                )
+                        }
 
                         Spacer()
 
@@ -433,7 +526,12 @@ struct CapsuleCustomizationView: View {
                 }
                 .onMove { source, destination in
                     var updated = capsuleConfig
-                    updated.move(in: selectedMode, fromOffsets: source, toOffset: destination)
+                    updated.move(
+                        in: selectedMode,
+                        theme: triggerVisualTheme,
+                        fromOffsets: source,
+                        toOffset: destination
+                    )
                     capsuleConfig = updated
                 }
             }
@@ -452,10 +550,10 @@ struct CapsuleCustomizationView: View {
 
     private func toggleBinding(for kind: CapsuleActionKind) -> Binding<Bool> {
         Binding(
-            get: { capsuleConfig.isEnabled(kind, in: selectedMode) },
+            get: { capsuleConfig.isEnabled(kind, in: selectedMode, theme: triggerVisualTheme) },
             set: { newValue in
                 var updated = capsuleConfig
-                if updated.setEnabled(newValue, for: kind, in: selectedMode) {
+                if updated.setEnabled(newValue, for: kind, in: selectedMode, theme: triggerVisualTheme) {
                     capsuleConfig = updated
                 }
             }

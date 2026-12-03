@@ -169,9 +169,10 @@ final class TriggerCapsuleViewModel {
     var actionConfig: CapsuleActionConfig = .default
     var smartResolution: SmartTrailingResolution = .empty
     var visualTheme: TriggerVisualTheme = .capsule
+    var showRadialLabels: Bool = true
 
     var actions: [TriggerCapsuleAction] {
-        TriggerCapsuleAction.actions(for: context, config: actionConfig)
+        TriggerCapsuleAction.actions(for: context, config: actionConfig, theme: visualTheme)
     }
 
     /// Canonical radial wheel sector order: enabled fixed actions → optional smart primary → optional "More".
@@ -194,7 +195,10 @@ final class TriggerCapsuleViewModel {
                 smartResolution: smartResolution
             )
         case .radialWheel:
-            TriggerRadialWheelMetrics.visualSize(forItemCount: radialItems.count)
+            TriggerRadialWheelMetrics.visualSize(
+                forItemCount: radialItems.count,
+                showLabels: showRadialLabels
+            )
         }
     }
 
@@ -206,8 +210,95 @@ final class TriggerCapsuleViewModel {
                 smartResolution: smartResolution
             )
         case .radialWheel:
-            TriggerRadialWheelMetrics.windowSize(forItemCount: radialItems.count)
+            TriggerRadialWheelMetrics.windowSize(
+                forItemCount: radialItems.count,
+                showLabels: showRadialLabels
+            )
         }
+    }
+}
+
+/// Transparent circular AppKit overlay for the radial wheel center hub that accepts first mouse
+/// inside a non-activating `NSPanel`, dispatching left-click (direct Translate) and right-click
+/// (Smart Mode) with zero system context menu interference.
+private final class RadialHubInteractiveNSView: NSView {
+    var onLeftClick: (() -> Void)?
+    var onRightClick: (() -> Void)?
+    var onPressChanged: ((Bool) -> Void)?
+
+    private var isTrackingLeftClick = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        nil
+    }
+
+    private func isPointInsideCircle(_ localPoint: NSPoint) -> Bool {
+        let radius = min(bounds.width, bounds.height) / 2
+        guard radius > 0 else { return false }
+        let dx = localPoint.x - bounds.midX
+        let dy = localPoint.y - bounds.midY
+        return hypot(dx, dy) <= radius
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return isPointInsideCircle(local) ? self : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        guard isPointInsideCircle(local) else { return }
+        isTrackingLeftClick = true
+        onPressChanged?(true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isTrackingLeftClick else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        onPressChanged?(isPointInsideCircle(local))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isTrackingLeftClick else { return }
+        isTrackingLeftClick = false
+        onPressChanged?(false)
+        let local = convert(event.locationInWindow, from: nil)
+        if isPointInsideCircle(local) {
+            onLeftClick?()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        guard isPointInsideCircle(local) else { return }
+        onRightClick?()
+    }
+}
+
+private struct RadialHubClickOverlay: NSViewRepresentable {
+    let toolTip: String
+    let onLeftClick: () -> Void
+    let onRightClick: () -> Void
+    let onPressChanged: (Bool) -> Void
+
+    func makeNSView(context: Context) -> RadialHubInteractiveNSView {
+        let view = RadialHubInteractiveNSView()
+        view.onLeftClick = onLeftClick
+        view.onRightClick = onRightClick
+        view.onPressChanged = onPressChanged
+        view.toolTip = toolTip
+        return view
+    }
+
+    func updateNSView(_ nsView: RadialHubInteractiveNSView, context: Context) {
+        nsView.onLeftClick = onLeftClick
+        nsView.onRightClick = onRightClick
+        nsView.onPressChanged = onPressChanged
+        nsView.toolTip = toolTip
     }
 }
 
@@ -279,8 +370,11 @@ struct MoePeekPlusBrandGlyph: View {
 struct TriggerCapsuleView: View {
     let viewModel: TriggerCapsuleViewModel
     var isPreview: Bool = false
+    var replayTrigger: Int = 0
     let onPrimaryClick: () -> Void
     let onSelectAction: (PopupActionSlot) -> Void
+    var onHubLeftClick: (() -> Void)?
+    var onHubRightClick: (() -> Void)?
     var onSelectStyledExplain: (SmartPromptStyle) -> Void = { _ in }
     var onCopyAndDismiss: () -> Void = {}
     var onSearchInBrowser: () -> Void = {}
@@ -288,17 +382,24 @@ struct TriggerCapsuleView: View {
     var onToggleMoreMenu: () -> Void = {}
     var onHoverMoreButton: (Bool) -> Void = { _ in }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredAction: TriggerCapsuleAction?
     @State private var isSmartPrimaryHovered = false
     @State private var isMoreHovered = false
     @State private var hoveredRadialHit: RadialHitResult = .outside
     @State private var isHoveringRadialMore = false
+    @State private var radialSectorsRevealed: Bool
+    @State private var isHubPressed = false
+    @State private var replayTask: Task<Void, Never>?
 
     init(
         viewModel: TriggerCapsuleViewModel,
         isPreview: Bool = false,
+        replayTrigger: Int = 0,
         onPrimaryClick: @escaping () -> Void = {},
         onSelectAction: @escaping (PopupActionSlot) -> Void = { _ in },
+        onHubLeftClick: (() -> Void)? = nil,
+        onHubRightClick: (() -> Void)? = nil,
         onSelectStyledExplain: @escaping (SmartPromptStyle) -> Void = { _ in },
         onCopyAndDismiss: @escaping () -> Void = {},
         onSearchInBrowser: @escaping () -> Void = {},
@@ -308,14 +409,18 @@ struct TriggerCapsuleView: View {
     ) {
         self.viewModel = viewModel
         self.isPreview = isPreview
+        self.replayTrigger = replayTrigger
         self.onPrimaryClick = onPrimaryClick
         self.onSelectAction = onSelectAction
+        self.onHubLeftClick = onHubLeftClick
+        self.onHubRightClick = onHubRightClick
         self.onSelectStyledExplain = onSelectStyledExplain
         self.onCopyAndDismiss = onCopyAndDismiss
         self.onSearchInBrowser = onSearchInBrowser
         self.onSmartAction = onSmartAction
         self.onToggleMoreMenu = onToggleMoreMenu
         self.onHoverMoreButton = onHoverMoreButton
+        self._radialSectorsRevealed = State(initialValue: isPreview)
     }
 
     /// Convenience initializer for live preview mode in Settings.
@@ -325,7 +430,9 @@ struct TriggerCapsuleView: View {
         config: CapsuleActionConfig,
         smartResolution: SmartTrailingResolution = .empty,
         visualTheme: TriggerVisualTheme = .capsule,
+        showRadialLabels: Bool = true,
         isMoreMenuOpen: Bool = false,
+        replayTrigger: Int = 0,
         onToggleMoreMenu: @escaping () -> Void = {}
     ) {
         let vm = TriggerCapsuleViewModel()
@@ -335,7 +442,13 @@ struct TriggerCapsuleView: View {
         vm.actionConfig = config
         vm.smartResolution = smartResolution
         vm.visualTheme = visualTheme
-        self.init(viewModel: vm, isPreview: isPreview, onToggleMoreMenu: onToggleMoreMenu)
+        vm.showRadialLabels = showRadialLabels
+        self.init(
+            viewModel: vm,
+            isPreview: isPreview,
+            replayTrigger: replayTrigger,
+            onToggleMoreMenu: onToggleMoreMenu
+        )
     }
 
     private var showsExpanded: Bool {
@@ -367,8 +480,20 @@ struct TriggerCapsuleView: View {
         )
         .focusEffectDisabled()
         .onChange(of: viewModel.isExpanded) { _, expanded in
-            if !expanded {
+            if expanded {
+                if viewModel.visualTheme == .radialWheel {
+                    scheduleRadialReveal(resetFirst: false)
+                }
+            } else {
+                replayTask?.cancel()
+                replayTask = nil
+                var noAnim = Transaction()
+                noAnim.disablesAnimations = true
+                withTransaction(noAnim) {
+                    radialSectorsRevealed = false
+                }
                 hoveredRadialHit = .outside
+                isHubPressed = false
                 if isHoveringRadialMore {
                     isHoveringRadialMore = false
                     if !isPreview {
@@ -376,6 +501,35 @@ struct TriggerCapsuleView: View {
                     }
                 }
             }
+        }
+        .onChange(of: replayTrigger) { _, _ in
+            if showsExpanded && viewModel.visualTheme == .radialWheel {
+                scheduleRadialReveal(resetFirst: true)
+            }
+        }
+        .onDisappear {
+            replayTask?.cancel()
+            replayTask = nil
+        }
+    }
+
+    private func scheduleRadialReveal(resetFirst: Bool) {
+        replayTask?.cancel()
+        if reduceMotion {
+            radialSectorsRevealed = true
+            return
+        }
+        if resetFirst {
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                radialSectorsRevealed = false
+            }
+        }
+        replayTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(resetFirst ? 24 : 10))
+            guard !Task.isCancelled else { return }
+            radialSectorsRevealed = true
         }
     }
 
@@ -583,20 +737,21 @@ struct TriggerCapsuleView: View {
         .help(String(localized: "更多快捷操作（悬停或点击展开）"))
     }
 
-    // MARK: - Radial Wheel Expanded Theme (转盘模式)
+    // MARK: - Radial Wheel Expanded Theme (转盘模式 V2)
 
     private var expandedRadialWheel: some View {
         let items = viewModel.radialItems
         let itemCount = max(1, items.count)
-        let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: itemCount)
-        let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: itemCount)
+        let showLabels = viewModel.showRadialLabels
+        let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: itemCount, showLabels: showLabels)
+        let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: itemCount, showLabels: showLabels)
         let innerRadius = TriggerRadialWheelMetrics.innerRadius
         let centerHubRadius = TriggerRadialWheelMetrics.centerHubRadius
         let center = CGPoint(x: visualSize.width / 2, y: visualSize.height / 2)
         let sectors = RadialSectorGeometry.sectors(count: items.count)
-        let showsLabels = TriggerRadialWheelMetrics.showsSectorTextLabel(forItemCount: itemCount)
-        let labelRadius = TriggerRadialWheelMetrics.labelRadius(forItemCount: itemCount)
-        let maxLabelWidth: CGFloat = 42
+        let iconRadius = TriggerRadialWheelMetrics.iconRadius(forItemCount: itemCount, showLabels: showLabels)
+        let textRadius = TriggerRadialWheelMetrics.textRadius(forItemCount: itemCount)
+        let maxLabelWidth = TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: itemCount)
         let hoveredItem: TriggerRadialWheelItem? = {
             if case let .sector(idx) = hoveredRadialHit, items.indices.contains(idx) {
                 return items[idx]
@@ -610,6 +765,12 @@ struct TriggerCapsuleView: View {
                 let isHovered = hoveredRadialHit == .sector(sector.index)
                 let isMoreActive = item.isSmartMore && (isHovered || viewModel.isMoreMenuOpen)
                 let isHighlighted = isHovered || isMoreActive
+                let isRevealed = reduceMotion || radialSectorsRevealed
+                let enterAnimation: Animation? = reduceMotion
+                    ? nil
+                    : (radialSectorsRevealed
+                        ? .spring(response: 0.20, dampingFraction: 0.78).delay(Double(sector.index) * 0.020)
+                        : nil)
                 let visualShape = AnnularSectorShape(
                     startDegrees: sector.startDegrees,
                     endDegrees: sector.endDegrees,
@@ -636,12 +797,26 @@ struct TriggerCapsuleView: View {
                 let strokeColor: Color = (isHighlighted || item.isSmartPrimary)
                     ? LightThemeTokens.activePillBorder
                     : LightThemeTokens.flatPatchBorder
-                let strokeWidth: CGFloat = (isHighlighted || item.isSmartPrimary) ? 1.25 : 1.0
-                let labelPoint = RadialSectorGeometry.labelPoint(
+                let strokeWidth: CGFloat = isHighlighted ? 1.5 : (item.isSmartPrimary ? 1.15 : 1.0)
+                let iconPoint = RadialSectorGeometry.labelPoint(
                     center: center,
                     midDegrees: sector.midDegrees,
-                    radius: labelRadius
+                    radius: iconRadius
                 )
+                let textPoint = RadialSectorGeometry.labelPoint(
+                    center: center,
+                    midDegrees: sector.midDegrees,
+                    radius: textRadius
+                )
+                let foregroundColor: Color = {
+                    if isHighlighted || item.isSmartPrimary {
+                        return LightThemeTokens.activePillText
+                    }
+                    if item.isSmartMore {
+                        return LightThemeTokens.textSecondary
+                    }
+                    return LightThemeTokens.textPrimary
+                }()
 
                 Button {
                     handleRadialItemClick(item)
@@ -649,24 +824,67 @@ struct TriggerCapsuleView: View {
                     ZStack {
                         visualShape
                             .fill(fillColor)
+                        if isHighlighted {
+                            visualShape
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(0.45),
+                                            LightThemeTokens.activePillBorder.opacity(0.14),
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        }
                         visualShape
                             .stroke(strokeColor, lineWidth: strokeWidth)
-                        radialSectorContent(
+
+                        // Inner concentric ring: icon or color swatch
+                        radialSectorIcon(
                             for: item,
                             isHighlighted: isHighlighted,
-                            showsLabel: showsLabels,
-                            maxLabelWidth: maxLabelWidth
+                            showLabels: showLabels
                         )
-                        .position(labelPoint)
+                        .foregroundStyle(foregroundColor)
+                        .position(iconPoint)
                         .allowsHitTesting(false)
+
+                        // Outer concentric ring: upright 1-line text label (when enabled)
+                        if showLabels {
+                            Text(item.shortTitle)
+                                .font(.system(
+                                    size: 9.5,
+                                    weight: (isHighlighted || item.isSmartPrimary) ? .semibold : .medium
+                                ))
+                                .foregroundStyle(foregroundColor)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: maxLabelWidth)
+                                .position(textPoint)
+                                .allowsHitTesting(false)
+                        }
                     }
                     .frame(width: visualSize.width, height: visualSize.height)
+                    .scaleEffect(isHighlighted ? 1.035 : 1.0, anchor: .center)
+                    .shadow(
+                        color: isHighlighted ? LightThemeTokens.activePillBorder.opacity(0.22) : .clear,
+                        radius: isHighlighted ? 4 : 0,
+                        x: 0,
+                        y: isHighlighted ? 1 : 0
+                    )
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: isHighlighted)
                     .contentShape(hitShape)
                 }
                 .buttonStyle(.plain)
                 .contentShape(hitShape)
                 .help(item.helpText)
-                .zIndex(isHighlighted ? 2 : (item.isSmartPrimary ? 1 : 0))
+                .scaleEffect(isRevealed ? 1.0 : 0.80, anchor: .center)
+                .rotationEffect(.degrees(isRevealed ? 0 : -10), anchor: .center)
+                .opacity(isRevealed ? 1.0 : 0.0)
+                .animation(enterAnimation, value: radialSectorsRevealed)
+                .zIndex(isHighlighted ? 3 : (item.isSmartPrimary ? 1 : 0))
             }
 
             radialCenterHub(
@@ -678,6 +896,11 @@ struct TriggerCapsuleView: View {
             .zIndex(5)
         }
         .frame(width: visualSize.width, height: visualSize.height)
+        .onAppear {
+            if !isPreview && !radialSectorsRevealed {
+                scheduleRadialReveal(resetFirst: false)
+            }
+        }
         .onContinuousHover { phase in
             let nextHit: RadialHitResult = switch phase {
             case let .active(location):
@@ -709,55 +932,33 @@ struct TriggerCapsuleView: View {
         }
     }
 
-    private func radialSectorContent(
+    @ViewBuilder
+    private func radialSectorIcon(
         for item: TriggerRadialWheelItem,
         isHighlighted: Bool,
-        showsLabel: Bool,
-        maxLabelWidth: CGFloat
+        showLabels: Bool
     ) -> some View {
-        let foregroundColor: Color = {
-            if isHighlighted || item.isSmartPrimary {
-                return LightThemeTokens.activePillText
-            }
-            if item.isSmartMore {
-                return LightThemeTokens.textSecondary
-            }
-            return LightThemeTokens.textPrimary
-        }()
-
-        return VStack(spacing: 1.5) {
-            if let swatch = item.swatch {
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(
-                        Color(
-                            red: Double(swatch.red) / 255.0,
-                            green: Double(swatch.green) / 255.0,
-                            blue: Double(swatch.blue) / 255.0
-                        )
+        if let swatch = item.swatch {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(
+                    Color(
+                        red: Double(swatch.red) / 255.0,
+                        green: Double(swatch.green) / 255.0,
+                        blue: Double(swatch.blue) / 255.0
                     )
-                    .frame(width: 12, height: 12)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
-                    )
-            } else {
-                Image(systemName: item.iconSystemName)
-                    .font(.system(
-                        size: showsLabel ? 13.5 : 15,
-                        weight: (isHighlighted || item.isSmartPrimary) ? .semibold : .medium
-                    ))
-            }
-
-            if showsLabel {
-                Text(item.shortTitle)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: maxLabelWidth)
-            }
+                )
+                .frame(width: showLabels ? 12 : 14, height: showLabels ? 12 : 14)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
+                )
+        } else {
+            Image(systemName: item.iconSystemName)
+                .font(.system(
+                    size: showLabels ? 13.5 : 15.5,
+                    weight: (isHighlighted || item.isSmartPrimary) ? .semibold : .medium
+                ))
         }
-        .foregroundStyle(foregroundColor)
     }
 
     private func radialCenterHub(
@@ -768,85 +969,120 @@ struct TriggerCapsuleView: View {
     ) -> some View {
         let hubDiameter = centerHubRadius * 2
         let hitDiameter = innerRadius * 2
+        let isDirectHubHover = isHubHovered && hoveredItem == nil
         let borderColor: Color = {
-            if isHubHovered {
+            if isDirectHubHover {
                 return LightThemeTokens.activePillBorder
             }
             if hoveredItem != nil {
-                return LightThemeTokens.activePillBorder.opacity(0.75)
+                return LightThemeTokens.activePillBorder.opacity(0.80)
             }
             return LightThemeTokens.flatPatchBorder
         }()
-        let borderWidth: CGFloat = isHubHovered ? 1.25 : 1.0
+        let borderWidth: CGFloat = isDirectHubHover ? 1.5 : (hoveredItem != nil ? 1.15 : 1.0)
+        let hubFill: Color = isDirectHubHover
+            ? LightThemeTokens.activePillBackground.opacity(0.75)
+            : LightThemeTokens.flatPatchFill
+        let hubTooltip = String(localized: "左键：直接翻译 · 右键：智能模式")
 
-        return Button {
-            guard !isPreview else { return }
-            onPrimaryClick()
-        } label: {
-            ZStack {
-                ZStack(alignment: .topTrailing) {
-                    ZStack {
-                        Circle()
-                            .fill(LightThemeTokens.flatPatchFill)
-                        Circle()
-                            .inset(by: 1)
-                            .strokeBorder(LightThemeTokens.flatPatchOuterRing, lineWidth: 0.75)
-                        Circle()
-                            .strokeBorder(borderColor, lineWidth: borderWidth)
+        return ZStack {
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    Circle()
+                        .fill(hubFill)
+                    Circle()
+                        .inset(by: 1)
+                        .strokeBorder(LightThemeTokens.flatPatchOuterRing, lineWidth: 0.75)
+                    Circle()
+                        .strokeBorder(borderColor, lineWidth: borderWidth)
 
-                        if let hoveredItem {
-                            VStack(spacing: 1.5) {
-                                if let swatch = hoveredItem.swatch {
-                                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                        .fill(
-                                            Color(
-                                                red: Double(swatch.red) / 255.0,
-                                                green: Double(swatch.green) / 255.0,
-                                                blue: Double(swatch.blue) / 255.0
-                                            )
+                    if let hoveredItem {
+                        VStack(spacing: 1.5) {
+                            if let swatch = hoveredItem.swatch {
+                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                    .fill(
+                                        Color(
+                                            red: Double(swatch.red) / 255.0,
+                                            green: Double(swatch.green) / 255.0,
+                                            blue: Double(swatch.blue) / 255.0
                                         )
-                                        .frame(width: 10, height: 10)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                                .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
-                                        )
-                                } else {
-                                    Image(systemName: hoveredItem.iconSystemName)
-                                        .font(.system(size: 12, weight: .semibold))
-                                }
-                                Text(hoveredItem.hubTitle)
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                    .truncationMode(.tail)
-                                    .frame(maxWidth: hubDiameter - 6)
+                                    )
+                                    .frame(width: 10, height: 10)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                            .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
+                                    )
+                            } else {
+                                Image(systemName: hoveredItem.iconSystemName)
+                                    .font(.system(size: 12.5, weight: .semibold))
                             }
-                            .foregroundStyle(LightThemeTokens.activePillText)
-                        } else {
-                            MoePeekPlusBrandGlyph(size: 18, tint: LightThemeTokens.pinnedAccent)
+                            Text(hoveredItem.hubTitle)
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: hubDiameter - 8)
                         }
-                    }
-                    .frame(width: hubDiameter, height: hubDiameter)
-
-                    if hoveredItem == nil, viewModel.smartResolution.hasContextualPrimary {
-                        Circle()
-                            .fill(LightThemeTokens.pinnedAccent)
-                            .frame(width: 7, height: 7)
-                            .overlay(Circle().stroke(LightThemeTokens.flatPatchFill, lineWidth: 1.2))
-                            .offset(x: -1, y: 1)
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                    } else if isDirectHubHover {
+                        VStack(spacing: 1) {
+                            MoePeekPlusBrandGlyph(size: 16, tint: LightThemeTokens.pinnedAccent)
+                            Text(String(localized: "翻译"))
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.activePillText)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        MoePeekPlusBrandGlyph(size: 19, tint: LightThemeTokens.pinnedAccent)
                     }
                 }
+                .frame(width: hubDiameter, height: hubDiameter)
+                .scaleEffect(isHubPressed ? 0.94 : 1.0)
+                .shadow(
+                    color: isDirectHubHover ? LightThemeTokens.activePillBorder.opacity(0.20) : .clear,
+                    radius: isDirectHubHover ? 3 : 0,
+                    x: 0,
+                    y: isDirectHubHover ? 1 : 0
+                )
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: isDirectHubHover)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: isHubPressed)
+
+                if hoveredItem == nil, viewModel.smartResolution.hasContextualPrimary {
+                    Circle()
+                        .fill(LightThemeTokens.pinnedAccent)
+                        .frame(width: 7, height: 7)
+                        .overlay(Circle().stroke(LightThemeTokens.flatPatchFill, lineWidth: 1.2))
+                        .offset(x: -1, y: 1)
+                }
             }
-            .frame(width: hitDiameter, height: hitDiameter)
-            .contentShape(Circle())
+
+            if !isPreview {
+                RadialHubClickOverlay(
+                    toolTip: hubTooltip,
+                    onLeftClick: {
+                        if let onHubLeftClick {
+                            onHubLeftClick()
+                        } else {
+                            onSelectAction(.translate)
+                        }
+                    },
+                    onRightClick: {
+                        if let onHubRightClick {
+                            onHubRightClick()
+                        } else {
+                            onPrimaryClick()
+                        }
+                    },
+                    onPressChanged: { pressed in
+                        isHubPressed = pressed
+                    }
+                )
+                .frame(width: hitDiameter, height: hitDiameter)
+            }
         }
-        .buttonStyle(.plain)
+        .frame(width: hitDiameter, height: hitDiameter)
         .contentShape(Circle())
-        .help(
-            viewModel.smartResolution.primary.map {
-                String(localized: "单击智能处理（已识别：\($0.title)）")
-            } ?? String(localized: "单击智能处理")
-        )
+        .help(hubTooltip)
     }
 
     private func handleRadialItemClick(_ item: TriggerRadialWheelItem) {

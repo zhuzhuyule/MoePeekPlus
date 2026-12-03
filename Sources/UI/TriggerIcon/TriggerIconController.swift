@@ -91,6 +91,7 @@ final class TriggerIconController: NSObject {
     private let searchConfigProvider: @MainActor () -> SearchEngineConfig
     private let smartCapsuleConfigProvider: @MainActor () -> SmartCapsuleConfig
     private let visualThemeProvider: @MainActor () -> TriggerVisualTheme
+    private let radialShowLabelsProvider: @MainActor () -> Bool
     private let urlOpener: @MainActor (URL) -> Bool
     private let fileRevealer: @MainActor (String) -> Bool
     private let onPasteboardWrite: @MainActor (String) -> Void
@@ -139,6 +140,7 @@ final class TriggerIconController: NSObject {
         searchConfigProvider: @escaping @MainActor () -> SearchEngineConfig = { Defaults[.searchEngineConfig] },
         smartCapsuleConfigProvider: @escaping @MainActor () -> SmartCapsuleConfig = { Defaults[.smartCapsuleConfig] },
         visualThemeProvider: @escaping @MainActor () -> TriggerVisualTheme = { Defaults[.triggerVisualTheme] },
+        radialShowLabelsProvider: @escaping @MainActor () -> Bool = { Defaults[.radialWheelShowLabels] },
         urlOpener: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) },
         fileRevealer: @escaping @MainActor (String) -> Bool = { path in
             guard let target = LocalMicroDataDetector.safeFinderRevealURL(for: path) else {
@@ -155,6 +157,7 @@ final class TriggerIconController: NSObject {
         self.searchConfigProvider = searchConfigProvider
         self.smartCapsuleConfigProvider = smartCapsuleConfigProvider
         self.visualThemeProvider = visualThemeProvider
+        self.radialShowLabelsProvider = radialShowLabelsProvider
         self.urlOpener = urlOpener
         self.fileRevealer = fileRevealer
         self.onPasteboardWrite = onPasteboardWrite
@@ -185,6 +188,7 @@ final class TriggerIconController: NSObject {
         viewModel.context = context
         viewModel.actionConfig = capsuleConfigProvider()
         viewModel.visualTheme = visualThemeProvider()
+        viewModel.showRadialLabels = radialShowLabelsProvider()
         viewModel.smartResolution = SmartTrailingResolver.resolve(
             for: text,
             config: smartCapsuleConfigProvider()
@@ -207,6 +211,14 @@ final class TriggerIconController: NSObject {
             onSelectAction: { [weak self] slot in
                 self?.lastTriggerWasPrimaryBall = false
                 self?.send(.actionClicked(slot))
+            },
+            onHubLeftClick: { [weak self] in
+                self?.lastTriggerWasPrimaryBall = false
+                self?.send(.actionClicked(.translate))
+            },
+            onHubRightClick: { [weak self] in
+                self?.lastTriggerWasPrimaryBall = true
+                self?.send(.primaryCircleClicked)
             },
             onSelectStyledExplain: { [weak self] style in
                 self?.lastTriggerWasPrimaryBall = false
@@ -338,8 +350,20 @@ final class TriggerIconController: NSObject {
         send(.styledExplainClicked(style))
     }
 
-    /// Testing hook to simulate clicking the collapsed trigger ball or expanded radial center hub.
+    /// Testing hook to simulate clicking the collapsed trigger ball directly (Smart Mode).
     func triggerPrimaryClickForTesting() {
+        lastTriggerWasPrimaryBall = true
+        send(.primaryCircleClicked)
+    }
+
+    /// Testing hook to simulate left-clicking the expanded radial wheel center hub (Direct Translate).
+    func triggerRadialHubLeftClickForTesting() {
+        lastTriggerWasPrimaryBall = false
+        send(.actionClicked(.translate))
+    }
+
+    /// Testing hook to simulate right-clicking the expanded radial wheel center hub (Smart Mode).
+    func triggerRadialHubRightClickForTesting() {
         lastTriggerWasPrimaryBall = true
         send(.primaryCircleClicked)
     }

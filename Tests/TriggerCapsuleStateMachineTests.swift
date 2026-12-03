@@ -163,8 +163,9 @@ struct TriggerCapsuleStateMachineTests {
 
 @Suite("Radial Wheel Theme (转盘模式)", .serialized)
 struct TriggerRadialWheelThemeTests {
-    @Test func visualThemeDefaultsToCapsuleAndRoundTripsCodableAndDefaults() throws {
+    @Test func visualThemeAndShowLabelsDefaultsRoundTripCodableAndDefaults() throws {
         #expect(Defaults.Keys.triggerVisualTheme.defaultValue == .capsule)
+        #expect(Defaults.Keys.radialWheelShowLabels.defaultValue == true)
         #expect(TriggerVisualTheme.allCases == [.capsule, .radialWheel])
         #expect(TriggerVisualTheme.capsule.title == "胶囊模式")
         #expect(TriggerVisualTheme.radialWheel.title == "转盘模式")
@@ -176,77 +177,139 @@ struct TriggerRadialWheelThemeTests {
         let decoded = try JSONDecoder().decode(TriggerVisualTheme.self, from: encoded)
         #expect(decoded == .radialWheel)
 
-        // Defaults persistence round-trip (restoring original value after test)
-        let original = Defaults[.triggerVisualTheme]
-        defer { Defaults[.triggerVisualTheme] = original }
+        // Defaults persistence round-trip (restoring original values after test)
+        let originalTheme = Defaults[.triggerVisualTheme]
+        let originalShowLabels = Defaults[.radialWheelShowLabels]
+        defer {
+            Defaults[.triggerVisualTheme] = originalTheme
+            Defaults[.radialWheelShowLabels] = originalShowLabels
+        }
         Defaults[.triggerVisualTheme] = .radialWheel
         #expect(Defaults[.triggerVisualTheme] == .radialWheel)
         Defaults[.triggerVisualTheme] = .capsule
         #expect(Defaults[.triggerVisualTheme] == .capsule)
+
+        Defaults[.radialWheelShowLabels] = false
+        #expect(Defaults[.radialWheelShowLabels] == false)
+        Defaults[.radialWheelShowLabels] = true
+        #expect(Defaults[.radialWheelShowLabels] == true)
     }
 
-    @Test func radialWheelMetricsAdaptAcrossItemCounts() {
-        #expect(TriggerRadialWheelMetrics.centerHubRadius == 22)
-        #expect(TriggerRadialWheelMetrics.innerRadius == 26)
+    @Test func radialWheelMetricsAdaptAcrossItemCountsAndLabelToggle() {
+        #expect(TriggerRadialWheelMetrics.centerHubRadius == 24)
+        #expect(TriggerRadialWheelMetrics.innerRadius == 28)
 
-        // <= 6 items -> outerRadius 86, visual 184x184, window 196x196, labeled sectors at midpoint radius 56
-        for count in [1, 4, 6] {
-            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count) == 86)
-            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count) == CGSize(width: 184, height: 184))
-            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count) == CGSize(width: 196, height: 196))
-            #expect(TriggerRadialWheelMetrics.showsSectorTextLabel(forItemCount: count))
-            #expect(abs(TriggerRadialWheelMetrics.labelRadius(forItemCount: count) - 56.0) < 0.001)
+        // showLabels == true: <= 8 items -> outer 96, icon 42, text 74, visual 204x204, window 216x216
+        for count in [1, 4, 5, 6, 7, 8] {
+            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true) == 96)
+            #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true) == 42)
+            #expect(TriggerRadialWheelMetrics.textRadius(forItemCount: count) == 74)
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 204, height: 204))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 216, height: 216))
         }
 
-        // 7...8 items -> outerRadius 86, visual 184x184, window 196x196, crisp icon-only sectors
-        for count in [7, 8] {
-            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count) == 86)
-            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count) == CGSize(width: 184, height: 184))
-            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count) == CGSize(width: 196, height: 196))
-            #expect(!TriggerRadialWheelMetrics.showsSectorTextLabel(forItemCount: count))
-        }
-
-        // >= 9 items -> outerRadius 94, visual 200x200, window 212x212, crisp icon-only sectors
+        // showLabels == true: >= 9 items -> outer 104, icon 46, text 80, visual 220x220, window 232x232
         for count in [9, 10] {
-            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count) == 94)
-            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count) == CGSize(width: 200, height: 200))
-            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count) == CGSize(width: 212, height: 212))
-            #expect(!TriggerRadialWheelMetrics.showsSectorTextLabel(forItemCount: count))
+            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true) == 104)
+            #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true) == 46)
+            #expect(TriggerRadialWheelMetrics.textRadius(forItemCount: count) == 80)
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 220, height: 220))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 232, height: 232))
+        }
+
+        // showLabels == false (compact icon-only wheel)
+        for count in [1, 4, 6, 8] {
+            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: false) == 74)
+            #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: false) == 51)
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: false) == CGSize(width: 160, height: 160))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: false) == CGSize(width: 172, height: 172))
+        }
+        for count in [9, 10] {
+            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: false) == 82)
+            #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: false) == 55)
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: false) == CGSize(width: 176, height: 176))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: false) == CGSize(width: 188, height: 188))
         }
     }
 
-    @Test func radialSectorContentBoxRetainsGeometricClearanceForOneThroughSixItems() {
-        let center = CGPoint(x: 100, y: 100)
+    @Test func radialDualRingGeometricClearanceHoldsForAllAnglesAcross1Through8Items() {
+        let center = CGPoint(x: 120, y: 120)
         let innerRadius = TriggerRadialWheelMetrics.innerRadius
         let gapWidth: CGFloat = 2.0
-        let boxHalfWidth: CGFloat = 20.0  // 40pt wide content box
-        let boxHalfHeight: CGFloat = 15.0 // 30pt tall content box
+        let iconHalfW: CGFloat = 8.0   // 16x16pt icon box
+        let iconHalfH: CGFloat = 8.0
+        let labelHalfW: CGFloat = 19.0 // 38x12pt label box
+        let labelHalfH: CGFloat = 6.0
 
-        for count in 1...6 {
-            let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: count)
-            let labelRadius = TriggerRadialWheelMetrics.labelRadius(forItemCount: count)
-            let sectors = RadialSectorGeometry.sectors(count: count)
+        for count in 1...8 {
             let sweep = 360.0 / Double(count)
+            let sectors = RadialSectorGeometry.sectors(count: count)
+
+            // 1. Labeled dual-ring mode (`showLabels == true`)
+            let outerLabeled = TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true)
+            let iconR = TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true)
+            let textR = TriggerRadialWheelMetrics.textRadius(forItemCount: count)
 
             for sector in sectors {
-                let pt = RadialSectorGeometry.labelPoint(
-                    center: center,
-                    midDegrees: sector.midDegrees,
-                    radius: labelRadius
-                )
-                let corners = [
-                    CGPoint(x: pt.x - boxHalfWidth, y: pt.y - boxHalfHeight),
-                    CGPoint(x: pt.x + boxHalfWidth, y: pt.y - boxHalfHeight),
-                    CGPoint(x: pt.x - boxHalfWidth, y: pt.y + boxHalfHeight),
-                    CGPoint(x: pt.x + boxHalfWidth, y: pt.y + boxHalfHeight),
-                ]
+                let iconPt = RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: iconR)
+                let textPt = RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: textR)
 
+                // Exact Euclidean separation between axis-aligned 16x16 icon box and 38x12 label box >= 2pt
+                let dxSep = max(0, abs(textPt.x - iconPt.x) - (iconHalfW + labelHalfW))
+                let dySep = max(0, abs(textPt.y - iconPt.y) - (iconHalfH + labelHalfH))
+                #expect(dxSep > 0 || dySep > 0)
+                let boxSeparation = hypot(dxSep, dySep)
+                #expect(boxSeparation >= 2.0)
+
+                let boxes: [(CGPoint, CGFloat, CGFloat)] = [
+                    (iconPt, iconHalfW, iconHalfH),
+                    (textPt, labelHalfW, labelHalfH),
+                ]
+                for (pt, hw, hh) in boxes {
+                    let corners = [
+                        CGPoint(x: pt.x - hw, y: pt.y - hh),
+                        CGPoint(x: pt.x + hw, y: pt.y - hh),
+                        CGPoint(x: pt.x - hw, y: pt.y + hh),
+                        CGPoint(x: pt.x + hw, y: pt.y + hh),
+                    ]
+                    for corner in corners {
+                        let dx = corner.x - center.x
+                        let dy = corner.y - center.y
+                        let r = hypot(dx, dy)
+                        #expect(r >= innerRadius + 1.5)
+                        #expect(r <= outerLabeled - 1.5)
+
+                        if count > 1 {
+                            let angleDeg = atan2(Double(dy), Double(dx)) * 180.0 / .pi
+                            var diff = (angleDeg - sector.midDegrees).truncatingRemainder(dividingBy: 360.0)
+                            if diff > 180.0 { diff -= 360.0 }
+                            if diff < -180.0 { diff += 360.0 }
+                            let halfGapDeg = asin(Double((gapWidth / 2.0) / r)) * 180.0 / .pi
+                            let allowedHalfSweep = sweep / 2.0 - halfGapDeg
+                            #expect(abs(diff) < allowedHalfSweep)
+                        }
+                    }
+                }
+            }
+
+            // 2. Compact icon-only mode (`showLabels == false`)
+            let outerCompact = TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: false)
+            let compactIconR = TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: false)
+
+            for sector in sectors {
+                let iconPt = RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: compactIconR)
+                let corners = [
+                    CGPoint(x: iconPt.x - iconHalfW, y: iconPt.y - iconHalfH),
+                    CGPoint(x: iconPt.x + iconHalfW, y: iconPt.y - iconHalfH),
+                    CGPoint(x: iconPt.x - iconHalfW, y: iconPt.y + iconHalfH),
+                    CGPoint(x: iconPt.x + iconHalfW, y: iconPt.y + iconHalfH),
+                ]
                 for corner in corners {
                     let dx = corner.x - center.x
                     let dy = corner.y - center.y
                     let r = hypot(dx, dy)
                     #expect(r >= innerRadius + 1.5)
-                    #expect(r <= outerRadius - 2.0)
+                    #expect(r <= outerCompact - 1.5)
 
                     if count > 1 {
                         let angleDeg = atan2(Double(dy), Double(dx)) * 180.0 / .pi
@@ -262,11 +325,71 @@ struct TriggerRadialWheelThemeTests {
         }
     }
 
+    @Test @MainActor func capsuleActionConfigBackwardCompatibleDecodingAndIndependentRadialPresets() throws {
+        // Legacy JSON lacking radialSelectionActions / radialScreenshotActions
+        let legacyJSON = """
+        {
+          "selectionActions": [
+            { "kind": "translate", "isEnabled": true },
+            { "kind": "copy", "isEnabled": true }
+          ],
+          "screenshotActions": [
+            { "kind": "pureOCR", "isEnabled": true }
+          ]
+        }
+        """
+
+        let decoded = try JSONDecoder().decode(CapsuleActionConfig.self, from: Data(legacyJSON.utf8))
+
+        // Capsule theme actions preserved verbatim
+        #expect(decoded.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
+        #expect(decoded.enabledKinds(for: .screenshot, theme: .capsule) == [.pureOCR])
+
+        // Radial wheel defaults to 7 enabled actions per mode (forming 8-direction compass wheel with .smartMore)
+        #expect(
+            decoded.enabledKinds(for: .selection, theme: .radialWheel)
+                == [.explainKISS, .translate, .ask, .copy, .search, .explainELI5, .explain]
+        )
+        #expect(
+            decoded.enabledKinds(for: .screenshot, theme: .radialWheel)
+                == [.explainKISS, .translate, .pureOCR, .ask, .copy, .explainELI5, .search]
+        )
+        #expect(!decoded.isEnabled(.pureOCR, in: .selection, theme: .radialWheel))
+        #expect(!decoded.isEnabled(.explain, in: .screenshot, theme: .radialWheel))
+
+        // Plain-text selection in radialWheel viewModel -> 7 fixed + 1 smartMore = exact 8 orthogonal directions
+        let vm = TriggerCapsuleViewModel()
+        vm.context = .selection
+        vm.visualTheme = .radialWheel
+        vm.actionConfig = decoded
+        vm.smartResolution = SmartTrailingResolver.resolve(for: "Hello MoePeekPlus", config: .default)
+        #expect(vm.actions.count == 7)
+        #expect(vm.radialItems.count == 8)
+        #expect(vm.radialItems.last?.isSmartMore == true)
+
+        // Theme-isolated mutations & Codable round-trip
+        var mutated = decoded
+        let didDisableExplain = mutated.setEnabled(false, for: .explain, in: .selection, theme: .radialWheel)
+        #expect(didDisableExplain)
+        mutated.move(in: .selection, theme: .radialWheel, fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        #expect(mutated.enabledKinds(for: .selection, theme: .radialWheel).first == .translate)
+        #expect(mutated.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
+
+        let reencoded = try JSONEncoder().encode(mutated)
+        let redecoded = try JSONDecoder().decode(CapsuleActionConfig.self, from: reencoded)
+        #expect(redecoded == mutated)
+
+        // Reset only radial selection leaves capsule selection untouched
+        mutated.reset(mode: .selection, theme: .radialWheel)
+        #expect(mutated.enabledKinds(for: .selection, theme: .radialWheel).first == .explainKISS)
+        #expect(mutated.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
+    }
+
     @Test func annularSectorShapeProducesClosedFiniteNonEmptyPathsForCount2_3_10() {
         let innerRadius = TriggerRadialWheelMetrics.innerRadius
-        for count in [1, 2, 3, 4, 6, 8, 10] {
-            let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: count)
-            let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: count)
+        for count in [1, 2, 3, 4, 5, 6, 8, 10] {
+            let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true)
+            let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true)
             let bounds = CGRect(origin: .zero, size: visualSize)
             let sectors = RadialSectorGeometry.sectors(count: count)
             #expect(sectors.count == count)
@@ -300,7 +423,7 @@ struct TriggerRadialWheelThemeTests {
         }
     }
 
-    @Test @MainActor func primaryCircleClickFromExpandedAndLeavingGraceCancelsTimersAndTriggersPrimaryCallback() {
+    @Test @MainActor func dualActionRadialCenterHubLeftClickTranslatesAndRightClickTriggersSmartMode() {
         // 1. State machine: .primaryCircleClicked from .expanded and .leavingGrace cancels all timers & triggers translate
         var expandedSM = TriggerCapsuleStateMachine(mode: .clickTranslateHoverExpand)
         _ = expandedSM.send(.show)
@@ -349,40 +472,81 @@ struct TriggerRadialWheelThemeTests {
             #expect(hoveringEffects.contains(.triggerAction(.translate)))
         }
 
-        // 3. Controller in radialWheel mode: clicking expanded center hub fires onPrimaryClickRequested and dismisses
+        // 3. Controller in radialWheel mode:
+        //    - Left-click center hub -> direct Translate via onActionRequested(.translate, text), NOT onPrimaryClickRequested
+        //    - Right-click center hub -> Smart Mode via onPrimaryClickRequested(text), NOT onActionRequested
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
 
-        var primaryTexts: [String] = []
+        var directActions: [(PopupActionSlot, String)] = []
+        var smartPrimaryTexts: [String] = []
         let controller = TriggerIconController(
             pasteboard: pasteboard,
             suppressWindowOrdering: true,
             capsuleConfigProvider: { .default },
             smartCapsuleConfigProvider: { .default },
             visualThemeProvider: { .radialWheel },
+            radialShowLabelsProvider: { true },
             onPasteboardWrite: { _ in }
         )
         defer { controller.dismissSilently() }
-        controller.onPrimaryClickRequested = { text in primaryTexts.append(text) }
+        controller.onActionRequested = { slot, text in directActions.append((slot, text)) }
+        controller.onPrimaryClickRequested = { text in smartPrimaryTexts.append(text) }
 
-        controller.show(text: "Center hub click", near: NSPoint(x: 420, y: 420), context: .selection)
+        // Left-click hub
+        controller.show(text: "Direct translate hub", near: NSPoint(x: 420, y: 420), context: .selection)
         controller.triggerExpandForTesting()
         #expect(controller.viewModel.isExpanded)
 
-        controller.triggerPrimaryClickForTesting()
-        #expect(primaryTexts == ["Center hub click"])
+        controller.triggerRadialHubLeftClickForTesting()
+        #expect(directActions.count == 1)
+        #expect(directActions.first?.0 == .translate)
+        #expect(directActions.first?.1 == "Direct translate hub")
+        #expect(smartPrimaryTexts.isEmpty)
+        #expect(!controller.isVisible)
+        #expect(!controller.viewModel.isExpanded)
+
+        // Right-click hub
+        controller.show(text: "Smart mode hub", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        #expect(controller.viewModel.isExpanded)
+
+        controller.triggerRadialHubRightClickForTesting()
+        #expect(smartPrimaryTexts == ["Smart mode hub"])
+        #expect(directActions.count == 1)
         #expect(!controller.isVisible)
         #expect(!controller.viewModel.isExpanded)
     }
 
-    @Test func radialSectorGeometrySymmetryAndPolarHitTestingAccuracy() {
-        let center = CGPoint(x: 100, y: 100)
+    @Test func radialSectorGeometryBottomFirstAnchorAndPolarHitTestingAccuracy() {
+        let center = CGPoint(x: 120, y: 120)
 
-        for count in [1, 4, 6, 8] {
+        func normalizedBearing(_ deg: Double) -> Double {
+            let mod = deg.truncatingRemainder(dividingBy: 360.0)
+            return mod < 0 ? mod + 360.0 : mod
+        }
+
+        // Exact compass bearings verification
+        let bearings8 = RadialSectorGeometry.sectors(count: 8).map { normalizedBearing($0.midDegrees) }
+        #expect(bearings8 == [90, 135, 180, 225, 270, 315, 0, 45])
+
+        let bearings6 = RadialSectorGeometry.sectors(count: 6).map { normalizedBearing($0.midDegrees) }
+        #expect(bearings6 == [90, 150, 210, 270, 330, 30])
+
+        let bearings5 = RadialSectorGeometry.sectors(count: 5).map { normalizedBearing($0.midDegrees) }
+        let expected5: [Double] = [90, 162, 234, 306, 18]
+        for (actual, expected) in zip(bearings5, expected5) {
+            #expect(abs(actual - expected) < 0.0001)
+        }
+
+        let bearings4 = RadialSectorGeometry.sectors(count: 4).map { normalizedBearing($0.midDegrees) }
+        #expect(bearings4 == [90, 180, 270, 0])
+
+        for count in [1, 4, 5, 6, 8] {
             let sectors = RadialSectorGeometry.sectors(count: count)
             #expect(sectors.count == count)
-            // Item 0 always centered strictly at -90° (12 o'clock)
-            #expect(abs(sectors[0].midDegrees - (-90.0)) < 0.0001)
+            // Item 0 always centered strictly at +90° (6 o'clock straight bottom)
+            #expect(abs(sectors[0].midDegrees - 90.0) < 0.0001)
 
             // Total sweep equals 360° and adjacent sectors meet seamlessly without overlap or gap
             let totalSweep = sectors.reduce(0.0) { $0 + ($1.endDegrees - $1.startDegrees) }
@@ -391,12 +555,12 @@ struct TriggerRadialWheelThemeTests {
                 #expect(abs(sectors[i].startDegrees - sectors[i - 1].endDegrees) < 0.0001)
             }
 
-            let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: count)
+            let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true)
             let innerRadius = TriggerRadialWheelMetrics.innerRadius
             let hubRadius = TriggerRadialWheelMetrics.centerHubRadius
 
-            // Center hub + seamless 4pt inner ring transition (0...26pt) -> .centerHub
-            for r in [CGFloat(0), CGFloat(10), hubRadius, CGFloat(24), innerRadius] {
+            // Center hub + seamless 4pt inner ring transition (0...28pt) -> .centerHub
+            for r in [CGFloat(0), CGFloat(10), hubRadius, CGFloat(26), innerRadius] {
                 let hit = RadialSectorGeometry.hitTest(
                     point: CGPoint(x: center.x + r, y: center.y),
                     center: center,
@@ -450,12 +614,12 @@ struct TriggerRadialWheelThemeTests {
                     outerRadius: outerRadius,
                     gapWidth: count > 1 ? 2.0 : 0
                 )
-                let path = shape.path(in: CGRect(x: 0, y: 0, width: 200, height: 200))
+                let path = shape.path(in: CGRect(x: 0, y: 0, width: 240, height: 240))
                 #expect(!path.isEmpty)
             }
 
             // Strictly outside outerRadius + 6pt returns .outside
-            let outsidePt = CGPoint(x: center.x, y: center.y - (outerRadius + 7))
+            let outsidePt = CGPoint(x: center.x, y: center.y + (outerRadius + 7))
             let outsideHit = RadialSectorGeometry.hitTest(
                 point: outsidePt,
                 center: center,
@@ -472,7 +636,7 @@ struct TriggerRadialWheelThemeTests {
         let visibleFrame = CGRect(x: -1440, y: 80, width: 1440, height: 900)
         let pad = TriggerCapsuleMetrics.shadowPadding
         let margin = TriggerCapsuleMetrics.screenEdgeMargin
-        let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: 6)
+        let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: 8, showLabels: true)
 
         // Centered cursor: radial visual frame centers exactly on collapsed visual center
         let centerCollapsed = TriggerCapsuleGeometry.collapsedFrame(
@@ -516,12 +680,11 @@ struct TriggerRadialWheelThemeTests {
         }
     }
 
-    @Test @MainActor func controllerHeadlessRadialWheelCallbacksAndNonOverlappingMoreMenuPlacement() {
+    @Test @MainActor func controllerHeadlessRadialWheelCallbacksAndRightFirstMoreMenuPlacement() {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
 
-        var actionConfig = CapsuleActionConfig.default
-        actionConfig.setEnabled(true, for: .explainKISS, in: .selection)
+        let actionConfig = CapsuleActionConfig.default
 
         var translatedSlots: [(PopupActionSlot, String)] = []
         var styledExplains: [(SmartPromptStyle, String)] = []
@@ -534,6 +697,7 @@ struct TriggerRadialWheelThemeTests {
             capsuleConfigProvider: { actionConfig },
             smartCapsuleConfigProvider: { .default },
             visualThemeProvider: { .radialWheel },
+            radialShowLabelsProvider: { true },
             urlOpener: { url in
                 openedURLs.append(url)
                 return true
@@ -550,14 +714,21 @@ struct TriggerRadialWheelThemeTests {
         controller.show(text: urlText, near: NSPoint(x: 420, y: 420), context: .selection)
         #expect(controller.isVisible)
         #expect(controller.viewModel.visualTheme == .radialWheel)
-        // 5 fixed actions + 1 smart primary (打开链接) + 1 smartMore = 7 radial items -> 196x196 window
-        #expect(controller.viewModel.radialItems.count == 7)
-        #expect(controller.viewModel.expandedWindowSize == TriggerRadialWheelMetrics.windowSize(forItemCount: 7))
+        #expect(controller.viewModel.showRadialLabels == true)
+        // Default radial selection has 7 fixed actions + 1 smart primary (打开链接) + 1 smartMore = 9 radial items
+        #expect(controller.viewModel.radialItems.count == 9)
+        #expect(
+            controller.viewModel.expandedWindowSize
+                == TriggerRadialWheelMetrics.windowSize(forItemCount: 9, showLabels: true)
+        )
 
         // Expand & collapse transitions
         controller.triggerExpandForTesting()
         #expect(controller.viewModel.isExpanded)
-        #expect(controller.testingPanelFrame?.size == TriggerRadialWheelMetrics.windowSize(forItemCount: 7))
+        #expect(
+            controller.testingPanelFrame?.size
+                == TriggerRadialWheelMetrics.windowSize(forItemCount: 9, showLabels: true)
+        )
 
         // Open "More" menu in radialWheel mode -> must sit cleanly beside the wheel without overlapping sectors
         controller.triggerOpenMoreMenuForTesting()
@@ -604,39 +775,44 @@ struct TriggerRadialWheelThemeTests {
         #expect(openedURLs.count == 1)
 
         // Pure geometry test for More menu side placement in radialWheel mode:
-        // prefers LEFT first (immediately beside top-left `.smartMore` wedge), falling back to RIGHT near left edge.
+        // prefers RIGHT first (immediately beside bottom-right `.smartMore` wedge), falling back to LEFT near right edge.
         let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let menuSize = CGSize(width: 264, height: 240)
-        let wheelSize = TriggerRadialWheelMetrics.windowSize(forItemCount: 6)
+        let wheelSize = TriggerRadialWheelMetrics.windowSize(forItemCount: 8, showLabels: true)
 
-        // Centered wheel -> menu sits cleanly on the LEFT side with 6pt gap
+        // Centered wheel -> menu sits cleanly on the RIGHT side with 6pt gap
         let centeredWheel = CGRect(x: 600, y: 350, width: wheelSize.width, height: wheelSize.height)
-        let leftPreferredMenu = TriggerCapsuleGeometry.moreMenuFrame(
+        let rightPreferredMenu = TriggerCapsuleGeometry.moreMenuFrame(
             anchorPanelFrame: centeredWheel,
             menuPanelSize: menuSize,
             visibleFrame: screen,
             theme: .radialWheel
         )
         let centeredWheelVisual = centeredWheel.insetBy(dx: TriggerCapsuleMetrics.shadowPadding, dy: TriggerCapsuleMetrics.shadowPadding)
-        let leftPreferredVisual = leftPreferredMenu.insetBy(dx: 4, dy: 4)
-        #expect(leftPreferredVisual.maxX <= centeredWheelVisual.minX - 6 + 0.01)
-        #expect(!centeredWheelVisual.intersects(leftPreferredVisual))
+        let rightPreferredVisual = rightPreferredMenu.insetBy(dx: 4, dy: 4)
+        #expect(rightPreferredVisual.minX >= centeredWheelVisual.maxX + 6 - 0.01)
+        #expect(!centeredWheelVisual.intersects(rightPreferredVisual))
 
-        // Left-edge wheel -> left does not fit, so menu flips cleanly to the RIGHT side with 6pt gap
-        let leftEdgeWheel = CGRect(x: 12, y: 350, width: wheelSize.width, height: wheelSize.height)
-        let rightFallbackMenu = TriggerCapsuleGeometry.moreMenuFrame(
-            anchorPanelFrame: leftEdgeWheel,
+        // Right-edge wheel -> right does not fit, so menu flips cleanly to the LEFT side with 6pt gap
+        let rightEdgeWheel = CGRect(
+            x: screen.maxX - wheelSize.width - 12,
+            y: 350,
+            width: wheelSize.width,
+            height: wheelSize.height
+        )
+        let leftFallbackMenu = TriggerCapsuleGeometry.moreMenuFrame(
+            anchorPanelFrame: rightEdgeWheel,
             menuPanelSize: menuSize,
             visibleFrame: screen,
             theme: .radialWheel
         )
-        let leftEdgeVisual = leftEdgeWheel.insetBy(dx: TriggerCapsuleMetrics.shadowPadding, dy: TriggerCapsuleMetrics.shadowPadding)
-        let rightFallbackVisual = rightFallbackMenu.insetBy(dx: 4, dy: 4)
-        #expect(rightFallbackVisual.minX >= leftEdgeVisual.maxX + 6 - 0.01)
-        #expect(!leftEdgeVisual.intersects(rightFallbackVisual))
+        let rightEdgeVisual = rightEdgeWheel.insetBy(dx: TriggerCapsuleMetrics.shadowPadding, dy: TriggerCapsuleMetrics.shadowPadding)
+        let leftFallbackVisual = leftFallbackMenu.insetBy(dx: 4, dy: 4)
+        #expect(leftFallbackVisual.maxX <= rightEdgeVisual.minX - 6 + 0.01)
+        #expect(!rightEdgeVisual.intersects(leftFallbackVisual))
     }
 
-    @Test @MainActor func renderedHostingViewRadialWheelFittingSizesAcross1To10Items() {
+    @Test @MainActor func renderedHostingViewRadialWheelFittingSizesAcross1To10ItemsInBothLabelModes() {
         let allKinds = CapsuleActionKind.allCases
         let smartURLResolution = SmartTrailingResolver.resolve(
             for: "https://github.com/zhuzhuyule/MoePeekPlus",
@@ -647,46 +823,60 @@ struct TriggerRadialWheelThemeTests {
         let scenarios: [(Int, Bool, Int)] = [
             (1, false, 1),
             (4, false, 4),
+            (5, false, 5),
             (4, true, 6),
             (6, true, 8),
             (8, true, 10),
         ]
 
-        for (fixedCount, useSmart, expectedTotal) in scenarios {
-            let items = allKinds.enumerated().map { idx, kind in
-                CapsuleActionItem(kind: kind, isEnabled: idx < fixedCount)
+        for showLabels in [true, false] {
+            for (fixedCount, useSmart, expectedTotal) in scenarios {
+                let items = allKinds.enumerated().map { idx, kind in
+                    CapsuleActionItem(kind: kind, isEnabled: idx < fixedCount)
+                }
+                let config = CapsuleActionConfig(radialSelectionActions: items)
+                let resolution = useSmart ? smartURLResolution : .empty
+
+                let view = TriggerCapsuleView(
+                    isPreview: true,
+                    mode: .selection,
+                    config: config,
+                    smartResolution: resolution,
+                    visualTheme: .radialWheel,
+                    showRadialLabels: showLabels
+                )
+                let expectedSize = TriggerRadialWheelMetrics.windowSize(
+                    forItemCount: expectedTotal,
+                    showLabels: showLabels
+                )
+                let hosting = NSHostingView(rootView: view)
+                hosting.frame = NSRect(origin: .zero, size: expectedSize)
+                hosting.layoutSubtreeIfNeeded()
+
+                let fitting = hosting.fittingSize
+                #expect(abs(fitting.width - expectedSize.width) < 1.0)
+                #expect(abs(fitting.height - expectedSize.height) < 1.0)
             }
-            let config = CapsuleActionConfig(selectionActions: items)
-            let resolution = useSmart ? smartURLResolution : .empty
-
-            let view = TriggerCapsuleView(
-                isPreview: true,
-                mode: .selection,
-                config: config,
-                smartResolution: resolution,
-                visualTheme: .radialWheel
-            )
-            let expectedSize = TriggerRadialWheelMetrics.windowSize(forItemCount: expectedTotal)
-            let hosting = NSHostingView(rootView: view)
-            hosting.frame = NSRect(origin: .zero, size: expectedSize)
-            hosting.layoutSubtreeIfNeeded()
-
-            let fitting = hosting.fittingSize
-            #expect(abs(fitting.width - expectedSize.width) < 1.0)
-            #expect(abs(fitting.height - expectedSize.height) < 1.0)
         }
     }
 
     @Test @MainActor func settingsCustomizationViewRendersRadialWheelPreviewAtMinSizeWithoutMutatingFrame() {
         let originalTheme = Defaults[.triggerVisualTheme]
-        defer { Defaults[.triggerVisualTheme] = originalTheme }
+        let originalShowLabels = Defaults[.radialWheelShowLabels]
+        defer {
+            Defaults[.triggerVisualTheme] = originalTheme
+            Defaults[.radialWheelShowLabels] = originalShowLabels
+        }
 
         Defaults[.triggerVisualTheme] = .radialWheel
-        let hosting = NSHostingView(rootView: CapsuleCustomizationView())
-        hosting.sizingOptions = []
-        let expectedFrame = NSRect(origin: .zero, size: SettingsWindowSizing.minContentSize)
-        hosting.frame = expectedFrame
-        hosting.layoutSubtreeIfNeeded()
-        #expect(hosting.frame.size == SettingsWindowSizing.minContentSize)
+        for showLabels in [true, false] {
+            Defaults[.radialWheelShowLabels] = showLabels
+            let hosting = NSHostingView(rootView: CapsuleCustomizationView())
+            hosting.sizingOptions = []
+            let expectedFrame = NSRect(origin: .zero, size: SettingsWindowSizing.minContentSize)
+            hosting.frame = expectedFrame
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.frame.size == SettingsWindowSizing.minContentSize)
+        }
     }
 }

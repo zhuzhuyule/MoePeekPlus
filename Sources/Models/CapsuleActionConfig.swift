@@ -84,57 +84,105 @@ struct CapsuleActionItem: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// Persistent configuration for selection and screenshot floating capsule action lists.
-/// Enforces uniqueness across all 6 action kinds and guarantees at least 1 enabled action per mode.
+/// Persistent configuration for selection and screenshot floating trigger action lists
+/// across both `.capsule` and `.radialWheel` visual themes.
+/// Enforces uniqueness across all action kinds and guarantees at least 1 enabled action per mode/theme.
 struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Serializable {
     static let `default` = CapsuleActionConfig()
 
     private(set) var selectionActions: [CapsuleActionItem]
     private(set) var screenshotActions: [CapsuleActionItem]
+    private(set) var radialSelectionActions: [CapsuleActionItem]
+    private(set) var radialScreenshotActions: [CapsuleActionItem]
 
     init(
         selectionActions: [CapsuleActionItem] = CapsuleActionConfig.defaultActions(for: .selection),
-        screenshotActions: [CapsuleActionItem] = CapsuleActionConfig.defaultActions(for: .screenshot)
+        screenshotActions: [CapsuleActionItem] = CapsuleActionConfig.defaultActions(for: .screenshot),
+        radialSelectionActions: [CapsuleActionItem] = CapsuleActionConfig.defaultRadialActions(for: .selection),
+        radialScreenshotActions: [CapsuleActionItem] = CapsuleActionConfig.defaultRadialActions(for: .screenshot)
     ) {
-        self.selectionActions = Self.normalized(selectionActions, for: .selection)
-        self.screenshotActions = Self.normalized(screenshotActions, for: .screenshot)
+        self.selectionActions = Self.normalized(selectionActions, for: .selection, theme: .capsule)
+        self.screenshotActions = Self.normalized(screenshotActions, for: .screenshot, theme: .capsule)
+        self.radialSelectionActions = Self.normalized(radialSelectionActions, for: .selection, theme: .radialWheel)
+        self.radialScreenshotActions = Self.normalized(radialScreenshotActions, for: .screenshot, theme: .radialWheel)
     }
 
-    static func defaultActions(for mode: CapsuleActionMode) -> [CapsuleActionItem] {
+    static func defaultActions(
+        for mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule
+    ) -> [CapsuleActionItem] {
+        switch theme {
+        case .capsule:
+            switch mode {
+            case .selection:
+                [
+                    CapsuleActionItem(kind: .translate, isEnabled: true),
+                    CapsuleActionItem(kind: .explain, isEnabled: true),
+                    CapsuleActionItem(kind: .ask, isEnabled: true),
+                    CapsuleActionItem(kind: .copy, isEnabled: true),
+                    CapsuleActionItem(kind: .explainELI5, isEnabled: false),
+                    CapsuleActionItem(kind: .explainKISS, isEnabled: false),
+                    CapsuleActionItem(kind: .search, isEnabled: false),
+                    CapsuleActionItem(kind: .pureOCR, isEnabled: false),
+                ]
+            case .screenshot:
+                [
+                    CapsuleActionItem(kind: .translate, isEnabled: true),
+                    CapsuleActionItem(kind: .explain, isEnabled: true),
+                    CapsuleActionItem(kind: .ask, isEnabled: true),
+                    CapsuleActionItem(kind: .pureOCR, isEnabled: true),
+                    CapsuleActionItem(kind: .explainELI5, isEnabled: false),
+                    CapsuleActionItem(kind: .explainKISS, isEnabled: false),
+                    CapsuleActionItem(kind: .copy, isEnabled: false),
+                    CapsuleActionItem(kind: .search, isEnabled: false),
+                ]
+            }
+        case .radialWheel:
+            defaultRadialActions(for: mode)
+        }
+    }
+
+    /// Default 7-action radial wheel presets so combining with plain-text `.smartMore` forms a symmetric
+    /// 8-direction orthogonal compass wheel, anchored at `+90°` (straight bottom) with `.explainKISS`.
+    static func defaultRadialActions(for mode: CapsuleActionMode) -> [CapsuleActionItem] {
         switch mode {
         case .selection:
             [
+                CapsuleActionItem(kind: .explainKISS, isEnabled: true),
                 CapsuleActionItem(kind: .translate, isEnabled: true),
-                CapsuleActionItem(kind: .explain, isEnabled: true),
                 CapsuleActionItem(kind: .ask, isEnabled: true),
                 CapsuleActionItem(kind: .copy, isEnabled: true),
-                CapsuleActionItem(kind: .explainELI5, isEnabled: false),
-                CapsuleActionItem(kind: .explainKISS, isEnabled: false),
-                CapsuleActionItem(kind: .search, isEnabled: false),
+                CapsuleActionItem(kind: .search, isEnabled: true),
+                CapsuleActionItem(kind: .explainELI5, isEnabled: true),
+                CapsuleActionItem(kind: .explain, isEnabled: true),
                 CapsuleActionItem(kind: .pureOCR, isEnabled: false),
             ]
         case .screenshot:
             [
+                CapsuleActionItem(kind: .explainKISS, isEnabled: true),
                 CapsuleActionItem(kind: .translate, isEnabled: true),
-                CapsuleActionItem(kind: .explain, isEnabled: true),
-                CapsuleActionItem(kind: .ask, isEnabled: true),
                 CapsuleActionItem(kind: .pureOCR, isEnabled: true),
-                CapsuleActionItem(kind: .explainELI5, isEnabled: false),
-                CapsuleActionItem(kind: .explainKISS, isEnabled: false),
-                CapsuleActionItem(kind: .copy, isEnabled: false),
-                CapsuleActionItem(kind: .search, isEnabled: false),
+                CapsuleActionItem(kind: .ask, isEnabled: true),
+                CapsuleActionItem(kind: .copy, isEnabled: true),
+                CapsuleActionItem(kind: .explainELI5, isEnabled: true),
+                CapsuleActionItem(kind: .search, isEnabled: true),
+                CapsuleActionItem(kind: .explain, isEnabled: false),
             ]
         }
     }
 
     /// Normalize an arbitrary list of action items:
-    /// 1. Empty input restores full mode defaults.
+    /// 1. Empty input restores full mode/theme defaults.
     /// 2. Duplicates are removed (keeping the first occurrence).
     /// 3. Any missing `CapsuleActionKind` is appended as disabled in canonical default order.
     /// 4. If 0 items are enabled, the first item is forcibly enabled to uphold the minimum-1 invariant.
-    static func normalized(_ items: [CapsuleActionItem], for mode: CapsuleActionMode) -> [CapsuleActionItem] {
+    static func normalized(
+        _ items: [CapsuleActionItem],
+        for mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule
+    ) -> [CapsuleActionItem] {
         guard !items.isEmpty else {
-            return defaultActions(for: mode)
+            return defaultActions(for: mode, theme: theme)
         }
 
         var seen = Set<CapsuleActionKind>()
@@ -145,7 +193,7 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
             result.append(item)
         }
 
-        for fallback in defaultActions(for: mode) where seen.insert(fallback.kind).inserted {
+        for fallback in defaultActions(for: mode, theme: theme) where seen.insert(fallback.kind).inserted {
             result.append(CapsuleActionItem(kind: fallback.kind, isEnabled: false))
         }
 
@@ -156,37 +204,52 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
         return result
     }
 
-    func actions(for mode: CapsuleActionMode) -> [CapsuleActionItem] {
-        switch mode {
-        case .selection: selectionActions
-        case .screenshot: screenshotActions
+    func actions(for mode: CapsuleActionMode, theme: TriggerVisualTheme = .capsule) -> [CapsuleActionItem] {
+        switch (theme, mode) {
+        case (.capsule, .selection): selectionActions
+        case (.capsule, .screenshot): screenshotActions
+        case (.radialWheel, .selection): radialSelectionActions
+        case (.radialWheel, .screenshot): radialScreenshotActions
         }
     }
 
-    func enabledActions(for mode: CapsuleActionMode) -> [CapsuleActionItem] {
-        actions(for: mode).filter(\.isEnabled)
+    func enabledActions(for mode: CapsuleActionMode, theme: TriggerVisualTheme = .capsule) -> [CapsuleActionItem] {
+        actions(for: mode, theme: theme).filter(\.isEnabled)
     }
 
-    func enabledKinds(for mode: CapsuleActionMode) -> [CapsuleActionKind] {
-        enabledActions(for: mode).map(\.kind)
+    func enabledKinds(for mode: CapsuleActionMode, theme: TriggerVisualTheme = .capsule) -> [CapsuleActionKind] {
+        enabledActions(for: mode, theme: theme).map(\.kind)
     }
 
-    func isEnabled(_ kind: CapsuleActionKind, in mode: CapsuleActionMode) -> Bool {
-        actions(for: mode).first(where: { $0.kind == kind })?.isEnabled ?? false
+    func isEnabled(
+        _ kind: CapsuleActionKind,
+        in mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule
+    ) -> Bool {
+        actions(for: mode, theme: theme).first(where: { $0.kind == kind })?.isEnabled ?? false
     }
 
-    /// Returns `false` when `kind` is currently the only enabled action in `mode`.
-    func canDisable(_ kind: CapsuleActionKind, in mode: CapsuleActionMode) -> Bool {
-        let enabled = enabledActions(for: mode)
+    /// Returns `false` when `kind` is currently the only enabled action in `mode` for `theme`.
+    func canDisable(
+        _ kind: CapsuleActionKind,
+        in mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule
+    ) -> Bool {
+        let enabled = enabledActions(for: mode, theme: theme)
         guard enabled.contains(where: { $0.kind == kind }) else { return true }
         return enabled.count > 1
     }
 
-    /// Enable or disable `kind` in `mode`.
+    /// Enable or disable `kind` in `mode` for `theme`.
     /// Returns `false` and leaves state unchanged if disabling would leave 0 enabled actions.
     @discardableResult
-    mutating func setEnabled(_ isEnabled: Bool, for kind: CapsuleActionKind, in mode: CapsuleActionMode) -> Bool {
-        var list = actions(for: mode)
+    mutating func setEnabled(
+        _ isEnabled: Bool,
+        for kind: CapsuleActionKind,
+        in mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule
+    ) -> Bool {
+        var list = actions(for: mode, theme: theme)
         guard let index = list.firstIndex(where: { $0.kind == kind }) else { return false }
 
         if !isEnabled && list[index].isEnabled {
@@ -197,20 +260,29 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
         }
 
         list[index].isEnabled = isEnabled
-        setActions(list, for: mode)
+        setActions(list, for: mode, theme: theme)
         return true
     }
 
-    /// Toggle `kind` in `mode`. Returns `false` when minimum-1 guard prevents disabling.
+    /// Toggle `kind` in `mode` for `theme`. Returns `false` when minimum-1 guard prevents disabling.
     @discardableResult
-    mutating func toggle(_ kind: CapsuleActionKind, in mode: CapsuleActionMode) -> Bool {
-        let current = isEnabled(kind, in: mode)
-        return setEnabled(!current, for: kind, in: mode)
+    mutating func toggle(
+        _ kind: CapsuleActionKind,
+        in mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule
+    ) -> Bool {
+        let current = isEnabled(kind, in: mode, theme: theme)
+        return setEnabled(!current, for: kind, in: mode, theme: theme)
     }
 
     /// Reorder items using SwiftUI `onMove(fromOffsets:toOffset:)` semantics in pure Foundation.
-    mutating func move(in mode: CapsuleActionMode, fromOffsets source: IndexSet, toOffset destination: Int) {
-        var list = actions(for: mode)
+    mutating func move(
+        in mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule,
+        fromOffsets source: IndexSet,
+        toOffset destination: Int
+    ) {
+        var list = actions(for: mode, theme: theme)
         let validSource = IndexSet(source.filter { list.indices.contains($0) })
         guard !validSource.isEmpty else { return }
 
@@ -223,30 +295,37 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
             list.remove(at: index)
         }
         list.insert(contentsOf: movingItems, at: adjustedDestination)
-        setActions(list, for: mode)
+        setActions(list, for: mode, theme: theme)
     }
 
     /// Move a single item from `sourceIndex` to final index `destinationIndex`.
     @discardableResult
-    mutating func move(in mode: CapsuleActionMode, from sourceIndex: Int, to destinationIndex: Int) -> Bool {
-        var list = actions(for: mode)
+    mutating func move(
+        in mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule,
+        from sourceIndex: Int,
+        to destinationIndex: Int
+    ) -> Bool {
+        var list = actions(for: mode, theme: theme)
         guard list.indices.contains(sourceIndex), list.indices.contains(destinationIndex) else {
             return false
         }
         guard sourceIndex != destinationIndex else { return true }
         let item = list.remove(at: sourceIndex)
         list.insert(item, at: destinationIndex)
-        setActions(list, for: mode)
+        setActions(list, for: mode, theme: theme)
         return true
     }
 
-    mutating func reset(mode: CapsuleActionMode) {
-        setActions(Self.defaultActions(for: mode), for: mode)
+    mutating func reset(mode: CapsuleActionMode, theme: TriggerVisualTheme = .capsule) {
+        setActions(Self.defaultActions(for: mode, theme: theme), for: mode, theme: theme)
     }
 
     mutating func resetAll() {
-        selectionActions = Self.defaultActions(for: .selection)
-        screenshotActions = Self.defaultActions(for: .screenshot)
+        selectionActions = Self.defaultActions(for: .selection, theme: .capsule)
+        screenshotActions = Self.defaultActions(for: .screenshot, theme: .capsule)
+        radialSelectionActions = Self.defaultRadialActions(for: .selection)
+        radialScreenshotActions = Self.defaultRadialActions(for: .screenshot)
     }
 
     // MARK: - Defensive Codable
@@ -254,6 +333,8 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
     private enum CodingKeys: String, CodingKey {
         case selectionActions
         case screenshotActions
+        case radialSelectionActions
+        case radialScreenshotActions
     }
 
     private struct LossyActionItem: Decodable {
@@ -283,15 +364,31 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
             .compactMap(\.item) ?? []
         let decodedScreenshot = (try? container.decode([LossyActionItem].self, forKey: .screenshotActions))?
             .compactMap(\.item) ?? []
+        let decodedRadialSelection = (try? container.decodeIfPresent([LossyActionItem].self, forKey: .radialSelectionActions))?
+            .compactMap(\.item) ?? []
+        let decodedRadialScreenshot = (try? container.decodeIfPresent([LossyActionItem].self, forKey: .radialScreenshotActions))?
+            .compactMap(\.item) ?? []
 
-        self.selectionActions = Self.normalized(decodedSelection, for: .selection)
-        self.screenshotActions = Self.normalized(decodedScreenshot, for: .screenshot)
+        self.selectionActions = Self.normalized(decodedSelection, for: .selection, theme: .capsule)
+        self.screenshotActions = Self.normalized(decodedScreenshot, for: .screenshot, theme: .capsule)
+        self.radialSelectionActions = Self.normalized(decodedRadialSelection, for: .selection, theme: .radialWheel)
+        self.radialScreenshotActions = Self.normalized(decodedRadialScreenshot, for: .screenshot, theme: .radialWheel)
     }
 
-    private mutating func setActions(_ list: [CapsuleActionItem], for mode: CapsuleActionMode) {
-        switch mode {
-        case .selection: selectionActions = Self.normalized(list, for: .selection)
-        case .screenshot: screenshotActions = Self.normalized(list, for: .screenshot)
+    private mutating func setActions(
+        _ list: [CapsuleActionItem],
+        for mode: CapsuleActionMode,
+        theme: TriggerVisualTheme = .capsule
+    ) {
+        switch (theme, mode) {
+        case (.capsule, .selection):
+            selectionActions = Self.normalized(list, for: .selection, theme: .capsule)
+        case (.capsule, .screenshot):
+            screenshotActions = Self.normalized(list, for: .screenshot, theme: .capsule)
+        case (.radialWheel, .selection):
+            radialSelectionActions = Self.normalized(list, for: .selection, theme: .radialWheel)
+        case (.radialWheel, .screenshot):
+            radialScreenshotActions = Self.normalized(list, for: .screenshot, theme: .radialWheel)
         }
     }
 }

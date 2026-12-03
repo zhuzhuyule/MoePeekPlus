@@ -95,50 +95,59 @@ enum TriggerCapsuleMetrics {
 
 /// Pure visual and hit-testing metrics for the Radial Wheel (转盘模式) floating trigger theme.
 enum TriggerRadialWheelMetrics {
-    static let centerHubRadius: CGFloat = 22
-    static let innerRadius: CGFloat = 26
+    static let centerHubRadius: CGFloat = 24
+    static let innerRadius: CGFloat = 28
     static let visualPadding: CGFloat = 6
     static let hitOuterMargin: CGFloat = 6
+    static let radialOverflowWarningThreshold: Int = 8
 
-    /// Adaptive outer ring radius based on total radial item count (fixed actions + optional smart primary + optional "More").
-    /// - `<= 6`: `86pt` (visual `184×184pt` with `6pt` breathing room on each side, icon + label)
-    /// - `7...8`: `86pt` (visual `184×184pt`, crisp icon-only)
-    /// - `>= 9`: `94pt` (visual `200×200pt`, crisp icon-only)
-    static func outerRadius(forItemCount count: Int) -> CGFloat {
-        switch max(1, count) {
-        case ...8:
-            86
-        default:
-            94
+    /// Adaptive outer ring radius based on total radial item count and dual-ring label visibility.
+    /// - `showLabels == true`:
+    ///   - `<= 8`: `96pt` (visual `204×204pt`, window `216×216pt`, full concentric icon + label clearance across 1...8)
+    ///   - `>= 9`: `104pt` (visual `220×220pt`, window `232×232pt`)
+    /// - `showLabels == false` (compact icon-only wheel):
+    ///   - `<= 8`: `74pt` (visual `160×160pt`, window `172×172pt`)
+    ///   - `>= 9`: `82pt` (visual `176×176pt`, window `188×188pt`)
+    static func outerRadius(forItemCount count: Int, showLabels: Bool = true) -> CGFloat {
+        let clamped = max(1, count)
+        if showLabels {
+            return clamped <= 8 ? 96 : 104
+        } else {
+            return clamped <= 8 ? 74 : 82
         }
     }
 
+    /// Inner concentric ring radius where each sector's icon (or color swatch) is positioned.
+    static func iconRadius(forItemCount count: Int, showLabels: Bool = true) -> CGFloat {
+        let clamped = max(1, count)
+        if showLabels {
+            return clamped <= 8 ? 42 : 46
+        } else {
+            return clamped <= 8 ? 51 : 55
+        }
+    }
+
+    /// Outer concentric ring radius where each sector's upright 1-line text label is positioned.
+    static func textRadius(forItemCount count: Int) -> CGFloat {
+        max(1, count) <= 8 ? 74 : 80
+    }
+
+    /// Maximum horizontal width allocated to each upright outer-ring text label.
+    static func maxLabelWidth(forItemCount count: Int) -> CGFloat {
+        max(1, count) <= 8 ? 38 : 36
+    }
+
     /// Square visual bounding box `(outerRadius * 2 + 12)`.
-    static func visualSize(forItemCount count: Int) -> CGSize {
-        let side = outerRadius(forItemCount: count) * 2 + visualPadding * 2
+    static func visualSize(forItemCount count: Int, showLabels: Bool = true) -> CGSize {
+        let side = outerRadius(forItemCount: count, showLabels: showLabels) * 2 + visualPadding * 2
         return CGSize(width: side, height: side)
     }
 
     /// Window frame size (`visualSize + shadowPadding * 2`).
-    static func windowSize(forItemCount count: Int) -> CGSize {
-        let visual = visualSize(forItemCount: count)
+    static func windowSize(forItemCount count: Int, showLabels: Bool = true) -> CGSize {
+        let visual = visualSize(forItemCount: count, showLabels: showLabels)
         let pad = TriggerCapsuleMetrics.shadowPadding * 2
         return CGSize(width: visual.width + pad, height: visual.height + pad)
-    }
-
-    /// For `<= 6` items, each sector renders both icon and compact 1-line title with full geometric clearance;
-    /// for `>= 7` items, sectors show crisp icon only while the center hub displays the full hovered label.
-    static func showsSectorTextLabel(forItemCount count: Int) -> Bool {
-        max(1, count) <= 6
-    }
-
-    /// Radial distance from wheel center to the center of each sector's content box.
-    /// Uses exact midpoint (`0.50`, `56pt`) for `<= 6` labeled sectors so 4-CJK labels retain `>= 2pt` clearance
-    /// from inner ring, outer ring, and adjacent dividers; shifts slightly outward (`0.54`) for `>= 7` icon-only sectors.
-    static func labelRadius(forItemCount count: Int) -> CGFloat {
-        let outer = outerRadius(forItemCount: count)
-        let fraction: CGFloat = showsSectorTextLabel(forItemCount: count) ? 0.50 : 0.54
-        return innerRadius + (outer - innerRadius) * fraction
     }
 }
 
@@ -149,19 +158,19 @@ enum RadialHitResult: Equatable, Sendable {
     case outside
 }
 
-/// Pure, testable polar geometry for radial wheel sectors in SwiftUI angle space
-/// (`0°` = 3 o'clock, `-90°` = 12 o'clock, increasing clockwise).
+/// Pure, testable polar geometry for radial wheel sectors in SwiftUI top-left Y-down angle space
+/// (`0°` = 3 o'clock, `+90°` = 6 o'clock straight bottom, increasing clockwise).
 struct RadialSectorGeometry: Equatable, Sendable {
     let index: Int
     let startDegrees: Double
     let endDegrees: Double
     let midDegrees: Double
 
-    /// Partitions a full 360° ring into `count` symmetric clockwise sectors with item 0 centered at `-90°` (12 o'clock).
+    /// Partitions a full 360° ring into `count` symmetric clockwise sectors with item 0 ALWAYS centered at `+90°` (6 o'clock).
     static func sectors(count: Int) -> [RadialSectorGeometry] {
         guard count >= 1 else { return [] }
         let sweep = 360.0 / Double(count)
-        let baseStart = -90.0 - sweep / 2.0
+        let baseStart = 90.0 - sweep / 2.0
         return (0..<count).map { idx in
             let start = baseStart + Double(idx) * sweep
             let end = start + sweep
@@ -185,7 +194,7 @@ struct RadialSectorGeometry: Equatable, Sendable {
     }
 
     /// Exact polar hit-test covering the center hub (`r <= max(innerRadius, centerHubRadius)`),
-    /// every annular sector (`innerRadius < r <= outerRadius + 6`), and `.outside` beyond.
+    /// every `+90°`-anchored clockwise annular sector (`innerRadius < r <= outerRadius + 6`), and `.outside` beyond.
     static func hitTest(
         point: CGPoint,
         center: CGPoint,
@@ -211,7 +220,7 @@ struct RadialSectorGeometry: Equatable, Sendable {
 
         let angleDegrees = atan2(Double(dy), Double(dx)) * 180.0 / .pi
         let sweep = 360.0 / Double(itemCount)
-        let baseStart = -90.0 - sweep / 2.0
+        let baseStart = 90.0 - sweep / 2.0
         var normalized = (angleDegrees - baseStart).truncatingRemainder(dividingBy: 360.0)
         if normalized < 0 {
             normalized += 360.0
@@ -295,9 +304,10 @@ enum TriggerCapsuleAction: Equatable, Hashable, Identifiable, Sendable {
 
     static func actions(
         for context: TriggerCapsuleContext,
-        config: CapsuleActionConfig = .default
+        config: CapsuleActionConfig = .default,
+        theme: TriggerVisualTheme = .capsule
     ) -> [TriggerCapsuleAction] {
-        config.enabledKinds(for: context.actionMode).map(from)
+        config.enabledKinds(for: context.actionMode, theme: theme).map(from)
     }
 }
 
@@ -600,13 +610,14 @@ enum TriggerCapsuleGeometry {
         from collapsedFrame: CGRect,
         visibleFrame: CGRect,
         actionCount: Int = 4,
-        theme: TriggerVisualTheme = .capsule
+        theme: TriggerVisualTheme = .capsule,
+        showRadialLabels: Bool = true
     ) -> ExpandedPlacement {
         let expandedVisual: CGSize = switch theme {
         case .capsule:
             TriggerCapsuleMetrics.expandedVisualSize(forActionCount: actionCount)
         case .radialWheel:
-            TriggerRadialWheelMetrics.visualSize(forItemCount: actionCount)
+            TriggerRadialWheelMetrics.visualSize(forItemCount: actionCount, showLabels: showRadialLabels)
         }
         return expandedFrame(
             from: collapsedFrame,
@@ -670,8 +681,8 @@ enum TriggerCapsuleGeometry {
 
     /// Computes the borderless floating "More" menu panel frame anchored to the expanded trigger panel.
     /// - In `.capsule` mode: prefers tightly below (or above) the trailing edge; shifts beside if screen is short.
-    /// - In `.radialWheel` mode: prefers placing cleanly on the **left** beside the top-left `.smartMore` wedge first
-    ///   (`gap = 6pt`), then falls back to right -> below -> above so the menu never obscures any wheel sector.
+    /// - In `.radialWheel` mode: prefers placing cleanly on the **right** beside the bottom-right `.smartMore` wedge first
+    ///   (`gap = 6pt`), then falls back to left -> below -> above so the menu never obscures any wheel sector.
     static func moreMenuFrame(
         anchorPanelFrame: CGRect,
         menuPanelSize: CGSize,
@@ -724,16 +735,16 @@ enum TriggerCapsuleGeometry {
 
         case .radialWheel:
             let gap: CGFloat = 6
-            let leftX = anchorVisualRect.minX - gap - visualWidth
             let rightX = anchorVisualRect.maxX + gap
-            let fitsLeft = leftX >= minX
+            let leftX = anchorVisualRect.minX - gap - visualWidth
             let fitsRight = rightX <= maxX
+            let fitsLeft = leftX >= minX
 
-            if fitsLeft {
-                visualX = leftX
-                visualY = min(max(anchorVisualRect.midY - visualHeight / 2, minY), maxY)
-            } else if fitsRight {
+            if fitsRight {
                 visualX = rightX
+                visualY = min(max(anchorVisualRect.midY - visualHeight / 2, minY), maxY)
+            } else if fitsLeft {
+                visualX = leftX
                 visualY = min(max(anchorVisualRect.midY - visualHeight / 2, minY), maxY)
             } else {
                 visualX = min(max(anchorVisualRect.midX - visualWidth / 2, minX), maxX)

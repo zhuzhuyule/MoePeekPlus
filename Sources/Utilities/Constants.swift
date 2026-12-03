@@ -443,6 +443,7 @@ extension Defaults.Keys {
     static let searchEngineConfig = Key<SearchEngineConfig>("searchEngineConfig", default: .default)
     static let capsuleActionConfig = Key<CapsuleActionConfig>("capsuleActionConfig", default: .default)
     static let triggerVisualTheme = Key<TriggerVisualTheme>("triggerVisualTheme", default: .capsule)
+    static let radialWheelShowLabels = Key<Bool>("radialWheelShowLabels", default: true)
 
     // Phase 2 Self-Hosted OCR Gateway (HQ-89)
     static let ocrRoutingStrategy = Key<OCRRoutingStrategy>("ocrRoutingStrategy", default: .appleVisionOnly)

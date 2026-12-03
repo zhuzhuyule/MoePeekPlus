@@ -261,7 +261,8 @@ struct Phase25DynamicCapsuleTests {
             pasteboard: uniquePB,
             suppressWindowOrdering: true,
             capsuleConfigProvider: { config },
-            smartCapsuleConfigProvider: { .disabled }
+            smartCapsuleConfigProvider: { .disabled },
+            visualThemeProvider: { .capsule }
         )
         defer { controller.dismissSilently() }
 
@@ -316,6 +317,7 @@ struct Phase25DynamicCapsuleTests {
             capsuleConfigProvider: { .default },
             searchConfigProvider: { SearchEngineConfig.custom("https://duckduckgo.com/?q=%s") },
             smartCapsuleConfigProvider: { smartCfg },
+            visualThemeProvider: { .capsule },
             urlOpener: { url in
                 openedURLs.append(url)
                 return true
@@ -461,6 +463,7 @@ struct Phase25DynamicCapsuleTests {
             suppressWindowOrdering: true,
             capsuleConfigProvider: { .default },
             smartCapsuleConfigProvider: { .default },
+            visualThemeProvider: { .capsule },
             onPasteboardWrite: { _ in }
         )
         defer { controller.dismissSilently() }
@@ -519,7 +522,8 @@ struct Phase25DynamicCapsuleTests {
             pasteboard: uniquePB,
             suppressWindowOrdering: true,
             capsuleConfigProvider: { .default },
-            smartCapsuleConfigProvider: { SmartCapsuleConfig.default }
+            smartCapsuleConfigProvider: { SmartCapsuleConfig.default },
+            visualThemeProvider: { .capsule }
         )
         defer { controller.dismissSilently() }
         controller.onTargetedTranslationRequested = { _, _ in firedCount += 1 }
@@ -790,7 +794,8 @@ struct Phase25DynamicCapsuleTests {
             pasteboard: uniquePB,
             suppressWindowOrdering: true,
             capsuleConfigProvider: { capConfig },
-            smartCapsuleConfigProvider: { smartCfg }
+            smartCapsuleConfigProvider: { smartCfg },
+            visualThemeProvider: { .capsule }
         )
         defer { controller.dismissSilently() }
         controller.onStyledExplainRequested = { style, text in
@@ -1041,6 +1046,7 @@ struct Phase25DynamicCapsuleTests {
             suppressWindowOrdering: true,
             capsuleConfigProvider: { config },
             searchConfigProvider: { SearchEngineConfig.custom("https://duckduckgo.com/?q={query}") },
+            visualThemeProvider: { .capsule },
             urlOpener: { url in
                 openedURLs.append(url)
                 return true
