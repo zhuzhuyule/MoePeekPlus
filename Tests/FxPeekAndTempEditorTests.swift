@@ -224,6 +224,23 @@ struct FxPeekAndTempEditorTests {
         // Malformed decimal rejection
         #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "$1.2.3", rateStore: store) == nil)
         #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "1.2.3 USD", rateStore: store) == nil)
+
+        // Same-start overlapping candidates must prefer the longer span (e.g., "100欧元" over "100欧", "US$29.99" over "$29.99")
+        let fullEuroName = LocalMicroDataDetector.detectCurrencyConversion(in: "100欧元", rateStore: store)
+        #expect(fullEuroName?.raw == "100欧元")
+        #expect(fullEuroName?.sourceCurrency == "EUR")
+
+        let spacedEuroName = LocalMicroDataDetector.detectCurrencyConversion(in: "100 欧元", rateStore: store)
+        #expect(spacedEuroName?.raw == "100 欧元")
+        #expect(spacedEuroName?.sourceCurrency == "EUR")
+
+        let prefixedUSD = LocalMicroDataDetector.detectCurrencyConversion(in: "US$29.99", rateStore: store)
+        #expect(prefixedUSD?.raw == "US$29.99")
+        #expect(prefixedUSD?.sourceCurrency == "USD")
+
+        let prefixedJPY = LocalMicroDataDetector.detectCurrencyConversion(in: "JP¥1,500", rateStore: store)
+        #expect(prefixedJPY?.raw == "JP¥1,500")
+        #expect(prefixedJPY?.sourceCurrency == "JPY")
     }
 
     // MARK: - 4. Case-Sensitive ISO Guard, Chinese Postfix Lexical Exclusion & Shell Variable Protection

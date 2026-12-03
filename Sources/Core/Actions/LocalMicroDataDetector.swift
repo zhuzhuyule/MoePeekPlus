@@ -1322,8 +1322,9 @@ enum LocalMicroDataDetector {
         // Sort & resolve overlapping matches (prefer left-most, longer span, higher priority)
         candidates.sort { a, b in
             if a.start != b.start { return a.start < b.start }
-            let lenDiff = (b.end - b.start) - (a.end - a.start)
-            if lenDiff != 0 { return lenDiff < 0 ? false : true }
+            let aLen = a.end - a.start
+            let bLen = b.end - b.start
+            if aLen != bLen { return aLen > bLen }
             return a.priority > b.priority
         }
 
