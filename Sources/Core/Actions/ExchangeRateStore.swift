@@ -60,6 +60,7 @@ final class ExchangeRateStore: Sendable {
     static let primaryURL = URL(string: "https://open.er-api.com/v6/latest/USD")!
     static let fallbackURL = URL(string: "https://api.frankfurter.dev/v1/latest?from=USD")!
     static let requestTimeout: TimeInterval = 8.0
+    static let maxResponseBytes: Int = 256 * 1024
     static let defaultStorageKey = "moepeekplus.fx.exchangeRateSnapshot.v1"
 
     /// Complete 35-currency metadata dictionary aligned with FxPeek `shared/currencies.js`.
@@ -351,6 +352,9 @@ final class ExchangeRateStore: Sendable {
         // 1. Primary: open.er-api.com (full 35-currency coverage)
         do {
             let data = try await fetcher(Self.primaryURL, Self.requestTimeout)
+            guard data.count <= Self.maxResponseBytes else {
+                throw ExchangeRateSyncError.payloadTooLarge
+            }
             let decoded = try JSONDecoder().decode(PrimaryAPIResponse.self, from: data)
             if decoded.result?.lowercased() == "error" {
                 throw ExchangeRateSyncError.badPayload("Primary API returned error")
@@ -382,6 +386,9 @@ final class ExchangeRateStore: Sendable {
         // 2. Fallback: api.frankfurter.dev (preserves non-ECB currencies from previous / offline fallback)
         do {
             let data = try await fetcher(Self.fallbackURL, Self.requestTimeout)
+            guard data.count <= Self.maxResponseBytes else {
+                throw ExchangeRateSyncError.payloadTooLarge
+            }
             let decoded = try JSONDecoder().decode(FallbackAPIResponse.self, from: data)
             guard var incoming = decoded.rates else {
                 throw ExchangeRateSyncError.badPayload("Fallback API missing rates")
@@ -467,18 +474,24 @@ final class ExchangeRateStore: Sendable {
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw ExchangeRateSyncError.httpStatus(http.statusCode)
         }
+        guard data.count <= ExchangeRateStore.maxResponseBytes else {
+            throw ExchangeRateSyncError.payloadTooLarge
+        }
         return data
     }
 }
 
-enum ExchangeRateSyncError: LocalizedError, Sendable {
+enum ExchangeRateSyncError: LocalizedError, Equatable, Sendable {
     case httpStatus(Int)
+    case payloadTooLarge
     case badPayload(String)
 
     var errorDescription: String? {
         switch self {
         case let .httpStatus(code):
             return "HTTP \(code)"
+        case .payloadTooLarge:
+            return "Response payload exceeds \(ExchangeRateStore.maxResponseBytes) bytes"
         case let .badPayload(message):
             return message
         }

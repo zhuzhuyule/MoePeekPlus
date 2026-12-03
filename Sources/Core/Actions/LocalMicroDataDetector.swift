@@ -1167,7 +1167,7 @@ enum LocalMicroDataDetector {
             let hasK = match.range(at: 3).location != NSNotFound
             let whole = nsNorm.substring(with: match.range(at: 0))
             // Guard against shell positional args like `$1` / `$2` inside longer shell text
-            if sym == "$", !hasK, !numStr.contains("."), !numStr.contains(","), numStr.count == 1, trimmed != whole {
+            if sym == "$", !hasK, !numStr.contains("."), !numStr.contains(","), numStr.count == 1, norm != whole {
                 continue
             }
             guard let mapped = graphicSymbolMap[sym] else { continue }

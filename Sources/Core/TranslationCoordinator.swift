@@ -381,6 +381,7 @@ final class TranslationCoordinator {
         guard permissionManager.isAccessibilityGranted else {
             releaseScreenshotContext()
             canReplaceSelection = false
+            resetTempEditorState()
             activeAction = .translate
             phase = .active
             sourceText = ""
@@ -496,6 +497,7 @@ final class TranslationCoordinator {
             : .standard
         activeAction = .explain
         globalError = nil
+        resetTempEditorState()
         if phase == .idle, !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             phase = .active
         }
@@ -511,6 +513,7 @@ final class TranslationCoordinator {
         activeOCRAction = action
         activeAction = .explain
         globalError = nil
+        resetTempEditorState()
         if phase == .idle, !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             phase = .active
         }
@@ -639,6 +642,7 @@ final class TranslationCoordinator {
         guard permissionManager.isScreenRecordingGranted else {
             releaseScreenshotContext()
             canReplaceSelection = false
+            resetTempEditorState()
             activeAction = .translate
             phase = .active
             sourceText = ""
@@ -663,6 +667,7 @@ final class TranslationCoordinator {
             guard requestToken == actionToken else { return .preserve }
             releaseScreenshotContext()
             canReplaceSelection = false
+            resetTempEditorState()
             activeAction = .translate
             phase = .active
             sourceText = ""
@@ -696,6 +701,7 @@ final class TranslationCoordinator {
         guard permissionManager.isScreenRecordingGranted else {
             releaseScreenshotContext()
             canReplaceSelection = false
+            resetTempEditorState()
             activeAction = .pureOCR
             phase = .active
             sourceText = ""
@@ -789,6 +795,7 @@ final class TranslationCoordinator {
             smartDecision = decision
             let defaultLensID = Defaults[.popupToolbarConfig].effectiveDefaultLensID
             activePromptStyle = Self.promptStyle(forSingleLensID: defaultLensID)
+            resetTempEditorState()
             phase = .active
 
             if isEmptyImage {
@@ -842,6 +849,7 @@ final class TranslationCoordinator {
             guard requestToken == actionToken else { return .cancelled }
             releaseScreenshotContext()
             canReplaceSelection = false
+            resetTempEditorState()
             activeAction = .pureOCR
             phase = .active
             sourceText = ""
@@ -858,6 +866,7 @@ final class TranslationCoordinator {
         guard permissionManager.isScreenRecordingGranted else {
             releaseScreenshotContext()
             canReplaceSelection = false
+            resetTempEditorState()
             activeAction = .pureOCR
             phase = .active
             sourceText = ""
@@ -913,6 +922,7 @@ final class TranslationCoordinator {
             smartDecision = nil
             activePromptStyle = Self.promptStyle(forSingleLensID: Defaults[.popupToolbarConfig].effectiveDefaultLensID)
             askInputMode = result.isEmpty ? .vlmDirect : .ocrToLLM
+            resetTempEditorState()
             activeAction = .pureOCR
             phase = .active
             if !result.isEmpty {
@@ -933,6 +943,7 @@ final class TranslationCoordinator {
             guard requestToken == actionToken else { return .cancelled }
             releaseScreenshotContext()
             canReplaceSelection = false
+            resetTempEditorState()
             activeAction = .pureOCR
             phase = .active
             sourceText = ""
@@ -955,6 +966,7 @@ final class TranslationCoordinator {
         let requestToken = beginAction()
         permissionManager.refresh()
         guard permissionManager.isScreenRecordingGranted else {
+            resetTempEditorState()
             phase = .active
             sourceText = ""
             globalError = String(localized: "Screen recording permission not granted. Open Settings to enable it.")
@@ -981,6 +993,7 @@ final class TranslationCoordinator {
             return .cancelled
         } catch {
             guard requestToken == actionToken else { return .cancelled }
+            resetTempEditorState()
             phase = .active
             sourceText = ""
             globalError = String(localized: "OCR failed: \(error.localizedDescription)")
@@ -993,13 +1006,14 @@ final class TranslationCoordinator {
         releaseScreenshotContext()
         canReplaceSelection = false
         if Defaults[.captureRichText],
-           let payload = RichTextImporter.payload(from: NSPasteboard.general),
+           let payload = RichTextImporter.payload(from: ocrPasteboard),
            let document = await RichTextImporter.document(from: payload) {
             translate(document: document)
             return
         }
-        guard let text = NSPasteboard.general.string(forType: .string),
+        guard let text = ocrPasteboard.string(forType: .string),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            resetTempEditorState()
             activeAction = .translate
             phase = .active
             sourceText = ""
@@ -1038,12 +1052,16 @@ final class TranslationCoordinator {
         activeAction = .translate
         isSourceCollapsed = false
         isLookupMode = false
-        isTempEditorMode = false
-        tempEditorText = ""
+        resetTempEditorState()
         phase = .active
     }
 
     // MARK: - Lightweight Temporary Editor Mode (Popup Scratchpad)
+
+    private func resetTempEditorState() {
+        isTempEditorMode = false
+        tempEditorText = ""
+    }
 
     /// Opens the popup in lightweight plain-text temporary edit mode pre-filled with `initialText`.
     /// Never writes to `ActionHistoryStore` or disk; closing/exiting clears all temporary state.
@@ -1076,8 +1094,7 @@ final class TranslationCoordinator {
 
     /// Clears temporary scratchpad state cleanly.
     func exitTempEditorMode() {
-        isTempEditorMode = false
-        tempEditorText = ""
+        resetTempEditorState()
     }
 
     /// Copies the current temporary scratchpad text to the pasteboard (suppressing clipboard self-trigger).
@@ -1095,8 +1112,7 @@ final class TranslationCoordinator {
     @discardableResult
     func handoffTempEditorToTranslate() -> Bool {
         let draft = tempEditorText.trimmingCharacters(in: .whitespacesAndNewlines)
-        isTempEditorMode = false
-        tempEditorText = ""
+        resetTempEditorState()
         guard !draft.isEmpty else { return false }
         isLookupMode = false
         canReplaceSelection = false
@@ -1139,6 +1155,7 @@ final class TranslationCoordinator {
             return candidate == .pureOCR ? .translate : candidate
         }()
 
+        resetTempEditorState()
         isLookupMode = true
         if trimmed.isEmpty {
             clearLookupQuery()
@@ -1183,6 +1200,7 @@ final class TranslationCoordinator {
         microDataItems = []
         detectedBarcodes = []
         isLookupMode = true
+        resetTempEditorState()
         phase = .active
     }
 
@@ -1852,8 +1870,7 @@ final class TranslationCoordinator {
         sourceAttachments = [:]
         activeAction = slot
         isSourceCollapsed = false
-        isTempEditorMode = false
-        tempEditorText = ""
+        resetTempEditorState()
         phase = .active
     }
 
@@ -1871,6 +1888,7 @@ final class TranslationCoordinator {
             if !preserveScreenshot {
                 releaseScreenshotContext()
             }
+            resetTempEditorState()
             activeAction = .translate
             phase = .active
             sourceText = ""
@@ -1913,8 +1931,7 @@ final class TranslationCoordinator {
         }
         activePromptStyle = promptStyle
         sourceAttachments = attachments
-        isTempEditorMode = false
-        tempEditorText = ""
+        resetTempEditorState()
         activeAction = .translate
 
         let forcedSource = Defaults[.sourceLanguage]
@@ -2089,8 +2106,7 @@ final class TranslationCoordinator {
         microDataItems = []
         detectedBarcodes = []
         isLookupMode = false
-        isTempEditorMode = false
-        tempEditorText = ""
+        resetTempEditorState()
         isPinned = false
     }
 
@@ -2657,6 +2673,7 @@ final class TranslationCoordinator {
         askModelName = ""
         askProviderOverrideID = nil
         isLookupMode = false
+        resetTempEditorState()
         canReplaceSelection = false
         pureOCRSelectedText = ""
         isSourceCollapsed = false

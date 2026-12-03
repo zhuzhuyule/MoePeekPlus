@@ -122,7 +122,7 @@ struct FxPeekAndTempEditorTests {
 
     // MARK: - 2. Multi-Price Extraction, Deduplication, Order & Cap (4)
 
-    @Test func multiPriceExtractionPreservesOrderDeduplicatesAndCapsAtFour() {
+    @Test func multiPriceExtractionPreservesOrderDeduplicatesAndCapsAtFour() throws {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ExchangeRateStore(userDefaults: defaults)
@@ -130,7 +130,7 @@ struct FxPeekAndTempEditorTests {
         let text = "Starter $9.99, Duplicate 9.99 USD, Plus €19,99, Japan JP¥3,000, China 100 RMB, Extra £50"
         let results = LocalMicroDataDetector.detectCurrencyConversions(in: text, maxCount: 4, rateStore: store)
 
-        #expect(results.count == 4)
+        try #require(results.count == 4)
         #expect(results.map(\.sourceCurrency) == ["USD", "EUR", "JPY", "CNY"])
         #expect(results[0].sourceAmount == 9.99)
         #expect(results[1].sourceAmount == 19.99)
@@ -278,13 +278,18 @@ struct FxPeekAndTempEditorTests {
         #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "元100", rateStore: store) == nil)
         #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "刀50", rateStore: store) == nil)
 
-        // Shell variable `$1` / `$2` protection
+        // Shell variable `$1` / `$2` protection & standalone full-width `＄5` regression (DEF-02)
         #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "echo $1", rateStore: store) == nil)
+        #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "awk '{print $2}'", rateStore: store) == nil)
         #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "cp $1 $2", rateStore: store) == nil)
+        #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "echo ＄1", rateStore: store) == nil)
         let mixedShell = LocalMicroDataDetector.detectCurrencyConversions(in: "echo $1 && pay $29.99", rateStore: store)
         #expect(mixedShell.count == 1)
         #expect(mixedShell.first?.sourceAmount == 29.99)
         #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "$5", rateStore: store)?.sourceAmount == 5)
+        let standaloneFullWidthDollar = LocalMicroDataDetector.detectCurrencyConversion(in: "＄5", rateStore: store)
+        #expect(standaloneFullWidthDollar?.sourceCurrency == "USD")
+        #expect(standaloneFullWidthDollar?.sourceAmount == 5.0)
 
         // English article "a $10" must NOT be eaten as AUD "A$"
         let articleUSD = LocalMicroDataDetector.detectCurrencyConversion(in: "buy a $10 book", rateStore: store)
@@ -662,5 +667,405 @@ struct FxPeekAndTempEditorTests {
         coordinator.exitTempEditorMode()
         #expect(!coordinator.isTempEditorMode)
         #expect(coordinator.tempEditorText.isEmpty)
+    }
+
+    // MARK: - 10. QA R1 Regressions (DEF-01 / DEF-03 / DEF-04 / Security Hardening)
+
+    private struct StubOCRProvider: OCRProvider {
+        let engineKind: OCREngineKind = .appleVision
+        let resultText: String
+
+        func recognize(screenshot _: CapturedScreenshot) async throws -> OCRResult {
+            OCRResult(text: resultText, engine: .appleVision, durationMs: 5)
+        }
+    }
+
+    private enum TestOCRError: LocalizedError {
+        case simulatedFailure
+
+        var errorDescription: String? { "Simulated OCR failure" }
+    }
+
+    @Test @MainActor func tempEditorModeResetsAcrossAllNonTempPopupEntryPaths() async {
+        let permissions = StubPermissions()
+        let uniquePB = NSPasteboard.withUniqueName()
+        defer { uniquePB.releaseGlobally() }
+
+        let registry = TranslationProviderRegistry(
+            providers: [StubProvider()],
+            enabledProviderIDs: { ["fx-test-stub"] },
+            providerOrder: { ["fx-test-stub"] },
+            onDemandProviderIDs: { [] }
+        )
+
+        let dummyScreenshot = CapturedScreenshot(
+            jpegData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+            pixelWidth: 100,
+            pixelHeight: 60,
+            imageHash: "stub-hash",
+            capturedAt: Date()
+        )
+
+        var shouldThrowScreenshot = false
+        let coordinator = TranslationCoordinator(
+            permissionManager: permissions,
+            registry: registry,
+            captureOCR: { throw TestOCRError.simulatedFailure },
+            captureScreenshot: {
+                if shouldThrowScreenshot {
+                    throw TestOCRError.simulatedFailure
+                }
+                return dummyScreenshot
+            },
+            ocrProvider: StubOCRProvider(resultText: ""),
+            ocrPasteboard: uniquePB
+        )
+
+        func enterTempEditor() {
+            coordinator.prepareTempEditorMode(initialText: "stale temp draft")
+            #expect(coordinator.isTempEditorMode)
+            #expect(coordinator.tempEditorText == "stale temp draft")
+        }
+
+        // 1. restoreFromHistory resets temp editor state
+        enterTempEditor()
+        let historyRecord = ActionHistoryRecord(
+            sourceKind: .selection,
+            action: .translate,
+            sourceText: "Hello",
+            resultText: "你好",
+            sourceLang: "en",
+            targetLang: "zh-Hans"
+        )
+        coordinator.restoreFromHistory(historyRecord)
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        // 2. performSmartOCR permission-denied branch resets temp editor state
+        permissions.isScreenRecordingGranted = false
+        enterTempEditor()
+        let smartPermDenied = await coordinator.performSmartOCR(silentCopyPreferred: false, applySmartRouting: true)
+        #expect(smartPermDenied == .failed)
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        // 3. performSmartOCR exception branch resets temp editor state
+        permissions.isScreenRecordingGranted = true
+        shouldThrowScreenshot = true
+        enterTempEditor()
+        let smartFailed = await coordinator.performSmartOCR(silentCopyPreferred: false, applySmartRouting: true)
+        #expect(smartFailed == .failed)
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        // 4. performSmartOCR empty-image (non-.translate VLM guide) branch resets temp editor state
+        shouldThrowScreenshot = false
+        enterTempEditor()
+        let emptyImageOutcome = await coordinator.performSmartOCR(silentCopyPreferred: false, applySmartRouting: true)
+        #expect(emptyImageOutcome == .presentEmptyImageGuide)
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        // 5. performPureOCR permission-denied, failure, and success branches reset temp editor state
+        permissions.isScreenRecordingGranted = false
+        enterTempEditor()
+        _ = await coordinator.performPureOCR(silentCopyPreferred: false)
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        permissions.isScreenRecordingGranted = true
+        shouldThrowScreenshot = true
+        enterTempEditor()
+        _ = await coordinator.performPureOCR(silentCopyPreferred: false)
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        shouldThrowScreenshot = false
+        let pureTextCoordinator = TranslationCoordinator(
+            permissionManager: permissions,
+            registry: registry,
+            captureScreenshot: { dummyScreenshot },
+            ocrProvider: StubOCRProvider(resultText: "Recognized line"),
+            ocrPasteboard: uniquePB
+        )
+        pureTextCoordinator.prepareTempEditorMode(initialText: "stale")
+        let pureSuccess = await pureTextCoordinator.performPureOCR(silentCopyPreferred: false)
+        #expect(pureSuccess == .presentPopup)
+        #expect(!pureTextCoordinator.isTempEditorMode)
+        #expect(pureTextCoordinator.tempEditorText.isEmpty)
+
+        // Also verify performSmartOCR non-.translate (.pureOCR landing) resets temp editor state
+        pureTextCoordinator.prepareTempEditorMode(initialText: "stale")
+        let smartPure = await pureTextCoordinator.performSmartOCR(
+            silentCopyPreferred: false,
+            applySmartRouting: true,
+            landingMode: .pureOCR
+        )
+        #expect(smartPure == .presentPopup)
+        #expect(!pureTextCoordinator.isTempEditorMode)
+        #expect(pureTextCoordinator.tempEditorText.isEmpty)
+
+        // 6. translateClipboard() empty-pasteboard early return resets temp editor state
+        uniquePB.clearContents()
+        enterTempEditor()
+        await coordinator.translateClipboard()
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        // 7. Empty text translate("") early return resets temp editor state
+        enterTempEditor()
+        coordinator.translate("")
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        // 8. clearLookupQuery() and submitLookupQuery("") reset temp editor state
+        enterTempEditor()
+        coordinator.clearLookupQuery()
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        enterTempEditor()
+        coordinator.submitLookupQuery("   ")
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        // 9. translateSelection() permission-denied and ocrAndTranslate() error paths reset temp editor state
+        permissions.isAccessibilityGranted = false
+        enterTempEditor()
+        _ = await coordinator.translateSelection()
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+
+        permissions.isScreenRecordingGranted = true
+        enterTempEditor()
+        _ = await coordinator.ocrAndTranslate()
+        #expect(!coordinator.isTempEditorMode)
+        #expect(coordinator.tempEditorText.isEmpty)
+    }
+
+    @Test @MainActor func tempEditorIMECompositionCommitAndStaleTransformGuard() {
+        // Part A: Bridge synchronously commits active IME markedText and reads freshest buffer before transform
+        let textView = ScratchpadNSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        textView.setInitialText("Alpha\n")
+        textView.setMarkedText(
+            "nihao",
+            selectedRange: NSRange(location: 5, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        #expect(textView.hasMarkedText())
+
+        let bridge = TempEditorTextViewBridge()
+        bridge.textView = textView
+        let snapshot = bridge.commitMarkedTextAndSnapshot(
+            fallbackText: "Alpha\n",
+            fallbackRange: NSRange(location: 6, length: 0)
+        )
+        #expect(!snapshot.stillComposing)
+        #expect(!textView.hasMarkedText())
+        #expect(snapshot.text == "Alpha\nnihao")
+        let numbered = TempEditorTransformEngine.toggleNumberedList(
+            in: snapshot.text,
+            selectedRange: snapshot.selectedRange
+        )
+        #expect(numbered.text == "1. Alpha\n2. nihao")
+
+        // Part B: If updateNSView / applyViewUpdate encounters hasMarkedText(), pending transform is immediately
+        // consumed/cleared and never overwrites subsequent committed IME input.
+        var boundText = "1. STALE_SNAPSHOT"
+        var boundRange = NSRange(location: 0, length: 0)
+        var pending: TempEditorProgrammaticTransform? = TempEditorProgrammaticTransform(
+            text: "1. STALE_SNAPSHOT",
+            selectedRange: NSRange(location: 17, length: 0)
+        )
+
+        let textBinding = Binding(get: { boundText }, set: { boundText = $0 })
+        let rangeBinding = Binding(get: { boundRange }, set: { boundRange = $0 })
+        let pendingBinding = Binding(get: { pending }, set: { pending = $0 })
+
+        let coordinator = TempEditorTextViewCoordinator(text: textBinding, selectedRange: rangeBinding)
+        let guardedTV = ScratchpadNSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        guardedTV.setInitialText("Hello")
+        guardedTV.setMarkedText(
+            "shijie",
+            selectedRange: NSRange(location: 6, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        #expect(guardedTV.hasMarkedText())
+
+        coordinator.applyViewUpdate(
+            to: guardedTV,
+            expectedText: boundText,
+            pendingTransform: pendingBinding,
+            deferStateMutation: false
+        )
+        // Stale request must be cleared immediately and live buffer preserved
+        #expect(pending == nil)
+        #expect(guardedTV.string == "Helloshijie")
+        #expect(boundText == "Helloshijie")
+
+        // User now commits IME text "世界" and a subsequent SwiftUI updateNSView runs
+        guardedTV.insertText("世界", replacementRange: guardedTV.markedRange())
+        #expect(!guardedTV.hasMarkedText())
+        #expect(guardedTV.string == "Hello世界")
+        boundText = guardedTV.string
+
+        coordinator.applyViewUpdate(
+            to: guardedTV,
+            expectedText: boundText,
+            pendingTransform: pendingBinding,
+            deferStateMutation: false
+        )
+        #expect(guardedTV.string == "Hello世界")
+        #expect(pending == nil)
+    }
+
+    @Test func tempEditorCodeBlockTrailingNewlineAndCRLFBlankLineSafety() {
+        // 1. Partial selection ending with `\n` (triple-click single line): fence must NOT glue to next line
+        let singleLineText = "let x = 1\nnext line"
+        let singleLineSel = (singleLineText as NSString).range(of: "let x = 1\n")
+        let wrappedSingle = TempEditorTransformEngine.toggleCodeBlock(in: singleLineText, selectedRange: singleLineSel)
+        #expect(!wrappedSingle.wasRemoved)
+        #expect(wrappedSingle.text == "```\nlet x = 1\n```\nnext line")
+
+        // Unwrapping with updated selection preserves trailing newline so next line stays on its own line
+        let unwrappedSingle = TempEditorTransformEngine.toggleCodeBlock(
+            in: wrappedSingle.text,
+            selectedRange: wrappedSingle.selectedRange
+        )
+        #expect(unwrappedSingle.wasRemoved)
+        #expect(unwrappedSingle.text == singleLineText)
+
+        // Multi-line Swift selection ending with `\n`
+        let swiftBlockText = "import SwiftUI\nstruct Demo: View { var body: some View { Text(\"Hi\") } }\nnext line"
+        let swiftSel = (swiftBlockText as NSString).range(
+            of: "import SwiftUI\nstruct Demo: View { var body: some View { Text(\"Hi\") } }\n"
+        )
+        let wrappedSwift = TempEditorTransformEngine.toggleCodeBlock(in: swiftBlockText, selectedRange: swiftSel)
+        #expect(wrappedSwift.detectedLanguage == "swift")
+        #expect(
+            wrappedSwift.text
+                == "```swift\nimport SwiftUI\nstruct Demo: View { var body: some View { Text(\"Hi\") } }\n```\nnext line"
+        )
+        let unwrappedSwift = TempEditorTransformEngine.toggleCodeBlock(
+            in: wrappedSwift.text,
+            selectedRange: wrappedSwift.selectedRange
+        )
+        #expect(unwrappedSwift.wasRemoved)
+        #expect(unwrappedSwift.text == swiftBlockText)
+
+        // 2. CRLF blank lines must NEVER be numbered or bulleted
+        let crlfSample = "Alpha\r\n\r\nBeta\r\nGamma"
+        let crlfNumbered = TempEditorTransformEngine.toggleNumberedList(in: crlfSample)
+        #expect(!crlfNumbered.wasRemoved)
+        #expect(crlfNumbered.text == "1. Alpha\n\n2. Beta\n3. Gamma")
+        let crlfUnnumbered = TempEditorTransformEngine.toggleNumberedList(in: crlfNumbered.text)
+        #expect(crlfUnnumbered.wasRemoved)
+        #expect(crlfUnnumbered.text == "Alpha\n\nBeta\nGamma")
+
+        let crlfBulleted = TempEditorTransformEngine.toggleBulletList(in: crlfSample)
+        #expect(!crlfBulleted.wasRemoved)
+        #expect(crlfBulleted.text == "- Alpha\n\n- Beta\n- Gamma")
+        let crlfUnbulleted = TempEditorTransformEngine.toggleBulletList(in: crlfBulleted.text)
+        #expect(crlfUnbulleted.wasRemoved)
+        #expect(crlfUnbulleted.text == "Alpha\n\nBeta\nGamma")
+
+        // Partial CRLF selection containing a blank line
+        let crlfPartial = "Header\r\nBeta\r\n\r\nGamma\r\nFooter"
+        let crlfPartialRange = (crlfPartial as NSString).range(of: "Beta\r\n\r\nGamma\r\n")
+        let crlfPartialNumbered = TempEditorTransformEngine.toggleNumberedList(
+            in: crlfPartial,
+            selectedRange: crlfPartialRange
+        )
+        #expect(crlfPartialNumbered.text == "Header\r\n1. Beta\n\n2. Gamma\r\nFooter")
+    }
+
+    @Test func tempEditorLanguageDetectionTruncatesLargeInputsSafely() {
+        // UTF-8 prefix truncation respects 8 KB byte cap and multi-byte character boundaries
+        let cjkBlob = String(repeating: "中文测试字符", count: 1_000) // 18,000 UTF-8 bytes
+        let truncated = TempEditorTransformEngine.truncateUTF8Prefix(
+            cjkBlob,
+            maxBytes: TempEditorTransformEngine.maxLanguageDetectionUTF8Bytes
+        )
+        #expect(truncated.utf8.count <= TempEditorTransformEngine.maxLanguageDetectionUTF8Bytes)
+        #expect(truncated.utf8.count >= TempEditorTransformEngine.maxLanguageDetectionUTF8Bytes - 3)
+
+        // > 16 KB Swift file is still recognized accurately via its first 8 KB
+        let largeSwift = "import SwiftUI\nstruct BigCard: View { var body: some View { Text(\"OK\") } }\n"
+            + String(repeating: "// filler line for large input stress test\n", count: 450)
+        #expect(largeSwift.utf8.count > 16_384)
+        #expect(TempEditorTransformEngine.detectCodeLanguage(in: largeSwift) == "swift")
+
+        // > 16 KB plain prose with Swift markers only AFTER the 8 KB scan boundary is NOT scanned past 8 KB
+        let proseThenLateCode = String(repeating: "plain text line without code tokens\n", count: 260) // > 9 KB
+            + "\nimport SwiftUI\nstruct LateOnly: View { var body: some View { EmptyView() } }\n"
+        #expect(proseThenLateCode.utf8.count > 9_000)
+        #expect(TempEditorTransformEngine.detectCodeLanguage(in: proseThenLateCode) == nil)
+    }
+
+    @Test func exchangeRateStoreRejectsOversizedPayloadAndFallsBackSafely() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let cal: Calendar = {
+            var c = Calendar(identifier: .gregorian)
+            c.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+            return c
+        }()
+        let clock = MutableClock(makeDate(year: 2026, month: 12, day: 4, hour: 9))
+
+        // Build > 256 KB valid-looking JSON payload
+        let oversizedPadding = String(repeating: " ", count: ExchangeRateStore.maxResponseBytes + 1_024)
+        let oversizedPayload = Data("{\"result\":\"success\",\"rates\":{\"USD\":1.0}\(oversizedPadding)}".utf8)
+        #expect(oversizedPayload.count > ExchangeRateStore.maxResponseBytes)
+
+        let validFallbackPayload = Data(
+            """
+            {
+              "date": "2026-12-04",
+              "rates": {
+                "CNY": 7.08, "EUR": 0.91, "GBP": 0.77, "JPY": 149.5, "HKD": 7.76,
+                "KRW": 1345.0, "SGD": 1.32, "CAD": 1.37, "AUD": 1.49, "CHF": 0.87
+              }
+            }
+            """.utf8
+        )
+
+        // Case 1: Primary exceeds 256 KB -> rejected before decoding and safely falls back to Frankfurter
+        let recorder = FetchRecorder()
+        let fallbackStore = ExchangeRateStore(
+            userDefaults: defaults,
+            fetcher: { url, _ in
+                recorder.record(url)
+                if url == ExchangeRateStore.primaryURL {
+                    return oversizedPayload
+                }
+                return validFallbackPayload
+            },
+            nowProvider: { clock.now },
+            calendarProvider: { cal }
+        )
+        let degraded = await fallbackStore.refreshIfNeeded(force: true)
+        if case let .updated(provider, _) = degraded {
+            #expect(provider == "frankfurter")
+        } else {
+            Issue.record("Expected frankfurter fallback after oversized primary payload, got \(degraded)")
+        }
+        #expect(recorder.urls == [ExchangeRateStore.primaryURL, ExchangeRateStore.fallbackURL])
+        #expect(fallbackStore.rate(from: "USD", to: "CNY") == 7.08)
+
+        // Case 2: Both primary and fallback exceed 256 KB -> fails cleanly and preserves existing cached rate
+        let bothOversizedStore = ExchangeRateStore(
+            userDefaults: defaults,
+            fetcher: { _, _ in oversizedPayload },
+            nowProvider: { clock.now },
+            calendarProvider: { cal }
+        )
+        let failed = await bothOversizedStore.refreshIfNeeded(force: true)
+        if case let .failed(reason) = failed {
+            #expect(reason.contains("\(ExchangeRateStore.maxResponseBytes)"))
+            #expect(bothOversizedStore.rate(from: "USD", to: "CNY") == 7.08)
+        } else {
+            Issue.record("Expected failure when both providers return oversized payloads, got \(failed)")
+        }
     }
 }

@@ -18,13 +18,8 @@ struct TempEditorView: View {
 
     @State private var selectedRange = NSRange(location: 0, length: 0)
     @State private var isMonospaced = false
-    @State private var pendingProgrammaticTransform: ProgrammaticTransformRequest?
-
-    private struct ProgrammaticTransformRequest: Equatable {
-        let id = UUID()
-        let text: String
-        let selectedRange: NSRange
-    }
+    @State private var pendingProgrammaticTransform: TempEditorProgrammaticTransform?
+    @State private var textViewBridge = TempEditorTextViewBridge()
 
     private var metrics: LocalTextMetrics {
         LocalTextMetrics.analyze(text)
@@ -49,6 +44,7 @@ struct TempEditorView: View {
                 text: $text,
                 selectedRange: $selectedRange,
                 pendingTransform: $pendingProgrammaticTransform,
+                bridge: textViewBridge,
                 fontSize: CGFloat(fontSize),
                 fontName: fontName,
                 isMonospaced: isMonospaced,
@@ -132,11 +128,9 @@ struct TempEditorView: View {
                 label: String(localized: "1. 2. 3."),
                 help: String(localized: "为选区或全文非空行添加/剥离数字编号")
             ) {
-                applyTransform(
-                    TempEditorTransformEngine.toggleNumberedList(in: text, selectedRange: selectedRange),
-                    addedToast: nil,
-                    removedToast: nil
-                )
+                runToolbarTransform { currentText, currentRange in
+                    TempEditorTransformEngine.toggleNumberedList(in: currentText, selectedRange: currentRange)
+                }
             }
 
             toolbarChip(
@@ -144,9 +138,14 @@ struct TempEditorView: View {
                 label: String(localized: "代码块"),
                 help: String(localized: "本地识别语言并包裹/剥离 Markdown 代码块")
             ) {
-                let res = TempEditorTransformEngine.toggleCodeBlock(in: text, selectedRange: selectedRange)
-                let addedMsg = res.detectedLanguage.map { String(localized: "已包裹 \($0) 代码块") }
-                applyTransform(res, addedToast: addedMsg, removedToast: nil)
+                runToolbarTransform(
+                    { currentText, currentRange in
+                        TempEditorTransformEngine.toggleCodeBlock(in: currentText, selectedRange: currentRange)
+                    },
+                    addedToast: { res in
+                        res.detectedLanguage.map { String(localized: "已包裹 \($0) 代码块") }
+                    }
+                )
             }
 
             toolbarChip(
@@ -154,11 +153,9 @@ struct TempEditorView: View {
                 label: String(localized: "列表"),
                 help: String(localized: "添加/剥离无序列表前缀 (- )")
             ) {
-                applyTransform(
-                    TempEditorTransformEngine.toggleBulletList(in: text, selectedRange: selectedRange),
-                    addedToast: nil,
-                    removedToast: nil
-                )
+                runToolbarTransform { currentText, currentRange in
+                    TempEditorTransformEngine.toggleBulletList(in: currentText, selectedRange: currentRange)
+                }
             }
 
             toolbarChip(
@@ -166,11 +163,9 @@ struct TempEditorView: View {
                 label: String(localized: "整理"),
                 help: String(localized: "去除多余空行、多余换行与首尾冗余空白")
             ) {
-                applyTransform(
-                    TempEditorTransformEngine.cleanupWhitespace(in: text, selectedRange: selectedRange),
-                    addedToast: nil,
-                    removedToast: nil
-                )
+                runToolbarTransform { currentText, currentRange in
+                    TempEditorTransformEngine.cleanupWhitespace(in: currentText, selectedRange: currentRange)
+                }
             }
 
             Spacer(minLength: 4)
@@ -230,13 +225,45 @@ struct TempEditorView: View {
         .background { InteractiveMarker() }
     }
 
+    private func runToolbarTransform(
+        _ transform: (String, NSRange) -> TempEditorTransformResult,
+        addedToast: ((TempEditorTransformResult) -> String?)? = nil,
+        removedToast: String? = nil
+    ) {
+        let snapshot = textViewBridge.commitMarkedTextAndSnapshot(
+            fallbackText: text,
+            fallbackRange: selectedRange
+        )
+        // If IME composition could not be concluded, never enqueue a stale transform snapshot.
+        guard !snapshot.stillComposing else {
+            pendingProgrammaticTransform = nil
+            return
+        }
+        if text != snapshot.text {
+            text = snapshot.text
+        }
+        if selectedRange != snapshot.selectedRange {
+            selectedRange = snapshot.selectedRange
+        }
+        let result = transform(snapshot.text, snapshot.selectedRange)
+        applyTransform(
+            result,
+            baseText: snapshot.text,
+            baseRange: snapshot.selectedRange,
+            addedToast: addedToast?(result),
+            removedToast: removedToast
+        )
+    }
+
     private func applyTransform(
         _ result: TempEditorTransformResult,
+        baseText: String,
+        baseRange: NSRange,
         addedToast: String?,
         removedToast: String?
     ) {
-        guard result.text != text || result.selectedRange != selectedRange else { return }
-        pendingProgrammaticTransform = ProgrammaticTransformRequest(
+        guard result.text != baseText || result.selectedRange != baseRange else { return }
+        pendingProgrammaticTransform = TempEditorProgrammaticTransform(
             text: result.text,
             selectedRange: result.selectedRange
         )
@@ -330,7 +357,8 @@ struct TempEditorView: View {
     private struct TempEditorTextView: NSViewRepresentable {
         @Binding var text: String
         @Binding var selectedRange: NSRange
-        @Binding var pendingTransform: ProgrammaticTransformRequest?
+        @Binding var pendingTransform: TempEditorProgrammaticTransform?
+        let bridge: TempEditorTextViewBridge
         let fontSize: CGFloat
         let fontName: String
         let isMonospaced: Bool
@@ -343,8 +371,8 @@ struct TempEditorView: View {
             return .popup(name: fontName, size: fontSize)
         }
 
-        func makeCoordinator() -> Coordinator {
-            Coordinator(text: $text, selectedRange: $selectedRange)
+        func makeCoordinator() -> TempEditorTextViewCoordinator {
+            TempEditorTextViewCoordinator(text: $text, selectedRange: $selectedRange)
         }
 
         func makeNSView(context: Context) -> NSScrollView {
@@ -388,76 +416,178 @@ struct TempEditorView: View {
 
             scrollView.documentView = textView
             coordinator.textView = textView
+            bridge.textView = textView
             return scrollView
         }
 
         func updateNSView(_ nsView: NSScrollView, context: Context) {
             guard let textView = context.coordinator.textView else { return }
+            bridge.textView = textView
             textView.onCopyAndClose = onCopyAndClose
             textView.applyDisplayFont(resolvedFont)
             textView.updateLayout(for: nsView.contentSize)
 
-            // Apply undo-aware programmatic toolbar transform when requested (never mid-IME composition).
-            if let req = pendingTransform,
-               context.coordinator.lastAppliedTransformID != req.id,
-               !textView.hasMarkedText()
-            {
-                context.coordinator.lastAppliedTransformID = req.id
-                context.coordinator.isApplyingProgrammaticUpdate = true
-                textView.applyUndoableReplacement(newText: req.text, newSelection: req.selectedRange)
-                context.coordinator.isApplyingProgrammaticUpdate = false
-                DispatchQueue.main.async {
-                    if pendingTransform?.id == req.id {
-                        pendingTransform = nil
-                    }
-                }
-                return
-            }
+            context.coordinator.applyViewUpdate(
+                to: textView,
+                expectedText: text,
+                pendingTransform: $pendingTransform,
+                deferStateMutation: true
+            )
+        }
+    }
+}
 
-            if !textView.hasMarkedText(), textView.string != text {
-                context.coordinator.isApplyingProgrammaticUpdate = true
-                textView.setInitialText(text)
-                context.coordinator.isApplyingProgrammaticUpdate = false
+struct TempEditorProgrammaticTransform: Equatable {
+    let id: UUID
+    let text: String
+    let selectedRange: NSRange
+
+    init(id: UUID = UUID(), text: String, selectedRange: NSRange) {
+        self.id = id
+        self.text = text
+        self.selectedRange = selectedRange
+    }
+}
+
+@MainActor
+final class TempEditorTextViewBridge {
+    weak var textView: ScratchpadNSTextView?
+
+    /// Synchronously concludes any in-flight IME composition (`markedText`) on the underlying `NSTextView`
+    /// and returns the freshest `(text, selectedRange)` before executing a toolbar transformation.
+    func commitMarkedTextAndSnapshot(
+        fallbackText: String,
+        fallbackRange: NSRange
+    ) -> (text: String, selectedRange: NSRange, stillComposing: Bool) {
+        guard let textView else {
+            return (fallbackText, fallbackRange, false)
+        }
+        if textView.hasMarkedText() {
+            textView.unmarkText()
+            if textView.hasMarkedText() {
+                textView.inputContext?.discardMarkedText()
             }
         }
+        return (textView.string, textView.selectedRange(), textView.hasMarkedText())
+    }
+}
 
-        @MainActor
-        final class Coordinator: NSObject, NSTextViewDelegate {
-            @Binding var text: String
-            @Binding var selectedRange: NSRange
-            weak var textView: ScratchpadNSTextView?
-            var isApplyingProgrammaticUpdate = false
-            var lastAppliedTransformID: UUID?
+@MainActor
+final class TempEditorTextViewCoordinator: NSObject, NSTextViewDelegate {
+    @Binding var text: String
+    @Binding var selectedRange: NSRange
+    weak var textView: ScratchpadNSTextView?
+    var isApplyingProgrammaticUpdate = false
+    var lastAppliedTransformID: UUID?
 
-            init(text: Binding<String>, selectedRange: Binding<NSRange>) {
-                _text = text
-                _selectedRange = selectedRange
+    init(text: Binding<String>, selectedRange: Binding<NSRange>) {
+        _text = text
+        _selectedRange = selectedRange
+    }
+
+    func applyViewUpdate(
+        to textView: ScratchpadNSTextView,
+        expectedText: String,
+        pendingTransform: Binding<TempEditorProgrammaticTransform?>,
+        deferStateMutation: Bool
+    ) {
+        if let req = pendingTransform.wrappedValue {
+            if lastAppliedTransformID == req.id {
+                clearPendingTransform(id: req.id, binding: pendingTransform, deferMutation: deferStateMutation)
+                return
             }
-
-            func textDidChange(_ notification: Notification) {
-                guard !isApplyingProgrammaticUpdate,
-                      let tv = notification.object as? ScratchpadNSTextView
-                else { return }
-                text = tv.string
-                selectedRange = tv.selectedRange()
+            if textView.hasMarkedText() {
+                // Never leave a stale programmatic transform queued across IME composition:
+                // consume and clear immediately, and resync SwiftUI text to live buffer so
+                // subsequent composition commit is never overwritten by an old snapshot.
+                lastAppliedTransformID = req.id
+                let liveText = textView.string
+                let liveRange = textView.selectedRange()
+                clearPendingTransform(id: req.id, binding: pendingTransform, deferMutation: deferStateMutation)
+                syncLiveBufferBackToBindings(
+                    liveText: liveText,
+                    liveRange: liveRange,
+                    deferMutation: deferStateMutation
+                )
+                return
             }
+            lastAppliedTransformID = req.id
+            isApplyingProgrammaticUpdate = true
+            textView.applyUndoableReplacement(newText: req.text, newSelection: req.selectedRange)
+            isApplyingProgrammaticUpdate = false
+            clearPendingTransform(id: req.id, binding: pendingTransform, deferMutation: deferStateMutation)
+            return
+        }
 
-            func textViewDidChangeSelection(_ notification: Notification) {
-                guard !isApplyingProgrammaticUpdate,
-                      let tv = notification.object as? ScratchpadNSTextView
-                else { return }
-                let current = tv.selectedRange()
-                if current != selectedRange {
-                    DispatchQueue.main.async {
-                        self.selectedRange = current
-                    }
+        if !textView.hasMarkedText(), textView.string != expectedText {
+            isApplyingProgrammaticUpdate = true
+            textView.setInitialText(expectedText)
+            isApplyingProgrammaticUpdate = false
+        }
+    }
+
+    private func clearPendingTransform(
+        id: UUID,
+        binding: Binding<TempEditorProgrammaticTransform?>,
+        deferMutation: Bool
+    ) {
+        if deferMutation {
+            DispatchQueue.main.async {
+                if binding.wrappedValue?.id == id {
+                    binding.wrappedValue = nil
                 }
+            }
+        } else if binding.wrappedValue?.id == id {
+            binding.wrappedValue = nil
+        }
+    }
+
+    private func syncLiveBufferBackToBindings(
+        liveText: String,
+        liveRange: NSRange,
+        deferMutation: Bool
+    ) {
+        if deferMutation {
+            DispatchQueue.main.async {
+                if self.text != liveText {
+                    self.text = liveText
+                }
+                if self.selectedRange != liveRange {
+                    self.selectedRange = liveRange
+                }
+            }
+        } else {
+            if text != liveText {
+                text = liveText
+            }
+            if selectedRange != liveRange {
+                selectedRange = liveRange
+            }
+        }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard !isApplyingProgrammaticUpdate,
+              let tv = notification.object as? ScratchpadNSTextView
+        else { return }
+        text = tv.string
+        selectedRange = tv.selectedRange()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard !isApplyingProgrammaticUpdate,
+              let tv = notification.object as? ScratchpadNSTextView
+        else { return }
+        let current = tv.selectedRange()
+        if current != selectedRange {
+            DispatchQueue.main.async {
+                self.selectedRange = current
             }
         }
     }
 }
 
-private final class ScratchpadNSTextView: NSTextView {
+final class ScratchpadNSTextView: NSTextView {
     var onCopyAndClose: (() -> Void)?
     private var displayFont: NSFont = .systemFont(ofSize: NSFont.systemFontSize)
 
