@@ -105,38 +105,86 @@ enum TriggerRadialWheelMetrics {
     /// With `visualPadding = 12` + `shadowPadding = 6`, every side has `18pt` clearance around `outerRadius`
     /// so `1.028×` hover micro-pop and floating glass shadow (`radius: 10, y: 4`) never clip.
     /// - `showLabels == true`:
-    ///   - `<= 8`: `96pt` (visual `216×216pt`, window `228×228pt`, full concentric icon + label clearance across 1...8)
-    ///   - `>= 9`: `104pt` (visual `232×232pt`, window `244×244pt`)
+    ///   - `<= 8`: `92pt` (visual `208×208pt`, window `220×220pt`, angle-aware compact icon + label pairing)
+    ///   - `>= 9`: `100pt` (visual `224×224pt`, window `236×236pt`)
     /// - `showLabels == false` (compact icon-only wheel):
     ///   - `<= 8`: `74pt` (visual `172×172pt`, window `184×184pt`)
     ///   - `>= 9`: `82pt` (visual `188×188pt`, window `200×200pt`)
     static func outerRadius(forItemCount count: Int, showLabels: Bool = true) -> CGFloat {
         let clamped = max(1, count)
         if showLabels {
-            return clamped <= 8 ? 96 : 104
+            return clamped <= 8 ? 92 : 100
         } else {
             return clamped <= 8 ? 74 : 82
         }
     }
 
-    /// Inner concentric ring radius where each sector's icon (or color swatch) is positioned.
-    static func iconRadius(forItemCount count: Int, showLabels: Bool = true) -> CGFloat {
+    /// Closed-form angle-aware `(iconRadius, textRadius)` pairing that keeps a crisp `~4pt`
+    /// edge-to-edge gap between the `14×14pt` icon and upright `maxLabelWidth × 12pt` label
+    /// across all 360° bearings (eliminating wide top/bottom gaps while preventing horizontal
+    /// or diagonal overlap and preserving full inner/outer/angular corner clearance).
+    private static func radialPairRadii(
+        forItemCount count: Int,
+        midDegrees: Double
+    ) -> (iconRadius: CGFloat, textRadius: CGFloat) {
         let clamped = max(1, count)
-        if showLabels {
-            return clamped <= 8 ? 42 : 46
+        let isCompactBand = clamped <= 8
+        let labelHalfW = maxLabelWidth(forItemCount: clamped) / 2.0
+        let sumHalfW: CGFloat = 7.0 + labelHalfW
+        let sumHalfH: CGFloat = 7.0 + 6.0
+        let targetGap: CGFloat = 4.0
+
+        let rad = midDegrees * .pi / 180.0
+        let ux = CGFloat(abs(cos(rad)))
+        let uy = CGFloat(abs(sin(rad)))
+
+        let separation: CGFloat
+        if ux > 1e-6, (sumHalfW + targetGap) * uy <= sumHalfH * ux {
+            separation = (sumHalfW + targetGap) / ux
+        } else if uy > 1e-6, (sumHalfH + targetGap) * ux <= sumHalfW * uy {
+            separation = (sumHalfH + targetGap) / uy
         } else {
-            return clamped <= 8 ? 51 : 55
+            let b = sumHalfW * ux + sumHalfH * uy
+            let c = sumHalfW * sumHalfW + sumHalfH * sumHalfH - targetGap * targetGap
+            separation = b + sqrt(max(0, b * b - c))
         }
+
+        let pairMid: CGFloat = isCompactBand
+            ? (58.5 - 2.0 * ux)
+            : (63.0 - 1.5 * ux)
+        return (
+            iconRadius: pairMid - separation / 2.0,
+            textRadius: pairMid + separation / 2.0
+        )
     }
 
-    /// Outer concentric ring radius where each sector's upright 1-line text label is positioned.
+    /// Angle-aware inner ring radius where each sector's icon (or color swatch) is positioned.
+    static func iconRadius(forItemCount count: Int, showLabels: Bool = true, midDegrees: Double) -> CGFloat {
+        let clamped = max(1, count)
+        guard showLabels else {
+            return clamped <= 8 ? 51 : 55
+        }
+        return radialPairRadii(forItemCount: clamped, midDegrees: midDegrees).iconRadius
+    }
+
+    /// Backward-compatible icon radius evaluated at the primary `+90°` (6 o'clock) sector bearing.
+    static func iconRadius(forItemCount count: Int, showLabels: Bool = true) -> CGFloat {
+        iconRadius(forItemCount: count, showLabels: showLabels, midDegrees: 90.0)
+    }
+
+    /// Angle-aware outer ring radius where each sector's upright 1-line text label is positioned.
+    static func textRadius(forItemCount count: Int, midDegrees: Double) -> CGFloat {
+        radialPairRadii(forItemCount: max(1, count), midDegrees: midDegrees).textRadius
+    }
+
+    /// Backward-compatible text radius evaluated at the primary `+90°` (6 o'clock) sector bearing.
     static func textRadius(forItemCount count: Int) -> CGFloat {
-        max(1, count) <= 8 ? 74 : 80
+        textRadius(forItemCount: count, midDegrees: 90.0)
     }
 
     /// Maximum horizontal width allocated to each upright outer-ring text label.
     static func maxLabelWidth(forItemCount count: Int) -> CGFloat {
-        max(1, count) <= 8 ? 38 : 36
+        max(1, count) <= 8 ? 34 : 32
     }
 
     /// Square visual bounding box `(outerRadius * 2 + visualPadding * 2)`.

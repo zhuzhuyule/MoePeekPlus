@@ -1033,8 +1033,6 @@ struct TriggerCapsuleView: View {
         let centerHubRadius = TriggerRadialWheelMetrics.centerHubRadius
         let center = CGPoint(x: visualSize.width / 2, y: visualSize.height / 2)
         let sectors = RadialSectorGeometry.sectors(count: items.count)
-        let iconRadius = TriggerRadialWheelMetrics.iconRadius(forItemCount: itemCount, showLabels: showLabels)
-        let textRadius = TriggerRadialWheelMetrics.textRadius(forItemCount: itemCount)
         let maxLabelWidth = TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: itemCount)
         let ringShape = AnnularRingShape(innerRadius: innerRadius, outerRadius: outerRadius)
         let isRingRevealed = reduceMotion || radialSectorsRevealed
@@ -1145,15 +1143,24 @@ struct TriggerCapsuleView: View {
                     outerRadius: outerRadius + TriggerRadialWheelMetrics.hitOuterMargin,
                     gapWidth: 0
                 )
+                let sectorIconRadius = TriggerRadialWheelMetrics.iconRadius(
+                    forItemCount: itemCount,
+                    showLabels: showLabels,
+                    midDegrees: sector.midDegrees
+                )
+                let sectorTextRadius = TriggerRadialWheelMetrics.textRadius(
+                    forItemCount: itemCount,
+                    midDegrees: sector.midDegrees
+                )
                 let iconPoint = RadialSectorGeometry.labelPoint(
                     center: center,
                     midDegrees: sector.midDegrees,
-                    radius: iconRadius
+                    radius: sectorIconRadius
                 )
                 let textPoint = RadialSectorGeometry.labelPoint(
                     center: center,
                     midDegrees: sector.midDegrees,
-                    radius: textRadius
+                    radius: sectorTextRadius
                 )
                 let foregroundColor: Color = {
                     if isHighlighted || item.isSmartPrimary {

@@ -24,7 +24,7 @@ struct TriggerCapsuleCopyModeTests {
             .slot(.ask),
             .slot(.pureOCR),
         ])
-        #expect(screenshotActions.last?.title == "纯OCR")
+        #expect(screenshotActions.last?.title == "OCR")
     }
 
     @Test func stateMachineCopyAndDismissTransitionsToHiddenAndCancelsTimers() {

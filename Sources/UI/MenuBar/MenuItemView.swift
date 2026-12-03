@@ -38,7 +38,7 @@ struct MenuItemView: View {
         Button {
             appDelegate.performPureOCR()
         } label: {
-            Label("Screenshot OCR (纯 OCR)", systemImage: "text.viewfinder")
+            Label("Screenshot OCR", systemImage: "text.viewfinder")
         }
         .globalKeyboardShortcut(.ocrScreenshot)
 

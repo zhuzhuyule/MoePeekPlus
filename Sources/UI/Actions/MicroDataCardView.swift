@@ -68,7 +68,7 @@ struct MicroDataCardView: View {
             if case let .filePath(_, expanded) = item {
                 Button {
                     if let target = LocalMicroDataDetector.safeFinderRevealURL(for: expanded) {
-                        NSWorkspace.shared.activateFileViewerSelecting([target])
+                        LocalMicroDataDetector.revealInFinderAndActivate(target)
                     }
                 } label: {
                     Image(systemName: "folder")

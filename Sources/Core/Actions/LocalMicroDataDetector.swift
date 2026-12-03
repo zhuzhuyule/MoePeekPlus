@@ -1,3 +1,4 @@
+import AppKit
 import Defaults
 import Foundation
 
@@ -356,7 +357,7 @@ enum LocalMicroDataDetector {
     ]
 
     /// Resolves a safe Finder reveal target URL. Never returns a URL intended for `NSWorkspace.open`;
-    /// callers should only pass this to `NSWorkspace.shared.activateFileViewerSelecting([url])`.
+    /// callers should only pass this to `revealInFinderAndActivate(_:)` / `NSWorkspace.shared.activateFileViewerSelecting([url])`.
     static func safeFinderRevealURL(for expandedPath: String) -> URL? {
         let fm = FileManager.default
         if fm.fileExists(atPath: expandedPath) {
@@ -368,6 +369,34 @@ enum LocalMicroDataDetector {
             return parent
         }
         return nil
+    }
+
+    /// Reveals `target` in Finder and explicitly brings Finder to the foreground so opening/revealing
+    /// from a non-activating `LSUIElement` floating panel never leaves Finder hidden behind other apps.
+    @MainActor
+    static func revealInFinderAndActivate(
+        _ target: URL,
+        selectInViewer: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) },
+        activateRunningFinder: () -> Bool = {
+            NSRunningApplication
+                .runningApplications(withBundleIdentifier: "com.apple.finder")
+                .first?
+                .activate(options: [.activateAllWindows]) ?? false
+        },
+        finderApplicationURL: () -> URL? = {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        },
+        openApplication: (URL, NSWorkspace.OpenConfiguration) -> Void = { url, config in
+            NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: nil)
+        }
+    ) {
+        selectInViewer([target])
+        _ = activateRunningFinder()
+        if let finderURL = finderApplicationURL() {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            openApplication(finderURL, config)
+        }
     }
 
     /// Resolves an existing, genuine directory (never a file, script, or bundle package) for opening in Terminal.
@@ -1837,13 +1866,44 @@ enum SmartTrailingResolver {
     /// Hard cap on items shown in the non-scrolling "More ▾" menu so it always displays completely without visual bloat.
     static let maxMoreItems = 8
 
+    /// Computes semantic `SmartTrailingOperation` values already directly exposed on the active
+    /// trigger (radial wheel or capsule) so `moreItems` never duplicates visible trigger actions.
+    static func excludedOperations(
+        for visibleTriggerActions: Set<TriggerCapsuleAction>,
+        defaultExplainLensID: String = BuiltInExplainLens.kiss.id
+    ) -> Set<SmartTrailingOperation> {
+        var excluded = Set<SmartTrailingOperation>()
+        for action in visibleTriggerActions {
+            switch action {
+            case let .explainWithStyle(style):
+                excluded.insert(.explainWithStyle(style))
+            case .slot(.explain):
+                if defaultExplainLensID == BuiltInExplainLens.kiss.id {
+                    excluded.insert(.explainWithStyle(.kiss))
+                } else if defaultExplainLensID == BuiltInExplainLens.eli5.id {
+                    excluded.insert(.explainWithStyle(.eli5))
+                }
+            case .slot, .copyAndDismiss, .searchInBrowser:
+                break
+            }
+        }
+        return excluded
+    }
+
     static func resolve(
         for rawText: String,
-        config: SmartCapsuleConfig = .default
+        config: SmartCapsuleConfig = .default,
+        visibleTriggerActions: Set<TriggerCapsuleAction> = [],
+        defaultExplainLensID: String = BuiltInExplainLens.kiss.id
     ) -> SmartTrailingResolution {
         guard config.isEnabled else { return .empty }
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .empty }
+
+        let excludedOperations = excludedOperations(
+            for: visibleTriggerActions,
+            defaultExplainLensID: defaultExplainLensID
+        )
 
         let urls = LocalMicroDataDetector.detectAllURLs(in: trimmed)
         let microItems = LocalMicroDataDetector.detect(in: trimmed)
@@ -1855,12 +1915,17 @@ enum SmartTrailingResolver {
         var essentialUtilityBucket: [SmartTrailingAction] = []
         var extraUtilityBucket: [SmartTrailingAction] = []
         var seenMoreIDs = Set<String>()
+        var seenMoreOperations = Set<SmartTrailingOperation>()
 
         func append(_ action: SmartTrailingAction, to bucket: inout [SmartTrailingAction]) {
-            if let primary, primary.id == action.id { return }
-            if seenMoreIDs.insert(action.id).inserted {
-                bucket.append(action)
-            }
+            if excludedOperations.contains(action.operation) { return }
+            if let primary, primary.id == action.id || primary.operation == action.operation { return }
+            guard !seenMoreIDs.contains(action.id),
+                  !seenMoreOperations.contains(action.operation)
+            else { return }
+            seenMoreIDs.insert(action.id)
+            seenMoreOperations.insert(action.operation)
+            bucket.append(action)
         }
 
         // 1. URL context (highest priority when URL or bare domain is selected)
@@ -2362,11 +2427,23 @@ enum SmartTrailingResolver {
         // 3) Essential utilities (redact-copy / qr-code, up to 2)
         // 4) Enabled built-in presets  5) Remaining extra utilities
         var chosen: [SmartTrailingAction] = []
+        var chosenIDs = Set<String>()
+        var chosenOperations = Set<SmartTrailingOperation>()
         func take(_ items: [SmartTrailingAction], maxTake: Int? = nil) {
             let remaining = Self.maxMoreItems - chosen.count
             guard remaining > 0 else { return }
             let cap = maxTake.map { min($0, remaining) } ?? remaining
-            chosen.append(contentsOf: items.prefix(cap))
+            var added = 0
+            for item in items {
+                guard added < cap else { break }
+                if excludedOperations.contains(item.operation) { continue }
+                if let primary, primary.id == item.id || primary.operation == item.operation { continue }
+                guard !chosenIDs.contains(item.id), !chosenOperations.contains(item.operation) else { continue }
+                chosenIDs.insert(item.id)
+                chosenOperations.insert(item.operation)
+                chosen.append(item)
+                added += 1
+            }
         }
 
         take(contextBucket, maxTake: 4)

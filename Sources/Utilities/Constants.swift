@@ -184,7 +184,7 @@ enum ScreenshotOCRLandingMode: String, CaseIterable, Codable, Equatable, Hashabl
     var displayName: String {
         switch self {
         case .smart: String(localized: "智能判断")
-        case .pureOCR: String(localized: "纯 OCR（先看文本，再自选操作）")
+        case .pureOCR: String(localized: "OCR（先看文本，再自选操作）")
         case .explain: String(localized: "直接解释（默认视角）")
         case .translate: String(localized: "直接翻译")
         }

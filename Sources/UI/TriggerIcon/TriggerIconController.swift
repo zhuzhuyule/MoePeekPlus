@@ -90,6 +90,7 @@ final class TriggerIconController: NSObject {
     private let capsuleConfigProvider: @MainActor () -> CapsuleActionConfig
     private let searchConfigProvider: @MainActor () -> SearchEngineConfig
     private let smartCapsuleConfigProvider: @MainActor () -> SmartCapsuleConfig
+    private let popupToolbarConfigProvider: @MainActor () -> PopupToolbarConfig
     private let visualThemeProvider: @MainActor () -> TriggerVisualTheme
     private let radialShowLabelsProvider: @MainActor () -> Bool
     private let urlOpener: @MainActor (URL) -> Bool
@@ -139,6 +140,7 @@ final class TriggerIconController: NSObject {
         capsuleConfigProvider: @escaping @MainActor () -> CapsuleActionConfig = { Defaults[.capsuleActionConfig] },
         searchConfigProvider: @escaping @MainActor () -> SearchEngineConfig = { Defaults[.searchEngineConfig] },
         smartCapsuleConfigProvider: @escaping @MainActor () -> SmartCapsuleConfig = { Defaults[.smartCapsuleConfig] },
+        popupToolbarConfigProvider: @escaping @MainActor () -> PopupToolbarConfig = { Defaults[.popupToolbarConfig] },
         visualThemeProvider: @escaping @MainActor () -> TriggerVisualTheme = { Defaults[.triggerVisualTheme] },
         radialShowLabelsProvider: @escaping @MainActor () -> Bool = { Defaults[.radialWheelShowLabels] },
         urlOpener: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) },
@@ -146,7 +148,7 @@ final class TriggerIconController: NSObject {
             guard let target = LocalMicroDataDetector.safeFinderRevealURL(for: path) else {
                 return false
             }
-            NSWorkspace.shared.activateFileViewerSelecting([target])
+            LocalMicroDataDetector.revealInFinderAndActivate(target)
             return true
         },
         onPasteboardWrite: @escaping @MainActor (String) -> Void = { ClipboardWriteCoordinator.suppressNextChange(matching: $0) }
@@ -156,6 +158,7 @@ final class TriggerIconController: NSObject {
         self.capsuleConfigProvider = capsuleConfigProvider
         self.searchConfigProvider = searchConfigProvider
         self.smartCapsuleConfigProvider = smartCapsuleConfigProvider
+        self.popupToolbarConfigProvider = popupToolbarConfigProvider
         self.visualThemeProvider = visualThemeProvider
         self.radialShowLabelsProvider = radialShowLabelsProvider
         self.urlOpener = urlOpener
@@ -185,13 +188,20 @@ final class TriggerIconController: NSObject {
         let mode = Defaults[.triggerActivationMode]
         stateMachine = TriggerCapsuleStateMachine(mode: mode)
         viewModel = TriggerCapsuleViewModel()
+        let capsuleConfig = capsuleConfigProvider()
+        let visualTheme = visualThemeProvider()
+        let visibleActions = Set(
+            TriggerCapsuleAction.actions(for: context, config: capsuleConfig, theme: visualTheme)
+        )
         viewModel.context = context
-        viewModel.actionConfig = capsuleConfigProvider()
-        viewModel.visualTheme = visualThemeProvider()
+        viewModel.actionConfig = capsuleConfig
+        viewModel.visualTheme = visualTheme
         viewModel.showRadialLabels = radialShowLabelsProvider()
         viewModel.smartResolution = SmartTrailingResolver.resolve(
             for: text,
-            config: smartCapsuleConfigProvider()
+            config: smartCapsuleConfigProvider(),
+            visibleTriggerActions: visibleActions,
+            defaultExplainLensID: popupToolbarConfigProvider().effectiveDefaultLensID
         )
 
         let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main
@@ -787,6 +797,7 @@ final class TriggerIconController: NSObject {
             }
             if let terminalURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
                 let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = true
                 NSWorkspace.shared.open([dirURL], withApplicationAt: terminalURL, configuration: cfg)
             }
 

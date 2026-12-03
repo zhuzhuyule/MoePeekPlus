@@ -388,7 +388,7 @@ struct AskResultView: View {
                 Button {
                     coordinator.selectAction(.pureOCR)
                 } label: {
-                    Text("查看纯 OCR")
+                    Text("查看 OCR")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(LightThemeTokens.textSecondary)
                         .padding(.horizontal, 8)

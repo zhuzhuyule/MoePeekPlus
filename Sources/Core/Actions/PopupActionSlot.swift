@@ -14,7 +14,7 @@ enum PopupActionSlot: String, CaseIterable, Identifiable, Codable, Sendable, Has
         case .translate: String(localized: "翻译")
         case .explain: String(localized: "解释")
         case .ask: String(localized: "询问")
-        case .pureOCR: String(localized: "纯OCR")
+        case .pureOCR: String(localized: "OCR")
         }
     }
 

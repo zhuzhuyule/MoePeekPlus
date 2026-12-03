@@ -316,10 +316,10 @@ struct GeneralSettingsView: View {
 
                 SettingsLightDivider()
 
-                Toggle("纯 OCR 静默复制不弹窗", isOn: $pureOCRSilentCopy)
+                Toggle("OCR 静默复制不弹窗", isOn: $pureOCRSilentCopy)
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                Text("开启后，使用 ⌥S 或胶囊「纯OCR」识别到文字时将直接复制到剪贴板并弹出轻提示；若截图无文字，仍会弹出轻引导卡片供一键 VLM 直识原图。")
+                Text("开启后，使用 ⌥S 或胶囊「OCR」识别到文字时将直接复制到剪贴板并弹出轻提示；若截图无文字，仍会弹出轻引导卡片供一键 VLM 直识原图。")
                     .font(.system(size: 11))
                     .foregroundStyle(LightThemeTokens.textSecondary)
             }

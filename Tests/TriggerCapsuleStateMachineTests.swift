@@ -200,41 +200,56 @@ struct TriggerRadialWheelThemeTests {
         #expect(TriggerRadialWheelMetrics.innerRadius == 28)
         #expect(TriggerRadialWheelMetrics.visualPadding == 12)
 
-        // showLabels == true: <= 8 items -> outer 96, icon 42, text 74, visual 216x216, window 228x228
+        // showLabels == true: <= 8 items -> outer 92, visual 208x208, window 220x220, compact 90° pairing (50 / 67)
         for count in [1, 4, 5, 6, 7, 8] {
-            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true) == 96)
-            #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true) == 42)
-            #expect(TriggerRadialWheelMetrics.textRadius(forItemCount: count) == 74)
-            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 216, height: 216))
-            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 228, height: 228))
+            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true) == 92)
+            #expect(abs(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true) - 50.0) < 0.01)
+            #expect(abs(TriggerRadialWheelMetrics.textRadius(forItemCount: count) - 67.0) < 0.01)
+            #expect(TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: count) == 34)
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 208, height: 208))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 220, height: 220))
         }
 
-        // showLabels == true: >= 9 items -> outer 104, icon 46, text 80, visual 232x232, window 244x244
+        // Angle-aware pairing tightens top/bottom (Δr = 17pt) while cleanly expanding diagonals & horizontals
+        let topIconR = TriggerRadialWheelMetrics.iconRadius(forItemCount: 8, showLabels: true, midDegrees: 90)
+        let topTextR = TriggerRadialWheelMetrics.textRadius(forItemCount: 8, midDegrees: 90)
+        let diagIconR = TriggerRadialWheelMetrics.iconRadius(forItemCount: 8, showLabels: true, midDegrees: 45)
+        let diagTextR = TriggerRadialWheelMetrics.textRadius(forItemCount: 8, midDegrees: 45)
+        let sideIconR = TriggerRadialWheelMetrics.iconRadius(forItemCount: 8, showLabels: true, midDegrees: 0)
+        let sideTextR = TriggerRadialWheelMetrics.textRadius(forItemCount: 8, midDegrees: 0)
+        #expect(abs((topTextR - topIconR) - 17.0) < 0.01)
+        #expect(diagTextR - diagIconR > topTextR - topIconR)
+        #expect(sideTextR - sideIconR > diagTextR - diagIconR)
+
+        // showLabels == true: >= 9 items -> outer 100, visual 224x224, window 236x236
         for count in [9, 10] {
-            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true) == 104)
-            #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true) == 46)
-            #expect(TriggerRadialWheelMetrics.textRadius(forItemCount: count) == 80)
-            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 232, height: 232))
-            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 244, height: 244))
+            #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true) == 100)
+            #expect(abs(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true) - 54.5) < 0.01)
+            #expect(abs(TriggerRadialWheelMetrics.textRadius(forItemCount: count) - 71.5) < 0.01)
+            #expect(TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: count) == 32)
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 224, height: 224))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 236, height: 236))
         }
 
-        // showLabels == false (compact icon-only wheel)
+        // showLabels == false (compact icon-only wheel unchanged)
         for count in [1, 4, 6, 8] {
             #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: false) == 74)
             #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: false) == 51)
+            #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: false, midDegrees: 0) == 51)
             #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: false) == CGSize(width: 172, height: 172))
             #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: false) == CGSize(width: 184, height: 184))
         }
         for count in [9, 10] {
             #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: false) == 82)
             #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: false) == 55)
+            #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: false, midDegrees: 0) == 55)
             #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: false) == CGSize(width: 188, height: 188))
             #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: false) == CGSize(width: 200, height: 200))
         }
 
         // Zero clipping invariant: outerRadius * 1.028 hover pop + floating shadow (radius 10, y 4) fits inside window half-width
         for showLabels in [true, false] {
-            for count in 1...9 {
+            for count in 1...10 {
                 let outer = TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: showLabels)
                 let windowHalf = TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: showLabels).width / 2
                 let poppedRadius = outer * 1.028
@@ -244,34 +259,46 @@ struct TriggerRadialWheelThemeTests {
         }
     }
 
-    @Test func radialDualRingGeometricClearanceHoldsForAllAnglesAcross1Through8Items() {
+    @Test func radialDualRingGeometricClearanceHoldsForAllAnglesAcross1Through10Items() {
         let center = CGPoint(x: 120, y: 120)
         let innerRadius = TriggerRadialWheelMetrics.innerRadius
         let gapWidth: CGFloat = 2.0
-        let iconHalfW: CGFloat = 8.0   // 16x16pt icon box
-        let iconHalfH: CGFloat = 8.0
-        let labelHalfW: CGFloat = 19.0 // 38x12pt label box
-        let labelHalfH: CGFloat = 6.0
+        let iconHalfW: CGFloat = 7.0   // 14x14pt icon box
+        let iconHalfH: CGFloat = 7.0
+        let labelHalfH: CGFloat = 6.0  // 12pt label height
 
-        for count in 1...8 {
+        for count in 1...10 {
             let sweep = 360.0 / Double(count)
             let sectors = RadialSectorGeometry.sectors(count: count)
+            let labelHalfW = TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: count) / 2.0
 
-            // 1. Labeled dual-ring mode (`showLabels == true`)
+            // 1. Labeled dual-ring mode (`showLabels == true`) with angle-aware compact pairing
             let outerLabeled = TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true)
-            let iconR = TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true)
-            let textR = TriggerRadialWheelMetrics.textRadius(forItemCount: count)
 
             for sector in sectors {
+                let iconR = TriggerRadialWheelMetrics.iconRadius(
+                    forItemCount: count,
+                    showLabels: true,
+                    midDegrees: sector.midDegrees
+                )
+                let textR = TriggerRadialWheelMetrics.textRadius(
+                    forItemCount: count,
+                    midDegrees: sector.midDegrees
+                )
                 let iconPt = RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: iconR)
                 let textPt = RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: textR)
 
-                // Exact Euclidean separation between axis-aligned 16x16 icon box and 38x12 label box >= 2pt
+                // Exact Euclidean separation between 14x14 icon box and maxLabelWidth x 12 label box is a tight ~4.0pt
                 let dxSep = max(0, abs(textPt.x - iconPt.x) - (iconHalfW + labelHalfW))
                 let dySep = max(0, abs(textPt.y - iconPt.y) - (iconHalfH + labelHalfH))
                 #expect(dxSep > 0 || dySep > 0)
                 let boxSeparation = hypot(dxSep, dySep)
-                #expect(boxSeparation >= 2.0)
+                #expect(boxSeparation >= 3.9 && boxSeparation <= 4.1)
+
+                // Even with a conservative 16x16 icon bounding box, separation stays >= 2.0pt with zero overlap
+                let dxSepConservative = max(0, abs(textPt.x - iconPt.x) - (8.0 + labelHalfW))
+                let dySepConservative = max(0, abs(textPt.y - iconPt.y) - (8.0 + labelHalfH))
+                #expect(hypot(dxSepConservative, dySepConservative) >= 2.0)
 
                 let boxes: [(CGPoint, CGFloat, CGFloat)] = [
                     (iconPt, iconHalfW, iconHalfH),
@@ -311,10 +338,10 @@ struct TriggerRadialWheelThemeTests {
             for sector in sectors {
                 let iconPt = RadialSectorGeometry.labelPoint(center: center, midDegrees: sector.midDegrees, radius: compactIconR)
                 let corners = [
-                    CGPoint(x: iconPt.x - iconHalfW, y: iconPt.y - iconHalfH),
-                    CGPoint(x: iconPt.x + iconHalfW, y: iconPt.y - iconHalfH),
-                    CGPoint(x: iconPt.x - iconHalfW, y: iconPt.y + iconHalfH),
-                    CGPoint(x: iconPt.x + iconHalfW, y: iconPt.y + iconHalfH),
+                    CGPoint(x: iconPt.x - 8.0, y: iconPt.y - 8.0),
+                    CGPoint(x: iconPt.x + 8.0, y: iconPt.y - 8.0),
+                    CGPoint(x: iconPt.x - 8.0, y: iconPt.y + 8.0),
+                    CGPoint(x: iconPt.x + 8.0, y: iconPt.y + 8.0),
                 ]
                 for corner in corners {
                     let dx = corner.x - center.x
@@ -1177,5 +1204,188 @@ struct TriggerRadialWheelThemeTests {
             hosting.layoutSubtreeIfNeeded()
             #expect(hosting.frame.size == SettingsWindowSizing.minContentSize)
         }
+    }
+
+    @Test @MainActor func strictActionUniquenessAcrossWheelCapsulePrimaryAndMoreMenu() {
+        var allPresetsSmart = SmartCapsuleConfig.default
+        allPresetsSmart.enabledBuiltInServices = BuiltInSmartServicePreset.allCases
+
+        // 1. Default Radial Wheel exposes both .explainKISS and .explainELI5 directly on the wheel:
+        //    `moreItems` must exclude BOTH preset:explainKISS and preset:explainELI5 BEFORE applying maxMoreItems,
+        //    filling the remaining capacity with genuinely distinct presets/utilities.
+        let radialActions = Set(
+            TriggerCapsuleAction.actions(for: .selection, config: .default, theme: .radialWheel)
+        )
+        #expect(radialActions.contains(.explainWithStyle(.kiss)))
+        #expect(radialActions.contains(.explainWithStyle(.eli5)))
+
+        let radialRes = SmartTrailingResolver.resolve(
+            for: "TypeError: Cannot read properties of undefined (reading 'token')",
+            config: allPresetsSmart,
+            visibleTriggerActions: radialActions,
+            defaultExplainLensID: BuiltInExplainLens.kiss.id
+        )
+        #expect(!radialRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.kiss) }))
+        #expect(!radialRes.moreItems.contains(where: { $0.operation == .explainWithStyle(.eli5) }))
+        #expect(radialRes.moreItems.count <= SmartTrailingResolver.maxMoreItems)
+        #expect(Set(radialRes.moreItems.map(\.id)).count == radialRes.moreItems.count)
+        #expect(Set(radialRes.moreItems.map(\.operation)).count == radialRes.moreItems.count)
+
+        // 2. Default Capsule exposes `.slot(.explain)` (not explicit KISS/ELI5 buttons):
+        //    - When defaultExplainLensID == kiss -> excludes preset:explainKISS, keeps preset:explainELI5.
+        //    - When defaultExplainLensID == eli5 -> excludes preset:explainELI5, keeps preset:explainKISS.
+        //    - When defaultExplainLensID == standard -> keeps BOTH preset:explainKISS and preset:explainELI5.
+        let capsuleActions = Set(
+            TriggerCapsuleAction.actions(for: .selection, config: .default, theme: .capsule)
+        )
+        #expect(capsuleActions.contains(.slot(.explain)))
+
+        var explainPresetsOnly = SmartCapsuleConfig.default
+        explainPresetsOnly.enabledBuiltInServices = [.explainKISS, .explainELI5, .fixGrammar, .polishProfessional]
+
+        let capKissDefault = SmartTrailingResolver.resolve(
+            for: "Quantum entanglement links particles across distance.",
+            config: explainPresetsOnly,
+            visibleTriggerActions: capsuleActions,
+            defaultExplainLensID: BuiltInExplainLens.kiss.id
+        )
+        #expect(!capKissDefault.moreItems.contains(where: { $0.operation == .explainWithStyle(.kiss) }))
+        #expect(capKissDefault.moreItems.contains(where: { $0.operation == .explainWithStyle(.eli5) }))
+
+        let capEli5Default = SmartTrailingResolver.resolve(
+            for: "Quantum entanglement links particles across distance.",
+            config: explainPresetsOnly,
+            visibleTriggerActions: capsuleActions,
+            defaultExplainLensID: BuiltInExplainLens.eli5.id
+        )
+        #expect(capEli5Default.moreItems.contains(where: { $0.operation == .explainWithStyle(.kiss) }))
+        #expect(!capEli5Default.moreItems.contains(where: { $0.operation == .explainWithStyle(.eli5) }))
+
+        let capStandardDefault = SmartTrailingResolver.resolve(
+            for: "Quantum entanglement links particles across distance.",
+            config: explainPresetsOnly,
+            visibleTriggerActions: capsuleActions,
+            defaultExplainLensID: BuiltInExplainLens.standard.id
+        )
+        #expect(capStandardDefault.moreItems.contains(where: { $0.operation == .explainWithStyle(.kiss) }))
+        #expect(capStandardDefault.moreItems.contains(where: { $0.operation == .explainWithStyle(.eli5) }))
+
+        // 3. Semantic deduplication against `primary` and duplicate custom actions:
+        //    A custom URL action resolving to the exact same URL as `primary` (and a duplicate custom prompt)
+        //    must NEVER duplicate `primary.operation` or another `moreItems` entry.
+        let urlSample = "https://example.com/?q=hello"
+        let dupURLCustom = SmartCapsuleConfig(
+            enabledBuiltInServices: BuiltInSmartServicePreset.allCases,
+            customActions: [
+                CustomCapsuleAction(id: "dup-same-primary", title: "同链接", kind: .openURL, payload: "https://example.com/?q=%s"),
+                CustomCapsuleAction(id: "dup-prompt-1", title: "总结", kind: .aiPrompt, payload: "一句话总结"),
+                CustomCapsuleAction(id: "dup-prompt-2", title: "总结", kind: .aiPrompt, payload: "一句话总结"),
+            ]
+        )
+        let dupRes = SmartTrailingResolver.resolve(
+            for: "hello",
+            config: dupURLCustom,
+            visibleTriggerActions: radialActions,
+            defaultExplainLensID: BuiltInExplainLens.kiss.id
+        )
+        #expect(Set(dupRes.moreItems.map(\.id)).count == dupRes.moreItems.count)
+        #expect(Set(dupRes.moreItems.map(\.operation)).count == dupRes.moreItems.count)
+        #expect(dupRes.moreItems.filter { $0.title == "总结" }.count == 1)
+
+        // When a custom openURL matches `primary`'s exact `.openURL(url)` operation, it is excluded from `moreItems`
+        var samePrimaryCfg = SmartCapsuleConfig.default
+        samePrimaryCfg.customActions = [
+            CustomCapsuleAction(id: "same-as-primary", title: "再打开一次", kind: .openURL, payload: "%s"),
+        ]
+        let urlRes = SmartTrailingResolver.resolve(
+            for: urlSample,
+            config: samePrimaryCfg,
+            visibleTriggerActions: radialActions,
+            defaultExplainLensID: BuiltInExplainLens.kiss.id
+        )
+        if let primary = urlRes.primary {
+            #expect(!urlRes.moreItems.contains(where: { $0.id == primary.id || $0.operation == primary.operation }))
+        }
+        #expect(Set(urlRes.moreItems.map(\.id)).count == urlRes.moreItems.count)
+        #expect(Set(urlRes.moreItems.map(\.operation)).count == urlRes.moreItems.count)
+
+        // 4. End-to-end TriggerIconController wires active trigger actions + popupToolbarConfig.effectiveDefaultLensID
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let controller = TriggerIconController(
+            pasteboard: pasteboard,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            smartCapsuleConfigProvider: { allPresetsSmart },
+            popupToolbarConfigProvider: { PopupToolbarConfig(defaultExplainLensID: BuiltInExplainLens.kiss.id) },
+            visualThemeProvider: { .radialWheel },
+            radialShowLabelsProvider: { true },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+
+        controller.show(text: "Explain distributed consensus cleanly", near: NSPoint(x: 420, y: 420), context: .selection)
+        let excludedInController = SmartTrailingResolver.excludedOperations(
+            for: Set(controller.viewModel.actions),
+            defaultExplainLensID: BuiltInExplainLens.kiss.id
+        )
+        let more = controller.viewModel.smartResolution.moreItems
+        #expect(!more.isEmpty)
+        #expect(Set(more.map(\.id)).count == more.count)
+        #expect(Set(more.map(\.operation)).count == more.count)
+        for item in more {
+            #expect(!excludedInController.contains(item.operation))
+            if let primary = controller.viewModel.smartResolution.primary {
+                #expect(item.id != primary.id && item.operation != primary.operation)
+            }
+        }
+    }
+
+    @Test func userFacingOCRLabelsOmitLeadingPureWhilePreservingCodableRawValues() {
+        #expect(PopupActionSlot.pureOCR.rawValue == "pureOCR")
+        #expect(PopupActionSlot.pureOCR.title == "OCR")
+        #expect(PopupActionSlot.pureOCR.compactTitle == "OCR")
+        #expect(CapsuleActionKind.pureOCR.rawValue == "pureOCR")
+        #expect(CapsuleActionKind.pureOCR.displayTitle == "OCR")
+        #expect(ScreenshotOCRLandingMode.pureOCR.rawValue == "pureOCR")
+        #expect(!ScreenshotOCRLandingMode.pureOCR.displayName.contains("纯 OCR"))
+        #expect(!ScreenshotOCRLandingMode.pureOCR.displayName.contains("纯OCR"))
+        #expect(ScreenshotOCRLandingMode.pureOCR.displayName.hasPrefix("OCR"))
+    }
+
+    @Test @MainActor func revealInFinderAndActivateSelectsTargetAndBringsFinderToForeground() {
+        let targetURL = URL(fileURLWithPath: "/tmp/moepeekplus-test-dir")
+        let fakeFinderURL = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+
+        var events: [String] = []
+        var selectedURLs: [URL] = []
+        var openedAppURL: URL?
+        var openedActivatesFlag: Bool?
+
+        LocalMicroDataDetector.revealInFinderAndActivate(
+            targetURL,
+            selectInViewer: { urls in
+                events.append("select")
+                selectedURLs = urls
+            },
+            activateRunningFinder: {
+                events.append("activateRunning")
+                return true
+            },
+            finderApplicationURL: {
+                events.append("lookupFinder")
+                return fakeFinderURL
+            },
+            openApplication: { appURL, config in
+                events.append("openFinder")
+                openedAppURL = appURL
+                openedActivatesFlag = config.activates
+            }
+        )
+
+        #expect(events == ["select", "activateRunning", "lookupFinder", "openFinder"])
+        #expect(selectedURLs == [targetURL])
+        #expect(openedAppURL == fakeFinderURL)
+        #expect(openedActivatesFlag == true)
     }
 }

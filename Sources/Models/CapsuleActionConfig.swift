@@ -53,7 +53,7 @@ enum CapsuleActionKind: String, CaseIterable, Codable, Equatable, Hashable, Iden
         case .ask: "问 AI"
         case .copy: "复制"
         case .search: "搜索"
-        case .pureOCR: "纯 OCR"
+        case .pureOCR: "OCR"
         }
     }
 

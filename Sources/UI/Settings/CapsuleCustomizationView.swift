@@ -161,7 +161,20 @@ struct CapsuleCustomizationView: View {
     }
 
     private var previewSmartResolution: SmartTrailingResolution {
-        SmartTrailingResolver.resolve(for: previewScenario.sampleText, config: smartConfig)
+        let context: TriggerCapsuleContext = selectedMode == .selection ? .selection : .screenshot
+        let visibleActions = Set(
+            TriggerCapsuleAction.actions(
+                for: context,
+                config: capsuleConfig,
+                theme: triggerVisualTheme
+            )
+        )
+        return SmartTrailingResolver.resolve(
+            for: previewScenario.sampleText,
+            config: smartConfig,
+            visibleTriggerActions: visibleActions,
+            defaultExplainLensID: popupToolbarConfig.effectiveDefaultLensID
+        )
     }
 
     var body: some View {
@@ -1028,7 +1041,7 @@ struct CapsuleCustomizationView: View {
             VStack(alignment: .leading, spacing: 12) {
                 // 1. Reorderable top-bar slots (minimum-1 guard)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(String(localized: "顶栏槽位开关与排序（拖拽调整顺序，影响翻译 / 解释 / 询问 / 纯 OCR 弹窗）"))
+                    Text(String(localized: "顶栏槽位开关与排序（拖拽调整顺序，影响翻译 / 解释 / 询问 / OCR 弹窗）"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(LightThemeTokens.textPrimary)
 
@@ -1137,7 +1150,7 @@ struct CapsuleCustomizationView: View {
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(String(localized: "纯 OCR 顶栏显示「✨ 处理 ▾」专项入口"))
+                            Text(String(localized: "OCR 顶栏显示「处理 ▾」专项入口"))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(LightThemeTokens.textPrimary)
                             Text(String(localized: "截完图直接一键转 Markdown 表格、LaTeX 公式、代码修复或票据抽取"))
@@ -1291,7 +1304,7 @@ struct CapsuleCustomizationView: View {
 
                 // 5. Screenshot / OCR Special Actions toggles
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(String(localized: "OCR 专项处理动作（在纯 OCR 顶栏「✨ 处理 ▾」中展示）"))
+                    Text(String(localized: "OCR 专项处理动作（在 OCR 顶栏「处理 ▾」中展示）"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(LightThemeTokens.textPrimary)
 
