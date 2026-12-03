@@ -97,17 +97,19 @@ enum TriggerCapsuleMetrics {
 enum TriggerRadialWheelMetrics {
     static let centerHubRadius: CGFloat = 24
     static let innerRadius: CGFloat = 28
-    static let visualPadding: CGFloat = 6
+    static let visualPadding: CGFloat = 12
     static let hitOuterMargin: CGFloat = 6
     static let radialOverflowWarningThreshold: Int = 8
 
     /// Adaptive outer ring radius based on total radial item count and dual-ring label visibility.
+    /// With `visualPadding = 12` + `shadowPadding = 6`, every side has `18pt` clearance around `outerRadius`
+    /// so `1.028×` hover micro-pop and floating glass shadow (`radius: 10, y: 4`) never clip.
     /// - `showLabels == true`:
-    ///   - `<= 8`: `96pt` (visual `204×204pt`, window `216×216pt`, full concentric icon + label clearance across 1...8)
-    ///   - `>= 9`: `104pt` (visual `220×220pt`, window `232×232pt`)
+    ///   - `<= 8`: `96pt` (visual `216×216pt`, window `228×228pt`, full concentric icon + label clearance across 1...8)
+    ///   - `>= 9`: `104pt` (visual `232×232pt`, window `244×244pt`)
     /// - `showLabels == false` (compact icon-only wheel):
-    ///   - `<= 8`: `74pt` (visual `160×160pt`, window `172×172pt`)
-    ///   - `>= 9`: `82pt` (visual `176×176pt`, window `188×188pt`)
+    ///   - `<= 8`: `74pt` (visual `172×172pt`, window `184×184pt`)
+    ///   - `>= 9`: `82pt` (visual `188×188pt`, window `200×200pt`)
     static func outerRadius(forItemCount count: Int, showLabels: Bool = true) -> CGFloat {
         let clamped = max(1, count)
         if showLabels {
@@ -137,7 +139,7 @@ enum TriggerRadialWheelMetrics {
         max(1, count) <= 8 ? 38 : 36
     }
 
-    /// Square visual bounding box `(outerRadius * 2 + 12)`.
+    /// Square visual bounding box `(outerRadius * 2 + visualPadding * 2)`.
     static func visualSize(forItemCount count: Int, showLabels: Bool = true) -> CGSize {
         let side = outerRadius(forItemCount: count, showLabels: showLabels) * 2 + visualPadding * 2
         return CGSize(width: side, height: side)

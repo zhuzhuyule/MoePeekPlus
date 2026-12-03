@@ -217,8 +217,7 @@ final class TriggerIconController: NSObject {
                 self?.send(.actionClicked(.translate))
             },
             onHubRightClick: { [weak self] in
-                self?.lastTriggerWasPrimaryBall = true
-                self?.send(.primaryCircleClicked)
+                self?.handleRadialHubRightClick()
             },
             onSelectStyledExplain: { [weak self] style in
                 self?.lastTriggerWasPrimaryBall = false
@@ -362,10 +361,19 @@ final class TriggerIconController: NSObject {
         send(.actionClicked(.translate))
     }
 
-    /// Testing hook to simulate right-clicking the expanded radial wheel center hub (Smart Mode).
+    /// Testing hook to simulate right-clicking the expanded radial wheel center hub
+    /// (direct `smartPrimary` execution when available, falling back to Smart Mode).
     func triggerRadialHubRightClickForTesting() {
-        lastTriggerWasPrimaryBall = true
-        send(.primaryCircleClicked)
+        handleRadialHubRightClick()
+    }
+
+    private func handleRadialHubRightClick() {
+        if let primary = viewModel.smartResolution.primary {
+            executeSmartAction(primary)
+        } else {
+            lastTriggerWasPrimaryBall = true
+            send(.primaryCircleClicked)
+        }
     }
 
     /// Testing hook to open the borderless "More ▾" menu headlessly.

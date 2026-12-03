@@ -70,6 +70,189 @@ enum TriggerRadialWheelItem: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Descriptor for the radial wheel center hub's left-click or right-click action.
+struct RadialHubActionInfo: Equatable, Sendable {
+    let title: String
+    let iconSystemName: String
+    let swatch: SmartColorSwatch?
+    let isContextualSmart: Bool
+
+    init(
+        title: String,
+        iconSystemName: String,
+        swatch: SmartColorSwatch? = nil,
+        isContextualSmart: Bool = false
+    ) {
+        self.title = title
+        self.iconSystemName = iconSystemName
+        self.swatch = swatch
+        self.isContextualSmart = isContextualSmart
+    }
+}
+
+/// Interactive press/hold state for the radial wheel center orb supporting
+/// hold-to-preview, release-to-commit, and drag-away-to-cancel on both mouse buttons.
+enum RadialHubPressState: Equatable, Sendable {
+    case idle
+    case holdingLeft(inside: Bool)
+    case holdingRight(inside: Bool)
+
+    var isHolding: Bool {
+        self != .idle
+    }
+}
+
+/// Full continuous 360° annular donut shape between `innerRadius` and `outerRadius`
+/// using opposite-winding arcs so the center aperture stays cleanly transparent under both
+/// even-odd and non-zero fill/clip rules.
+struct AnnularRingShape: Shape {
+    let innerRadius: CGFloat
+    let outerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        guard outerRadius > innerRadius, innerRadius >= 0 else { return path }
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        path.addArc(
+            center: center,
+            radius: outerRadius,
+            startAngle: .degrees(0),
+            endAngle: .degrees(360),
+            clockwise: false
+        )
+        path.closeSubpath()
+        if innerRadius > 0 {
+            path.addArc(
+                center: center,
+                radius: innerRadius,
+                startAngle: .degrees(360),
+                endAngle: .degrees(0),
+                clockwise: true
+            )
+            path.closeSubpath()
+        }
+        return path
+    }
+}
+
+/// Mask geometry applied via `NSVisualEffectView.maskImage` so WindowServer behind-window blur
+/// renders crisp circular and annular frosted-glass silhouettes with transparent corners and aperture.
+enum FrostedGlassMask: Equatable, Sendable {
+    case annularRing(size: CGSize, innerRadius: CGFloat, outerRadius: CGFloat)
+    case circle(diameter: CGFloat)
+}
+
+/// Pure, testable rasterizer generating non-template `NSImage` alpha masks for `NSVisualEffectView.maskImage`.
+enum FrostedGlassMaskRenderer {
+    static func makeMaskImage(for mask: FrostedGlassMask) -> NSImage {
+        let canvasSize: NSSize = switch mask {
+        case let .annularRing(size, _, _):
+            NSSize(width: max(1, size.width), height: max(1, size.height))
+        case let .circle(diameter):
+            NSSize(width: max(1, diameter), height: max(1, diameter))
+        }
+
+        let image = NSImage(size: canvasSize, flipped: false) { rect in
+            NSColor.black.setFill()
+            switch mask {
+            case let .annularRing(_, innerRadius, outerRadius):
+                guard outerRadius > innerRadius, innerRadius >= 0 else { return true }
+                let cx = rect.midX
+                let cy = rect.midY
+                let path = NSBezierPath()
+                path.windingRule = .evenOdd
+                path.appendOval(in: NSRect(
+                    x: cx - outerRadius,
+                    y: cy - outerRadius,
+                    width: outerRadius * 2,
+                    height: outerRadius * 2
+                ))
+                if innerRadius > 0 {
+                    path.appendOval(in: NSRect(
+                        x: cx - innerRadius,
+                        y: cy - innerRadius,
+                        width: innerRadius * 2,
+                        height: innerRadius * 2
+                    ))
+                }
+                path.fill()
+
+            case let .circle(diameter):
+                let safeDiameter = max(1, diameter)
+                NSBezierPath(
+                    ovalIn: NSRect(
+                        x: rect.midX - safeDiameter / 2,
+                        y: rect.midY - safeDiameter / 2,
+                        width: safeDiameter,
+                        height: safeDiameter
+                    )
+                ).fill()
+            }
+            return true
+        }
+        image.isTemplate = false
+        image.capInsets = NSEdgeInsetsZero
+        return image
+    }
+}
+
+/// AppKit passthrough `NSVisualEffectView` subclass that never intercepts clicks/tooltips
+/// and caches its last applied configuration to avoid redundant work during hover updates.
+final class PassthroughVisualEffectView: NSVisualEffectView {
+    private var appliedMaterial: NSVisualEffectView.Material?
+    private var appliedBlendingMode: NSVisualEffectView.BlendingMode?
+    private var appliedMask: FrostedGlassMask?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    func applyConfiguration(
+        material: NSVisualEffectView.Material,
+        blendingMode: NSVisualEffectView.BlendingMode,
+        mask: FrostedGlassMask
+    ) {
+        if appliedMaterial != material {
+            self.material = material
+            appliedMaterial = material
+        }
+        if appliedBlendingMode != blendingMode {
+            self.blendingMode = blendingMode
+            appliedBlendingMode = blendingMode
+        }
+        if state != .active {
+            state = .active
+        }
+        if appearance?.name != .aqua {
+            appearance = NSAppearance(named: .aqua)
+        }
+        if isEmphasized {
+            isEmphasized = false
+        }
+        if appliedMask != mask {
+            maskImage = FrostedGlassMaskRenderer.makeMaskImage(for: mask)
+            appliedMask = mask
+        }
+    }
+}
+
+/// Live macOS Aqua frosted-glass backdrop wrapping `PassthroughVisualEffectView` with explicit `maskImage`.
+private struct FrostedGlassBackdrop: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    let blendingMode: NSVisualEffectView.BlendingMode
+    let mask: FrostedGlassMask
+
+    func makeNSView(context: Context) -> PassthroughVisualEffectView {
+        let view = PassthroughVisualEffectView()
+        view.applyConfiguration(material: material, blendingMode: blendingMode, mask: mask)
+        return view
+    }
+
+    func updateNSView(_ nsView: PassthroughVisualEffectView, context: Context) {
+        nsView.applyConfiguration(material: material, blendingMode: blendingMode, mask: mask)
+    }
+}
+
 /// Pure vector annular wedge shape between `innerRadius` and `outerRadius`.
 /// Renders a clean parallel radial gap of `gapWidth` between adjacent sectors, or a seamless 360° donut ring when full.
 struct AnnularSectorShape: Shape {
@@ -175,16 +358,40 @@ final class TriggerCapsuleViewModel {
         TriggerCapsuleAction.actions(for: context, config: actionConfig, theme: visualTheme)
     }
 
-    /// Canonical radial wheel sector order: enabled fixed actions → optional smart primary → optional "More".
+    /// Canonical radial wheel outer-ring sector order: enabled fixed actions → optional "More".
+    /// `smartResolution.primary` is intentionally NOT placed on the outer ring — it lives exclusively
+    /// on Center Hub Right-Click so contextual detections never shift the 8 orthogonal compass bearings.
     var radialItems: [TriggerRadialWheelItem] {
         var items: [TriggerRadialWheelItem] = actions.map { .action($0) }
-        if let primary = smartResolution.primary {
-            items.append(.smartPrimary(primary))
-        }
         if !smartResolution.moreItems.isEmpty {
             items.append(.smartMore(count: smartResolution.moreItems.count))
         }
         return items
+    }
+
+    /// Center Hub Left-Click action (always direct Translate).
+    var radialHubLeftAction: RadialHubActionInfo {
+        RadialHubActionInfo(
+            title: String(localized: "翻译"),
+            iconSystemName: "character.bubble"
+        )
+    }
+
+    /// Center Hub Right-Click action: detected contextual `smartResolution.primary` when available,
+    /// otherwise Smart Mode (`sparkles` + `"智能"`).
+    var radialHubRightAction: RadialHubActionInfo {
+        if let primary = smartResolution.primary {
+            return RadialHubActionInfo(
+                title: primary.title,
+                iconSystemName: primary.iconSystemName,
+                swatch: primary.swatch,
+                isContextualSmart: true
+            )
+        }
+        return RadialHubActionInfo(
+            title: String(localized: "智能"),
+            iconSystemName: "sparkles"
+        )
     }
 
     var expandedVisualSize: CGSize {
@@ -219,14 +426,23 @@ final class TriggerCapsuleViewModel {
 }
 
 /// Transparent circular AppKit overlay for the radial wheel center hub that accepts first mouse
-/// inside a non-activating `NSPanel`, dispatching left-click (direct Translate) and right-click
-/// (Smart Mode) with zero system context menu interference.
-private final class RadialHubInteractiveNSView: NSView {
+/// inside a non-activating `NSPanel`, tracking hold-to-preview, release-to-commit, and drag-away-to-cancel
+/// for both left-click (direct Translate) and right-click / Control-click (Smart Primary / Smart Mode)
+/// with zero system context menu interference.
+final class RadialHubInteractiveNSView: NSView {
     var onLeftClick: (() -> Void)?
     var onRightClick: (() -> Void)?
-    var onPressChanged: ((Bool) -> Void)?
+    var onPressStateChanged: ((RadialHubPressState) -> Void)?
 
-    private var isTrackingLeftClick = false
+    private(set) var pressState: RadialHubPressState = .idle
+
+    private enum ActiveTrackingButton {
+        case left
+        case right
+    }
+
+    private var activeButton: ActiveTrackingButton?
+    private var startedViaControlClick = false
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
@@ -236,7 +452,7 @@ private final class RadialHubInteractiveNSView: NSView {
         nil
     }
 
-    private func isPointInsideCircle(_ localPoint: NSPoint) -> Bool {
+    func isPointInsideCircle(_ localPoint: NSPoint) -> Bool {
         let radius = min(bounds.width, bounds.height) / 2
         guard radius > 0 else { return false }
         let dx = localPoint.x - bounds.midX
@@ -249,33 +465,104 @@ private final class RadialHubInteractiveNSView: NSView {
         return isPointInsideCircle(local) ? self : nil
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            cancelTracking()
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        cancelTracking()
+    }
+
+    func cancelTracking() {
+        activeButton = nil
+        startedViaControlClick = false
+        updatePressState(.idle)
+    }
+
+    private func updatePressState(_ next: RadialHubPressState) {
+        guard pressState != next else { return }
+        pressState = next
+        onPressStateChanged?(next)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        guard activeButton == nil else { return }
         let local = convert(event.locationInWindow, from: nil)
         guard isPointInsideCircle(local) else { return }
-        isTrackingLeftClick = true
-        onPressChanged?(true)
+        if event.modifierFlags.contains(.control) {
+            activeButton = .right
+            startedViaControlClick = true
+            updatePressState(.holdingRight(inside: true))
+        } else {
+            activeButton = .left
+            startedViaControlClick = false
+            updatePressState(.holdingLeft(inside: true))
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard isTrackingLeftClick else { return }
+        guard let activeButton else { return }
+        guard activeButton == .left || startedViaControlClick else { return }
         let local = convert(event.locationInWindow, from: nil)
-        onPressChanged?(isPointInsideCircle(local))
+        let inside = isPointInsideCircle(local)
+        if startedViaControlClick {
+            updatePressState(.holdingRight(inside: inside))
+        } else {
+            updatePressState(.holdingLeft(inside: inside))
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard isTrackingLeftClick else { return }
-        isTrackingLeftClick = false
-        onPressChanged?(false)
+        guard let activeButton else { return }
+        guard activeButton == .left || startedViaControlClick else { return }
+        let isControlRight = startedViaControlClick
         let local = convert(event.locationInWindow, from: nil)
-        if isPointInsideCircle(local) {
-            onLeftClick?()
+        let wasInside = isPointInsideCircle(local)
+
+        self.activeButton = nil
+        self.startedViaControlClick = false
+        updatePressState(.idle)
+
+        if wasInside {
+            if isControlRight {
+                onRightClick?()
+            } else {
+                onLeftClick?()
+            }
         }
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        guard activeButton == nil else { return }
         let local = convert(event.locationInWindow, from: nil)
         guard isPointInsideCircle(local) else { return }
-        onRightClick?()
+        activeButton = .right
+        startedViaControlClick = false
+        updatePressState(.holdingRight(inside: true))
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        guard activeButton == .right, !startedViaControlClick else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        let inside = isPointInsideCircle(local)
+        updatePressState(.holdingRight(inside: inside))
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        guard activeButton == .right, !startedViaControlClick else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        let wasInside = isPointInsideCircle(local)
+
+        activeButton = nil
+        startedViaControlClick = false
+        updatePressState(.idle)
+
+        if wasInside {
+            onRightClick?()
+        }
     }
 }
 
@@ -283,13 +570,13 @@ private struct RadialHubClickOverlay: NSViewRepresentable {
     let toolTip: String
     let onLeftClick: () -> Void
     let onRightClick: () -> Void
-    let onPressChanged: (Bool) -> Void
+    let onPressStateChanged: (RadialHubPressState) -> Void
 
     func makeNSView(context: Context) -> RadialHubInteractiveNSView {
         let view = RadialHubInteractiveNSView()
         view.onLeftClick = onLeftClick
         view.onRightClick = onRightClick
-        view.onPressChanged = onPressChanged
+        view.onPressStateChanged = onPressStateChanged
         view.toolTip = toolTip
         return view
     }
@@ -297,7 +584,7 @@ private struct RadialHubClickOverlay: NSViewRepresentable {
     func updateNSView(_ nsView: RadialHubInteractiveNSView, context: Context) {
         nsView.onLeftClick = onLeftClick
         nsView.onRightClick = onRightClick
-        nsView.onPressChanged = onPressChanged
+        nsView.onPressStateChanged = onPressStateChanged
         nsView.toolTip = toolTip
     }
 }
@@ -389,7 +676,7 @@ struct TriggerCapsuleView: View {
     @State private var hoveredRadialHit: RadialHitResult = .outside
     @State private var isHoveringRadialMore = false
     @State private var radialSectorsRevealed: Bool
-    @State private var isHubPressed = false
+    @State private var hubPressState: RadialHubPressState = .idle
     @State private var replayTask: Task<Void, Never>?
 
     init(
@@ -480,11 +767,7 @@ struct TriggerCapsuleView: View {
         )
         .focusEffectDisabled()
         .onChange(of: viewModel.isExpanded) { _, expanded in
-            if expanded {
-                if viewModel.visualTheme == .radialWheel {
-                    scheduleRadialReveal(resetFirst: false)
-                }
-            } else {
+            if !expanded {
                 replayTask?.cancel()
                 replayTask = nil
                 var noAnim = Transaction()
@@ -493,7 +776,7 @@ struct TriggerCapsuleView: View {
                     radialSectorsRevealed = false
                 }
                 hoveredRadialHit = .outside
-                isHubPressed = false
+                hubPressState = .idle
                 if isHoveringRadialMore {
                     isHoveringRadialMore = false
                     if !isPreview {
@@ -510,6 +793,7 @@ struct TriggerCapsuleView: View {
         .onDisappear {
             replayTask?.cancel()
             replayTask = nil
+            hubPressState = .idle
         }
     }
 
@@ -737,7 +1021,7 @@ struct TriggerCapsuleView: View {
         .help(String(localized: "更多快捷操作（悬停或点击展开）"))
     }
 
-    // MARK: - Radial Wheel Expanded Theme (转盘模式 V2)
+    // MARK: - Radial Wheel Expanded Theme (转盘模式 V3 · Liquid Frosted Glass)
 
     private var expandedRadialWheel: some View {
         let items = viewModel.radialItems
@@ -752,6 +1036,11 @@ struct TriggerCapsuleView: View {
         let iconRadius = TriggerRadialWheelMetrics.iconRadius(forItemCount: itemCount, showLabels: showLabels)
         let textRadius = TriggerRadialWheelMetrics.textRadius(forItemCount: itemCount)
         let maxLabelWidth = TriggerRadialWheelMetrics.maxLabelWidth(forItemCount: itemCount)
+        let ringShape = AnnularRingShape(innerRadius: innerRadius, outerRadius: outerRadius)
+        let isRingRevealed = reduceMotion || radialSectorsRevealed
+        let backdropMaterial: NSVisualEffectView.Material = isPreview ? .popover : .hudWindow
+        let backdropBlending: NSVisualEffectView.BlendingMode = isPreview ? .withinWindow : .behindWindow
+
         let hoveredItem: TriggerRadialWheelItem? = {
             if case let .sector(idx) = hoveredRadialHit, items.indices.contains(idx) {
                 return items[idx]
@@ -759,10 +1048,81 @@ struct TriggerCapsuleView: View {
             return nil
         }()
 
+        let specularRimGradient = LinearGradient(
+            stops: [
+                .init(color: Color.white.opacity(0.92), location: 0.0),
+                .init(color: Color.white.opacity(0.30), location: 0.50),
+                .init(color: Color.black.opacity(0.10), location: 1.0),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+
+        let inkPrimary = LightThemeTokens.textPrimaryToken.color()
+        let inkSecondary = LightThemeTokens.textSecondaryToken.color()
+        let cobaltInk = LightThemeTokens.activePillTextToken.color()
+        let cobaltBorder = LightThemeTokens.activePillBorderToken.color(opacity: 0.88)
+
         return ZStack {
+            // Layer 1: Continuous live frosted-glass backdrop masked via NSVisualEffectView.maskImage
+            FrostedGlassBackdrop(
+                material: backdropMaterial,
+                blendingMode: backdropBlending,
+                mask: .annularRing(size: visualSize, innerRadius: innerRadius, outerRadius: outerRadius)
+            )
+            .frame(width: visualSize.width, height: visualSize.height)
+            .clipShape(ringShape, style: FillStyle(eoFill: true))
+            .allowsHitTesting(false)
+            .scaleEffect(isRingRevealed ? 1.0 : 0.88, anchor: .center)
+            .opacity(isRingRevealed ? 1.0 : 0.0)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.82),
+                value: radialSectorsRevealed
+            )
+
+            // Layer 2 + Layer 5: Translucent Pearl Milk-Glass Glaze + Airy Floating Ambient Shadow
+            ringShape
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.68),
+                            Color.white.opacity(0.50),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    style: FillStyle(eoFill: true)
+                )
+                .shadow(color: Color.black.opacity(0.11), radius: 10, x: 0, y: 4)
+                .allowsHitTesting(false)
+                .scaleEffect(isRingRevealed ? 1.0 : 0.88, anchor: .center)
+                .opacity(isRingRevealed ? 1.0 : 0.0)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.82),
+                    value: radialSectorsRevealed
+                )
+
+            // Delicate frosted-glass radial dividers between sectors
+            if sectors.count > 1 {
+                radialGlassDividers(
+                    sectors: sectors,
+                    center: center,
+                    innerRadius: innerRadius,
+                    outerRadius: outerRadius
+                )
+                .allowsHitTesting(false)
+                .scaleEffect(isRingRevealed ? 1.0 : 0.88, anchor: .center)
+                .opacity(isRingRevealed ? 1.0 : 0.0)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.82),
+                    value: radialSectorsRevealed
+                )
+            }
+
+            // Layer 3: Per-Sector Glass Wedge & Hover Illumination + Dual-Ring Icon & Label
             ForEach(sectors, id: \.index) { sector in
                 let item = items[sector.index]
-                let isHovered = hoveredRadialHit == .sector(sector.index)
+                let isHovered = !hubPressState.isHolding && hoveredRadialHit == .sector(sector.index)
                 let isMoreActive = item.isSmartMore && (isHovered || viewModel.isMoreMenuOpen)
                 let isHighlighted = isHovered || isMoreActive
                 let isRevealed = reduceMotion || radialSectorsRevealed
@@ -776,7 +1136,7 @@ struct TriggerCapsuleView: View {
                     endDegrees: sector.endDegrees,
                     innerRadius: innerRadius,
                     outerRadius: outerRadius,
-                    gapWidth: items.count > 1 ? 2.0 : 0
+                    gapWidth: items.count > 1 ? 0.8 : 0
                 )
                 let hitShape = AnnularSectorShape(
                     startDegrees: sector.startDegrees,
@@ -785,19 +1145,6 @@ struct TriggerCapsuleView: View {
                     outerRadius: outerRadius + TriggerRadialWheelMetrics.hitOuterMargin,
                     gapWidth: 0
                 )
-                let fillColor: Color = {
-                    if isHighlighted {
-                        return LightThemeTokens.activePillBackground
-                    }
-                    if item.isSmartPrimary {
-                        return LightThemeTokens.activePillBackground.opacity(0.65)
-                    }
-                    return LightThemeTokens.flatPatchFill
-                }()
-                let strokeColor: Color = (isHighlighted || item.isSmartPrimary)
-                    ? LightThemeTokens.activePillBorder
-                    : LightThemeTokens.flatPatchBorder
-                let strokeWidth: CGFloat = isHighlighted ? 1.5 : (item.isSmartPrimary ? 1.15 : 1.0)
                 let iconPoint = RadialSectorGeometry.labelPoint(
                     center: center,
                     midDegrees: sector.midDegrees,
@@ -810,35 +1157,57 @@ struct TriggerCapsuleView: View {
                 )
                 let foregroundColor: Color = {
                     if isHighlighted || item.isSmartPrimary {
-                        return LightThemeTokens.activePillText
+                        return cobaltInk
                     }
                     if item.isSmartMore {
-                        return LightThemeTokens.textSecondary
+                        return inkSecondary
                     }
-                    return LightThemeTokens.textPrimary
+                    return inkPrimary
                 }()
 
                 Button {
                     handleRadialItemClick(item)
                 } label: {
                     ZStack {
-                        visualShape
-                            .fill(fillColor)
                         if isHighlighted {
+                            visualShape
+                                .fill(
+                                    RadialGradient(
+                                        colors: [
+                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.20),
+                                            Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.10),
+                                        ],
+                                        center: .center,
+                                        startRadius: innerRadius,
+                                        endRadius: outerRadius
+                                    )
+                                )
                             visualShape
                                 .fill(
                                     LinearGradient(
                                         colors: [
-                                            Color.white.opacity(0.45),
-                                            LightThemeTokens.activePillBorder.opacity(0.14),
+                                            Color.white.opacity(0.35),
+                                            Color.clear,
                                         ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                            visualShape
+                                .stroke(cobaltBorder, lineWidth: 1.25)
+                        } else {
+                            visualShape
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(0.14),
+                                            Color.clear,
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
                                     )
                                 )
                         }
-                        visualShape
-                            .stroke(strokeColor, lineWidth: strokeWidth)
 
                         // Inner concentric ring: icon or color swatch
                         radialSectorIcon(
@@ -867,10 +1236,10 @@ struct TriggerCapsuleView: View {
                         }
                     }
                     .frame(width: visualSize.width, height: visualSize.height)
-                    .scaleEffect(isHighlighted ? 1.035 : 1.0, anchor: .center)
+                    .scaleEffect(isHighlighted ? 1.028 : 1.0, anchor: .center)
                     .shadow(
-                        color: isHighlighted ? LightThemeTokens.activePillBorder.opacity(0.22) : .clear,
-                        radius: isHighlighted ? 4 : 0,
+                        color: isHighlighted ? Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.22) : .clear,
+                        radius: isHighlighted ? 5 : 0,
                         x: 0,
                         y: isHighlighted ? 1 : 0
                     )
@@ -884,20 +1253,48 @@ struct TriggerCapsuleView: View {
                 .rotationEffect(.degrees(isRevealed ? 0 : -10), anchor: .center)
                 .opacity(isRevealed ? 1.0 : 0.0)
                 .animation(enterAnimation, value: radialSectorsRevealed)
-                .zIndex(isHighlighted ? 3 : (item.isSmartPrimary ? 1 : 0))
+                .zIndex(isHighlighted ? 3 : 1)
             }
 
+            // Layer 4: Outer & Inner Optical Specular Glass Rims + Razor-Sharp Hairline Contour
+            ZStack {
+                Circle()
+                    .strokeBorder(specularRimGradient, lineWidth: 1.2)
+                    .frame(width: outerRadius * 2, height: outerRadius * 2)
+                Circle()
+                    .stroke(Color.black.opacity(0.08), lineWidth: 0.75)
+                    .frame(width: outerRadius * 2, height: outerRadius * 2)
+                Circle()
+                    .stroke(specularRimGradient, lineWidth: 1.2)
+                    .frame(width: innerRadius * 2, height: innerRadius * 2)
+                Circle()
+                    .stroke(Color.black.opacity(0.07), lineWidth: 0.6)
+                    .frame(width: innerRadius * 2, height: innerRadius * 2)
+            }
+            .allowsHitTesting(false)
+            .scaleEffect(isRingRevealed ? 1.0 : 0.88, anchor: .center)
+            .opacity(isRingRevealed ? 1.0 : 0.0)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.82),
+                value: radialSectorsRevealed
+            )
+            .zIndex(2)
+
+            // Raised Floating Glass Center Orb
             radialCenterHub(
                 hoveredItem: hoveredItem,
                 isHubHovered: hoveredRadialHit == .centerHub,
                 centerHubRadius: centerHubRadius,
-                innerRadius: innerRadius
+                innerRadius: innerRadius,
+                backdropMaterial: backdropMaterial,
+                backdropBlending: backdropBlending
             )
             .zIndex(5)
         }
         .frame(width: visualSize.width, height: visualSize.height)
+        .environment(\.colorScheme, .light)
         .onAppear {
-            if !isPreview && !radialSectorsRevealed {
+            if !isPreview && !radialSectorsRevealed && replayTask == nil {
                 scheduleRadialReveal(resetFirst: false)
             }
         }
@@ -918,6 +1315,7 @@ struct TriggerCapsuleView: View {
             hoveredRadialHit = nextHit
 
             let hoveringMoreNow: Bool = {
+                guard !hubPressState.isHolding else { return false }
                 if case let .sector(idx) = nextHit, items.indices.contains(idx) {
                     return items[idx].isSmartMore
                 }
@@ -928,6 +1326,36 @@ struct TriggerCapsuleView: View {
                 if !isPreview {
                     onHoverMoreButton(hoveringMoreNow)
                 }
+            }
+        }
+    }
+
+    private func radialGlassDividers(
+        sectors: [RadialSectorGeometry],
+        center: CGPoint,
+        innerRadius: CGFloat,
+        outerRadius: CGFloat
+    ) -> some View {
+        Canvas { context, _ in
+            for sector in sectors {
+                let rad = sector.startDegrees * .pi / 180.0
+                let cosA = CGFloat(cos(rad))
+                let sinA = CGFloat(sin(rad))
+                let startPt = CGPoint(x: center.x + cosA * (innerRadius + 1), y: center.y + sinA * (innerRadius + 1))
+                let endPt = CGPoint(x: center.x + cosA * (outerRadius - 1), y: center.y + sinA * (outerRadius - 1))
+
+                var groove = Path()
+                groove.move(to: startPt)
+                groove.addLine(to: endPt)
+                context.stroke(groove, with: .color(Color.black.opacity(0.06)), lineWidth: 1.0)
+
+                // Perpendicular 0.6pt luminous frosted catchlight beside the groove
+                let nx = -sinA * 0.65
+                let ny = cosA * 0.65
+                var highlight = Path()
+                highlight.move(to: CGPoint(x: startPt.x + nx, y: startPt.y + ny))
+                highlight.addLine(to: CGPoint(x: endPt.x + nx, y: endPt.y + ny))
+                context.stroke(highlight, with: .color(Color.white.opacity(0.60)), lineWidth: 0.75)
             }
         }
     }
@@ -950,7 +1378,7 @@ struct TriggerCapsuleView: View {
                 .frame(width: showLabels ? 12 : 14, height: showLabels ? 12 : 14)
                 .overlay(
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
+                        .strokeBorder(LightThemeTokens.cardBorderToken.color(), lineWidth: 0.75)
                 )
         } else {
             Image(systemName: item.iconSystemName)
@@ -965,40 +1393,161 @@ struct TriggerCapsuleView: View {
         hoveredItem: TriggerRadialWheelItem?,
         isHubHovered: Bool,
         centerHubRadius: CGFloat,
-        innerRadius: CGFloat
+        innerRadius: CGFloat,
+        backdropMaterial: NSVisualEffectView.Material,
+        backdropBlending: NSVisualEffectView.BlendingMode
     ) -> some View {
         let hubDiameter = centerHubRadius * 2
         let hitDiameter = innerRadius * 2
-        let isDirectHubHover = isHubHovered && hoveredItem == nil
-        let borderColor: Color = {
-            if isDirectHubHover {
-                return LightThemeTokens.activePillBorder
+        let leftAction = viewModel.radialHubLeftAction
+        let rightAction = viewModel.radialHubRightAction
+        let isDirectHubHover = !hubPressState.isHolding && isHubHovered && hoveredItem == nil
+
+        let cobaltInk = LightThemeTokens.activePillTextToken.color()
+        let smartIndigoInk = LightThemeTokens.indraBadgeTextToken.color()
+        let mutedInk = LightThemeTokens.textSecondaryToken.color()
+        let pinnedCobalt = LightThemeTokens.pinnedAccentToken.color()
+
+        let hubScale: CGFloat = switch hubPressState {
+        case .holdingLeft(inside: true), .holdingRight(inside: true):
+            0.95
+        case .idle, .holdingLeft(inside: false), .holdingRight(inside: false):
+            1.0
+        }
+
+        let hubOuterBorderColor: Color = switch hubPressState {
+        case .holdingLeft(inside: true):
+            LightThemeTokens.activePillBorderToken.color(opacity: 0.95)
+        case .holdingRight(inside: true):
+            Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.85)
+        case .holdingLeft(inside: false), .holdingRight(inside: false):
+            Color.black.opacity(0.14)
+        case .idle:
+            if isDirectHubHover || hoveredItem != nil {
+                LightThemeTokens.activePillBorderToken.color(opacity: 0.85)
+            } else {
+                Color.black.opacity(0.10)
             }
-            if hoveredItem != nil {
-                return LightThemeTokens.activePillBorder.opacity(0.80)
-            }
-            return LightThemeTokens.flatPatchBorder
-        }()
-        let borderWidth: CGFloat = isDirectHubHover ? 1.5 : (hoveredItem != nil ? 1.15 : 1.0)
-        let hubFill: Color = isDirectHubHover
-            ? LightThemeTokens.activePillBackground.opacity(0.75)
-            : LightThemeTokens.flatPatchFill
-        let hubTooltip = String(localized: "左键：直接翻译 · 右键：智能模式")
+        }
+
+        let hubOuterBorderWidth: CGFloat = switch hubPressState {
+        case .holdingLeft(inside: true), .holdingRight(inside: true):
+            1.35
+        case .holdingLeft(inside: false), .holdingRight(inside: false):
+            1.0
+        case .idle:
+            (isDirectHubHover || hoveredItem != nil) ? 1.15 : 0.75
+        }
+
+        let hubTooltip = String(
+            localized: "左键长按/点击：翻译 · 右键长按/点击：\(rightAction.title)（移开松手取消）"
+        )
 
         return ZStack {
             ZStack(alignment: .topTrailing) {
                 ZStack {
-                    Circle()
-                        .fill(hubFill)
-                    Circle()
-                        .inset(by: 1)
-                        .strokeBorder(LightThemeTokens.flatPatchOuterRing, lineWidth: 0.75)
-                    Circle()
-                        .strokeBorder(borderColor, lineWidth: borderWidth)
+                    // Live frosted glass orb base masked via NSVisualEffectView.maskImage
+                    FrostedGlassBackdrop(
+                        material: backdropMaterial,
+                        blendingMode: backdropBlending,
+                        mask: .circle(diameter: hubDiameter)
+                    )
+                    .frame(width: hubDiameter, height: hubDiameter)
+                    .clipShape(Circle())
+                    .allowsHitTesting(false)
 
-                    if let hoveredItem {
-                        VStack(spacing: 1.5) {
-                            if let swatch = hoveredItem.swatch {
+                    // Convex pearl dome glaze
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.88),
+                                    Color.white.opacity(0.62),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+
+                    // Dynamic glass tint reflecting hold/cancel/hover state
+                    switch hubPressState {
+                    case .holdingLeft(inside: true):
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.24),
+                                        Color(red: 0.231, green: 0.510, blue: 0.965).opacity(0.12),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    case .holdingRight(inside: true):
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.310, green: 0.275, blue: 0.898).opacity(0.22),
+                                        Color(red: 0.051, green: 0.580, blue: 0.533).opacity(0.14),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    case .holdingLeft(inside: false), .holdingRight(inside: false):
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.58, green: 0.64, blue: 0.72).opacity(0.18),
+                                        Color(red: 0.80, green: 0.84, blue: 0.89).opacity(0.12),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    case .idle:
+                        if isDirectHubHover {
+                            Circle()
+                                .fill(Color(red: 0.145, green: 0.388, blue: 0.922).opacity(0.08))
+                        }
+                    }
+
+                    // Directional white specular rim + crisp hairline contour
+                    Circle()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.95),
+                                    Color.black.opacity(0.10),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.2
+                        )
+                    Circle()
+                        .stroke(hubOuterBorderColor, lineWidth: hubOuterBorderWidth)
+
+                    // Center readout morphing smoothly across hold / cancel / hover / idle states
+                    switch hubPressState {
+                    case .holdingLeft(inside: true):
+                        VStack(spacing: 1) {
+                            Image(systemName: leftAction.iconSystemName)
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(leftAction.title)
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.68)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: hubDiameter - 12)
+                        }
+                        .foregroundStyle(cobaltInk)
+
+                    case .holdingRight(inside: true):
+                        VStack(spacing: 1) {
+                            if let swatch = rightAction.swatch {
                                 RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                                     .fill(
                                         Color(
@@ -1010,75 +1559,106 @@ struct TriggerCapsuleView: View {
                                     .frame(width: 10, height: 10)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                            .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
+                                            .strokeBorder(LightThemeTokens.cardBorderToken.color(), lineWidth: 0.75)
                                     )
                             } else {
-                                Image(systemName: hoveredItem.iconSystemName)
-                                    .font(.system(size: 12.5, weight: .semibold))
+                                Image(systemName: rightAction.iconSystemName)
+                                    .font(.system(size: 12, weight: .semibold))
                             }
-                            Text(hoveredItem.hubTitle)
+                            Text(rightAction.title)
                                 .font(.system(size: 8.5, weight: .semibold))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
+                                .minimumScaleFactor(0.68)
                                 .truncationMode(.tail)
-                                .frame(maxWidth: hubDiameter - 8)
+                                .frame(maxWidth: hubDiameter - 12)
                         }
-                        .foregroundStyle(LightThemeTokens.activePillText)
-                    } else if isDirectHubHover {
+                        .foregroundStyle(smartIndigoInk)
+
+                    case .holdingLeft(inside: false), .holdingRight(inside: false):
                         VStack(spacing: 1) {
-                            MoePeekPlusBrandGlyph(size: 16, tint: LightThemeTokens.pinnedAccent)
-                            Text(String(localized: "翻译"))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(String(localized: "取消"))
                                 .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(LightThemeTokens.activePillText)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.68)
+                                .frame(maxWidth: hubDiameter - 12)
                         }
-                    } else {
-                        MoePeekPlusBrandGlyph(size: 19, tint: LightThemeTokens.pinnedAccent)
+                        .foregroundStyle(mutedInk)
+
+                    case .idle:
+                        if let hoveredItem {
+                            VStack(spacing: 1) {
+                                if let swatch = hoveredItem.swatch {
+                                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                        .fill(
+                                            Color(
+                                                red: Double(swatch.red) / 255.0,
+                                                green: Double(swatch.green) / 255.0,
+                                                blue: Double(swatch.blue) / 255.0
+                                            )
+                                        )
+                                        .frame(width: 10, height: 10)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                                .strokeBorder(LightThemeTokens.cardBorderToken.color(), lineWidth: 0.75)
+                                        )
+                                } else {
+                                    Image(systemName: hoveredItem.iconSystemName)
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                Text(hoveredItem.hubTitle)
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.68)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: hubDiameter - 12)
+                            }
+                            .foregroundStyle(cobaltInk)
+                        } else {
+                            MoePeekPlusBrandGlyph(size: 19, tint: pinnedCobalt)
+                        }
                     }
                 }
                 .frame(width: hubDiameter, height: hubDiameter)
-                .scaleEffect(isHubPressed ? 0.94 : 1.0)
-                .shadow(
-                    color: isDirectHubHover ? LightThemeTokens.activePillBorder.opacity(0.20) : .clear,
-                    radius: isDirectHubHover ? 3 : 0,
-                    x: 0,
-                    y: isDirectHubHover ? 1 : 0
-                )
+                .scaleEffect(hubScale)
+                .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: isDirectHubHover)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: isHubPressed)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hubPressState)
 
-                if hoveredItem == nil, viewModel.smartResolution.hasContextualPrimary {
+                if hubPressState == .idle, hoveredItem == nil, viewModel.smartResolution.hasContextualPrimary {
                     Circle()
-                        .fill(LightThemeTokens.pinnedAccent)
+                        .fill(pinnedCobalt)
                         .frame(width: 7, height: 7)
-                        .overlay(Circle().stroke(LightThemeTokens.flatPatchFill, lineWidth: 1.2))
+                        .overlay(Circle().stroke(Color.white.opacity(0.92), lineWidth: 1.2))
+                        .shadow(color: pinnedCobalt.opacity(0.45), radius: 2.5, x: 0, y: 0)
                         .offset(x: -1, y: 1)
                 }
             }
 
-            if !isPreview {
-                RadialHubClickOverlay(
-                    toolTip: hubTooltip,
-                    onLeftClick: {
-                        if let onHubLeftClick {
-                            onHubLeftClick()
-                        } else {
-                            onSelectAction(.translate)
-                        }
-                    },
-                    onRightClick: {
-                        if let onHubRightClick {
-                            onHubRightClick()
-                        } else {
-                            onPrimaryClick()
-                        }
-                    },
-                    onPressChanged: { pressed in
-                        isHubPressed = pressed
+            RadialHubClickOverlay(
+                toolTip: hubTooltip,
+                onLeftClick: {
+                    guard !isPreview else { return }
+                    if let onHubLeftClick {
+                        onHubLeftClick()
+                    } else {
+                        onSelectAction(.translate)
                     }
-                )
-                .frame(width: hitDiameter, height: hitDiameter)
-            }
+                },
+                onRightClick: {
+                    guard !isPreview else { return }
+                    if let onHubRightClick {
+                        onHubRightClick()
+                    } else {
+                        onPrimaryClick()
+                    }
+                },
+                onPressStateChanged: { state in
+                    hubPressState = state
+                }
+            )
+            .frame(width: hitDiameter, height: hitDiameter)
         }
         .frame(width: hitDiameter, height: hitDiameter)
         .contentShape(Circle())

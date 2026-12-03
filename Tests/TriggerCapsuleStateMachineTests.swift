@@ -198,37 +198,49 @@ struct TriggerRadialWheelThemeTests {
     @Test func radialWheelMetricsAdaptAcrossItemCountsAndLabelToggle() {
         #expect(TriggerRadialWheelMetrics.centerHubRadius == 24)
         #expect(TriggerRadialWheelMetrics.innerRadius == 28)
+        #expect(TriggerRadialWheelMetrics.visualPadding == 12)
 
-        // showLabels == true: <= 8 items -> outer 96, icon 42, text 74, visual 204x204, window 216x216
+        // showLabels == true: <= 8 items -> outer 96, icon 42, text 74, visual 216x216, window 228x228
         for count in [1, 4, 5, 6, 7, 8] {
             #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true) == 96)
             #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true) == 42)
             #expect(TriggerRadialWheelMetrics.textRadius(forItemCount: count) == 74)
-            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 204, height: 204))
-            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 216, height: 216))
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 216, height: 216))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 228, height: 228))
         }
 
-        // showLabels == true: >= 9 items -> outer 104, icon 46, text 80, visual 220x220, window 232x232
+        // showLabels == true: >= 9 items -> outer 104, icon 46, text 80, visual 232x232, window 244x244
         for count in [9, 10] {
             #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: true) == 104)
             #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: true) == 46)
             #expect(TriggerRadialWheelMetrics.textRadius(forItemCount: count) == 80)
-            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 220, height: 220))
-            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 232, height: 232))
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: true) == CGSize(width: 232, height: 232))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: true) == CGSize(width: 244, height: 244))
         }
 
         // showLabels == false (compact icon-only wheel)
         for count in [1, 4, 6, 8] {
             #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: false) == 74)
             #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: false) == 51)
-            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: false) == CGSize(width: 160, height: 160))
-            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: false) == CGSize(width: 172, height: 172))
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: false) == CGSize(width: 172, height: 172))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: false) == CGSize(width: 184, height: 184))
         }
         for count in [9, 10] {
             #expect(TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: false) == 82)
             #expect(TriggerRadialWheelMetrics.iconRadius(forItemCount: count, showLabels: false) == 55)
-            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: false) == CGSize(width: 176, height: 176))
-            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: false) == CGSize(width: 188, height: 188))
+            #expect(TriggerRadialWheelMetrics.visualSize(forItemCount: count, showLabels: false) == CGSize(width: 188, height: 188))
+            #expect(TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: false) == CGSize(width: 200, height: 200))
+        }
+
+        // Zero clipping invariant: outerRadius * 1.028 hover pop + floating shadow (radius 10, y 4) fits inside window half-width
+        for showLabels in [true, false] {
+            for count in 1...9 {
+                let outer = TriggerRadialWheelMetrics.outerRadius(forItemCount: count, showLabels: showLabels)
+                let windowHalf = TriggerRadialWheelMetrics.windowSize(forItemCount: count, showLabels: showLabels).width / 2
+                let poppedRadius = outer * 1.028
+                #expect(poppedRadius + 5.0 <= windowHalf)   // hover halo shadow fits
+                #expect(outer + 10.0 + 4.0 <= windowHalf)   // ambient ring shadow (radius 10, y 4) fits
+            }
         }
     }
 
@@ -345,34 +357,60 @@ struct TriggerRadialWheelThemeTests {
         #expect(decoded.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
         #expect(decoded.enabledKinds(for: .screenshot, theme: .capsule) == [.pureOCR])
 
-        // Radial wheel defaults to 7 enabled actions per mode (forming 8-direction compass wheel with .smartMore)
+        // Radial wheel defaults to 7 deduplicated enabled actions per mode (excluding .translate,
+        // which lives on Center Hub Left-Click), forming an exact 8-direction orthogonal compass wheel with .smartMore.
         #expect(
             decoded.enabledKinds(for: .selection, theme: .radialWheel)
-                == [.explainKISS, .translate, .ask, .copy, .search, .explainELI5, .explain]
+                == [.explainKISS, .ask, .copy, .search, .explainELI5, .explain, .pureOCR]
         )
         #expect(
             decoded.enabledKinds(for: .screenshot, theme: .radialWheel)
-                == [.explainKISS, .translate, .pureOCR, .ask, .copy, .explainELI5, .search]
+                == [.explainKISS, .pureOCR, .ask, .copy, .search, .explainELI5, .explain]
         )
-        #expect(!decoded.isEnabled(.pureOCR, in: .selection, theme: .radialWheel))
-        #expect(!decoded.isEnabled(.explain, in: .screenshot, theme: .radialWheel))
+        #expect(!decoded.isEnabled(.translate, in: .selection, theme: .radialWheel))
+        #expect(!decoded.isEnabled(.translate, in: .screenshot, theme: .radialWheel))
 
-        // Plain-text selection in radialWheel viewModel -> 7 fixed + 1 smartMore = exact 8 orthogonal directions
+        // Plain-text, URL, and hex color selections in radialWheel viewModel ALL yield exact 8 orthogonal
+        // outer-ring sectors (7 fixed + 1 smartMore) with ZERO position shift because smartPrimary lives
+        // exclusively on Center Hub Right-Click!
         let vm = TriggerCapsuleViewModel()
         vm.context = .selection
         vm.visualTheme = .radialWheel
         vm.actionConfig = decoded
-        vm.smartResolution = SmartTrailingResolver.resolve(for: "Hello MoePeekPlus", config: .default)
+
+        let plainRes = SmartTrailingResolver.resolve(for: "Hello MoePeekPlus", config: .default)
+        vm.smartResolution = plainRes
         #expect(vm.actions.count == 7)
         #expect(vm.radialItems.count == 8)
+        #expect(!vm.radialItems.contains(where: { $0.isSmartPrimary }))
         #expect(vm.radialItems.last?.isSmartMore == true)
+        #expect(vm.radialHubLeftAction == RadialHubActionInfo(title: "翻译", iconSystemName: "character.bubble"))
+        #expect(vm.radialHubRightAction == RadialHubActionInfo(title: "智能", iconSystemName: "sparkles"))
+
+        let urlRes = SmartTrailingResolver.resolve(for: "https://github.com/zhuzhuyule/MoePeekPlus", config: .default)
+        vm.smartResolution = urlRes
+        #expect(urlRes.primary != nil)
+        #expect(vm.radialItems.count == 8)
+        #expect(!vm.radialItems.contains(where: { $0.isSmartPrimary }))
+        #expect(vm.radialItems.last?.isSmartMore == true)
+        #expect(vm.radialHubRightAction.isContextualSmart == true)
+        #expect(vm.radialHubRightAction.title == urlRes.primary?.title)
+        #expect(vm.radialHubRightAction.iconSystemName == urlRes.primary?.iconSystemName)
+
+        let colorRes = SmartTrailingResolver.resolve(for: "#1D4ED8", config: .default)
+        vm.smartResolution = colorRes
+        #expect(colorRes.primary?.swatch != nil)
+        #expect(vm.radialItems.count == 8)
+        #expect(!vm.radialItems.contains(where: { $0.isSmartPrimary }))
+        #expect(vm.radialHubRightAction.swatch == colorRes.primary?.swatch)
+        #expect(vm.radialHubRightAction.isContextualSmart == true)
 
         // Theme-isolated mutations & Codable round-trip
         var mutated = decoded
         let didDisableExplain = mutated.setEnabled(false, for: .explain, in: .selection, theme: .radialWheel)
         #expect(didDisableExplain)
         mutated.move(in: .selection, theme: .radialWheel, fromOffsets: IndexSet(integer: 1), toOffset: 0)
-        #expect(mutated.enabledKinds(for: .selection, theme: .radialWheel).first == .translate)
+        #expect(mutated.enabledKinds(for: .selection, theme: .radialWheel).first == .ask)
         #expect(mutated.enabledKinds(for: .selection, theme: .capsule) == [.translate, .copy])
 
         let reencoded = try JSONEncoder().encode(mutated)
@@ -393,6 +431,14 @@ struct TriggerRadialWheelThemeTests {
             let bounds = CGRect(origin: .zero, size: visualSize)
             let sectors = RadialSectorGeometry.sectors(count: count)
             #expect(sectors.count == count)
+
+            let ringPath = AnnularRingShape(innerRadius: innerRadius, outerRadius: outerRadius).path(in: bounds)
+            #expect(!ringPath.isEmpty)
+            let ringRect = ringPath.boundingRect
+            #expect(ringRect.origin.x.isFinite && ringRect.origin.y.isFinite)
+            #expect(ringRect.width > 0 && ringRect.height > 0)
+            #expect(ringRect.minX >= bounds.minX - 0.5 && ringRect.maxX <= bounds.maxX + 0.5)
+            #expect(ringRect.minY >= bounds.minY - 0.5 && ringRect.maxY <= bounds.maxY + 0.5)
 
             for sector in sectors {
                 let shape = AnnularSectorShape(
@@ -474,12 +520,16 @@ struct TriggerRadialWheelThemeTests {
 
         // 3. Controller in radialWheel mode:
         //    - Left-click center hub -> direct Translate via onActionRequested(.translate, text), NOT onPrimaryClickRequested
-        //    - Right-click center hub -> Smart Mode via onPrimaryClickRequested(text), NOT onActionRequested
+        //    - Right-click center hub with URL smartPrimary -> directly opens URL via onSmartURLOpened (zero dragging!)
+        //    - Right-click center hub with Color smartPrimary -> directly copies color & fires onSmartToast!
+        //    - Right-click center hub on plain text (smartPrimary == nil) -> falls back to Smart Mode via onPrimaryClickRequested
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
 
         var directActions: [(PopupActionSlot, String)] = []
         var smartPrimaryTexts: [String] = []
+        var openedSmartURLs: [URL] = []
+        var smartToasts: [String] = []
         let controller = TriggerIconController(
             pasteboard: pasteboard,
             suppressWindowOrdering: true,
@@ -487,13 +537,16 @@ struct TriggerRadialWheelThemeTests {
             smartCapsuleConfigProvider: { .default },
             visualThemeProvider: { .radialWheel },
             radialShowLabelsProvider: { true },
+            urlOpener: { _ in true },
             onPasteboardWrite: { _ in }
         )
         defer { controller.dismissSilently() }
         controller.onActionRequested = { slot, text in directActions.append((slot, text)) }
         controller.onPrimaryClickRequested = { text in smartPrimaryTexts.append(text) }
+        controller.onSmartURLOpened = { url in openedSmartURLs.append(url) }
+        controller.onSmartToast = { toast in smartToasts.append(toast) }
 
-        // Left-click hub
+        // Left-click hub -> Direct Translate
         controller.show(text: "Direct translate hub", near: NSPoint(x: 420, y: 420), context: .selection)
         controller.triggerExpandForTesting()
         #expect(controller.viewModel.isExpanded)
@@ -506,8 +559,29 @@ struct TriggerRadialWheelThemeTests {
         #expect(!controller.isVisible)
         #expect(!controller.viewModel.isExpanded)
 
-        // Right-click hub
+        // Right-click hub on URL -> Direct smartPrimary execution (opens URL), NOT Smart Mode fallback
+        let urlText = "https://github.com/zhuzhuyule/MoePeekPlus"
+        controller.show(text: urlText, near: NSPoint(x: 420, y: 420), context: .selection)
+        #expect(controller.viewModel.smartResolution.primary != nil)
+        controller.triggerExpandForTesting()
+        controller.triggerRadialHubRightClickForTesting()
+        #expect(openedSmartURLs.count == 1)
+        #expect(openedSmartURLs.first?.absoluteString == urlText)
+        #expect(smartPrimaryTexts.isEmpty)
+        #expect(!controller.isVisible)
+
+        // Right-click hub on Hex Color -> Direct smartPrimary execution (copies color + toast)
+        controller.show(text: "#1D4ED8", near: NSPoint(x: 420, y: 420), context: .selection)
+        #expect(controller.viewModel.smartResolution.primary?.swatch != nil)
+        controller.triggerExpandForTesting()
+        controller.triggerRadialHubRightClickForTesting()
+        #expect(!smartToasts.isEmpty)
+        #expect(smartPrimaryTexts.isEmpty)
+        #expect(!controller.isVisible)
+
+        // Right-click hub on plain text (smartPrimary == nil) -> Falls back to Smart Mode
         controller.show(text: "Smart mode hub", near: NSPoint(x: 420, y: 420), context: .selection)
+        #expect(controller.viewModel.smartResolution.primary == nil)
         controller.triggerExpandForTesting()
         #expect(controller.viewModel.isExpanded)
 
@@ -516,6 +590,228 @@ struct TriggerRadialWheelThemeTests {
         #expect(directActions.count == 1)
         #expect(!controller.isVisible)
         #expect(!controller.viewModel.isExpanded)
+    }
+
+    @Test @MainActor func radialHubInteractiveNSViewHoldPreviewDragAwayCancelAndControlClick() throws {
+        let size: CGFloat = 56
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let hubView = RadialHubInteractiveNSView(frame: NSRect(x: 50, y: 50, width: size, height: size))
+        window.contentView?.addSubview(hubView)
+
+        var leftClicks = 0
+        var rightClicks = 0
+        var stateHistory: [RadialHubPressState] = []
+        hubView.onLeftClick = { leftClicks += 1 }
+        hubView.onRightClick = { rightClicks += 1 }
+        hubView.onPressStateChanged = { stateHistory.append($0) }
+
+        func makeMouseEvent(
+            type: NSEvent.EventType,
+            windowPoint: NSPoint,
+            modifiers: NSEvent.ModifierFlags = []
+        ) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: windowPoint,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                )
+            )
+        }
+
+        // Accepts first mouse & suppresses system context menu
+        #expect(hubView.acceptsFirstMouse(for: nil) == true)
+        let probeRightDown = try makeMouseEvent(type: .rightMouseDown, windowPoint: NSPoint(x: 78, y: 78))
+        #expect(hubView.menu(for: probeRightDown) == nil)
+
+        // Circular hitTest(_:) in superview coordinates (frame origin = (50, 50), center = (78, 78), radius = 28)
+        #expect(hubView.hitTest(NSPoint(x: 78, y: 78)) === hubView)      // center
+        #expect(hubView.hitTest(NSPoint(x: 78, y: 105)) === hubView)     // inside top edge (r = 27 <= 28)
+        #expect(hubView.hitTest(NSPoint(x: 52, y: 52)) == nil)           // bounding-box bottom-left corner (r ~ 36.8 > 28)
+        #expect(hubView.hitTest(NSPoint(x: 104, y: 104)) == nil)         // bounding-box top-right corner
+
+        let insidePoint = NSPoint(x: 78, y: 78)
+        let outsidePoint = NSPoint(x: 150, y: 150)
+
+        // 1. Left hold inside -> drag outside -> release outside = 0 callbacks fired
+        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingLeft(inside: true))
+        #expect(leftClicks == 0 && rightClicks == 0)
+
+        hubView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: outsidePoint))
+        #expect(hubView.pressState == .holdingLeft(inside: false))
+
+        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: outsidePoint))
+        #expect(hubView.pressState == .idle)
+        #expect(leftClicks == 0 && rightClicks == 0)
+
+        // 2. Left hold inside -> release inside = 1 left callback fired
+        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingLeft(inside: true))
+        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: insidePoint))
+        #expect(hubView.pressState == .idle)
+        #expect(leftClicks == 1 && rightClicks == 0)
+
+        // 3. Right hold inside -> drag outside -> release outside = 0 callbacks fired (never fires on down!)
+        hubView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingRight(inside: true))
+        #expect(leftClicks == 1 && rightClicks == 0)
+
+        hubView.rightMouseDragged(with: try makeMouseEvent(type: .rightMouseDragged, windowPoint: outsidePoint))
+        #expect(hubView.pressState == .holdingRight(inside: false))
+
+        hubView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: outsidePoint))
+        #expect(hubView.pressState == .idle)
+        #expect(leftClicks == 1 && rightClicks == 0)
+
+        // 4. Right hold inside -> release inside = 1 right callback fired
+        hubView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingRight(inside: true))
+        hubView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: insidePoint))
+        #expect(hubView.pressState == .idle)
+        #expect(leftClicks == 1 && rightClicks == 1)
+
+        // 5. Control + left-click routes cleanly to right-click smart action (with drag-away & return support)
+        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint, modifiers: [.control]))
+        #expect(hubView.pressState == .holdingRight(inside: true))
+        hubView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: outsidePoint, modifiers: [.control]))
+        #expect(hubView.pressState == .holdingRight(inside: false))
+        hubView.mouseDragged(with: try makeMouseEvent(type: .leftMouseDragged, windowPoint: insidePoint, modifiers: [.control]))
+        #expect(hubView.pressState == .holdingRight(inside: true))
+        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: insidePoint, modifiers: [.control]))
+        #expect(hubView.pressState == .idle)
+        #expect(leftClicks == 1 && rightClicks == 2)
+
+        // 6. Simultaneous left+right mouseDown guard: pressing second button while holding first is ignored
+        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingLeft(inside: true))
+        hubView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingLeft(inside: true))
+        hubView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingLeft(inside: true))
+        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: insidePoint))
+        #expect(hubView.pressState == .idle)
+        #expect(leftClicks == 2 && rightClicks == 2)
+
+        hubView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingRight(inside: true))
+        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingRight(inside: true))
+        hubView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingRight(inside: true))
+        hubView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: insidePoint))
+        #expect(hubView.pressState == .idle)
+        #expect(leftClicks == 2 && rightClicks == 3)
+
+        // 7. Unexpected window detachment while holding resets state cleanly to .idle with no callback
+        hubView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: insidePoint))
+        #expect(hubView.pressState == .holdingLeft(inside: true))
+        hubView.removeFromSuperview()
+        #expect(hubView.pressState == .idle)
+        #expect(leftClicks == 2 && rightClicks == 3)
+        #expect(stateHistory.last == .idle)
+    }
+
+    @Test @MainActor func frostedGlassMaskRendererPixelAlphaAndPassthroughCaching() throws {
+        func sampleAlpha(of image: NSImage, at point: CGPoint) throws -> UInt8 {
+            let width = Int(image.size.width.rounded())
+            let height = Int(image.size.height.rounded())
+            let bytesPerRow = width * 4
+            var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let ctx = try #require(
+                CGContext(
+                    data: &pixels,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            )
+            var proposedRect = NSRect(origin: .zero, size: image.size)
+            let cgImage = try #require(image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil))
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+            let px = min(max(Int(point.x.rounded()), 0), width - 1)
+            let py = min(max(Int(point.y.rounded()), 0), height - 1)
+            return pixels[py * bytesPerRow + px * 4 + 3]
+        }
+
+        // 1. Annular ring mask (216x216, innerRadius 28, outerRadius 96)
+        let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: 8, showLabels: true)
+        let innerR = TriggerRadialWheelMetrics.innerRadius
+        let outerR = TriggerRadialWheelMetrics.outerRadius(forItemCount: 8, showLabels: true)
+        let ringMask = FrostedGlassMask.annularRing(size: visualSize, innerRadius: innerR, outerRadius: outerR)
+        let ringImage = FrostedGlassMaskRenderer.makeMaskImage(for: ringMask)
+        #expect(ringImage.isTemplate == false)
+        #expect(ringImage.capInsets.top == 0 && ringImage.capInsets.left == 0 && ringImage.capInsets.bottom == 0 && ringImage.capInsets.right == 0)
+
+        let w = visualSize.width
+        let h = visualSize.height
+        let cx = w / 2
+        let cy = h / 2
+
+        // All 4 outer corners must have alpha == 0 (no square blur box!)
+        for corner in [CGPoint(x: 1, y: 1), CGPoint(x: w - 2, y: 1), CGPoint(x: 1, y: h - 2), CGPoint(x: w - 2, y: h - 2)] {
+            #expect(try sampleAlpha(of: ringImage, at: corner) == 0)
+        }
+
+        // Center and inner aperture hole (r = centerHubRadius + 2 = 26 < innerR 28) must have alpha == 0
+        #expect(try sampleAlpha(of: ringImage, at: CGPoint(x: cx, y: cy)) == 0)
+        let holeEdgeR = TriggerRadialWheelMetrics.centerHubRadius + 2
+        for deg in [0.0, 90.0, 180.0, 270.0] {
+            let rad = deg * .pi / 180.0
+            let pt = CGPoint(x: cx + CGFloat(cos(rad)) * holeEdgeR, y: cy + CGFloat(sin(rad)) * holeEdgeR)
+            #expect(try sampleAlpha(of: ringImage, at: pt) == 0)
+        }
+
+        // Ring body at midRadius (0°, 90°, 180°, 270°) must be opaque (alpha >= 250)
+        let midR = (innerR + outerR) / 2
+        for deg in [0.0, 90.0, 180.0, 270.0] {
+            let rad = deg * .pi / 180.0
+            let pt = CGPoint(x: cx + CGFloat(cos(rad)) * midR, y: cy + CGFloat(sin(rad)) * midR)
+            #expect(try sampleAlpha(of: ringImage, at: pt) >= 250)
+        }
+
+        // 2. Circle mask (48pt center hub)
+        let diameter = TriggerRadialWheelMetrics.centerHubRadius * 2
+        let circleMask = FrostedGlassMask.circle(diameter: diameter)
+        let circleImage = FrostedGlassMaskRenderer.makeMaskImage(for: circleMask)
+        #expect(circleImage.isTemplate == false)
+        for corner in [CGPoint(x: 1, y: 1), CGPoint(x: diameter - 2, y: 1), CGPoint(x: 1, y: diameter - 2), CGPoint(x: diameter - 2, y: diameter - 2)] {
+            #expect(try sampleAlpha(of: circleImage, at: corner) == 0)
+        }
+        #expect(try sampleAlpha(of: circleImage, at: CGPoint(x: diameter / 2, y: diameter / 2)) >= 250)
+
+        // 3. PassthroughVisualEffectView hitTest passthrough & mask caching
+        let effectView = PassthroughVisualEffectView(frame: NSRect(origin: .zero, size: visualSize))
+        #expect(effectView.hitTest(NSPoint(x: cx, y: cy)) == nil)
+        effectView.applyConfiguration(material: .hudWindow, blendingMode: .behindWindow, mask: ringMask)
+        let firstMask = try #require(effectView.maskImage)
+        #expect(effectView.appearance?.name == .aqua)
+        #expect(effectView.state == .active)
+        #expect(effectView.isEmphasized == false)
+
+        // Calling applyConfiguration with identical params must reuse cached maskImage (zero redundant allocation)
+        effectView.applyConfiguration(material: .hudWindow, blendingMode: .behindWindow, mask: ringMask)
+        #expect(effectView.maskImage === firstMask)
+
+        // Changing mask must regenerate maskImage
+        effectView.applyConfiguration(material: .hudWindow, blendingMode: .behindWindow, mask: circleMask)
+        #expect(effectView.maskImage !== firstMask)
     }
 
     @Test func radialSectorGeometryBottomFirstAnchorAndPolarHitTestingAccuracy() {
@@ -715,11 +1011,13 @@ struct TriggerRadialWheelThemeTests {
         #expect(controller.isVisible)
         #expect(controller.viewModel.visualTheme == .radialWheel)
         #expect(controller.viewModel.showRadialLabels == true)
-        // Default radial selection has 7 fixed actions + 1 smart primary (打开链接) + 1 smartMore = 9 radial items
-        #expect(controller.viewModel.radialItems.count == 9)
+        // Default radial selection has 7 deduplicated fixed actions + 1 smartMore = exact 8 orthogonal items
+        // (smartPrimary lives exclusively on Center Hub Right-Click so outer ring positions never shift).
+        #expect(controller.viewModel.radialItems.count == 8)
+        #expect(!controller.viewModel.radialItems.contains(where: { $0.isSmartPrimary }))
         #expect(
             controller.viewModel.expandedWindowSize
-                == TriggerRadialWheelMetrics.windowSize(forItemCount: 9, showLabels: true)
+                == TriggerRadialWheelMetrics.windowSize(forItemCount: 8, showLabels: true)
         )
 
         // Expand & collapse transitions
@@ -727,7 +1025,7 @@ struct TriggerRadialWheelThemeTests {
         #expect(controller.viewModel.isExpanded)
         #expect(
             controller.testingPanelFrame?.size
-                == TriggerRadialWheelMetrics.windowSize(forItemCount: 9, showLabels: true)
+                == TriggerRadialWheelMetrics.windowSize(forItemCount: 8, showLabels: true)
         )
 
         // Open "More" menu in radialWheel mode -> must sit cleanly beside the wheel without overlapping sectors
@@ -819,14 +1117,15 @@ struct TriggerRadialWheelThemeTests {
             config: .default
         )
 
-        // (fixedActionCount, includeSmartPrimaryAndMore, expectedRadialItemCount)
+        // (fixedActionCount, includeSmartMore, expectedRadialItemCount)
+        // Note: smartPrimary belongs to Center Hub Right-Click, so outer ring = fixed + (more ? 1 : 0).
         let scenarios: [(Int, Bool, Int)] = [
             (1, false, 1),
             (4, false, 4),
             (5, false, 5),
-            (4, true, 6),
-            (6, true, 8),
-            (8, true, 10),
+            (5, true, 6),
+            (7, true, 8),
+            (8, true, 9),
         ]
 
         for showLabels in [true, false] {

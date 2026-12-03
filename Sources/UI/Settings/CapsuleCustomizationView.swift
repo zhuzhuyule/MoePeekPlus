@@ -231,7 +231,7 @@ struct CapsuleCustomizationView: View {
 
             if triggerVisualTheme == .radialWheel {
                 HStack(spacing: 10) {
-                    Text(String(localized: "转盘以正下方（6 点钟）为首项顺时针 8 方向展开；中心圆左键直接翻译，右键智能模式"))
+                    Text(String(localized: "中心球：左键翻译 · 右键直达智能推荐（长按预览，移开松手取消）；外圈 8 方位固定不漂移，第 1 项永锁正下方。"))
                         .font(.system(size: 11))
                         .foregroundStyle(LightThemeTokens.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -291,6 +291,32 @@ struct CapsuleCustomizationView: View {
             ZStack {
                 microDotGridCanvas
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                if triggerVisualTheme == .radialWheel {
+                    ZStack {
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.80, green: 0.89, blue: 1.0).opacity(0.42),
+                                Color(red: 0.90, green: 0.94, blue: 0.99).opacity(0.24),
+                                Color.clear,
+                            ],
+                            center: UnitPoint(x: 0.36, y: 0.44),
+                            startRadius: 18,
+                            endRadius: 210
+                        )
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.86, green: 0.85, blue: 1.0).opacity(0.28),
+                                Color.clear,
+                            ],
+                            center: UnitPoint(x: 0.64, y: 0.60),
+                            startRadius: 12,
+                            endRadius: 170
+                        )
+                    }
+                    .allowsHitTesting(false)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     Group {
@@ -371,7 +397,7 @@ struct CapsuleCustomizationView: View {
                     .help(String(localized: "重播顺时针扫入动效"))
                 }
             }
-            .frame(minHeight: showsMoreCard ? 360 : (triggerVisualTheme == .radialWheel ? 260 : 116))
+            .frame(minHeight: showsMoreCard ? 360 : (triggerVisualTheme == .radialWheel ? 264 : 116))
             .frame(maxWidth: .infinity)
             .background(LightThemeTokens.subtleSurface)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -380,6 +406,7 @@ struct CapsuleCustomizationView: View {
                     .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
             )
 
+            let totalRadialItems = enabledCount + (resolution.moreItems.isEmpty ? 0 : 1)
             if triggerVisualTheme == .capsule, TriggerCapsuleMetrics.shouldShowOverflowWarning(enabledCount: enabledCount) {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -400,12 +427,12 @@ struct CapsuleCustomizationView: View {
                         .strokeBorder(LightThemeTokens.fallbackBannerBorder, lineWidth: 1)
                 )
             } else if triggerVisualTheme == .radialWheel,
-                      enabledCount > TriggerRadialWheelMetrics.radialOverflowWarningThreshold
+                      totalRadialItems > TriggerRadialWheelMetrics.radialOverflowWarningThreshold
             {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                    Text(String(localized: "当前转盘固定动作已启用 \(enabledCount) 项，建议保持 8 项以内以保持正交 8 方向舒适间距。"))
+                    Text(String(localized: "当前转盘外圈共 \(totalRadialItems) 项（含「更多」），建议固定动作保持 7 项以内以维持正交 8 方向舒适间距。"))
                         .font(.system(size: 11.5))
                 }
                 .foregroundStyle(LightThemeTokens.fallbackBannerText)

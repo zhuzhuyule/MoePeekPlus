@@ -142,31 +142,32 @@ struct CapsuleActionConfig: Codable, Equatable, Hashable, Sendable, Defaults.Ser
         }
     }
 
-    /// Default 7-action radial wheel presets so combining with plain-text `.smartMore` forms a symmetric
-    /// 8-direction orthogonal compass wheel, anchored at `+90°` (straight bottom) with `.explainKISS`.
+    /// Default 7-action radial wheel presets (excluding `.translate`, which lives on Center Hub Left-Click)
+    /// so combining with `.smartMore` forms a deduplicated, non-shifting 8-direction orthogonal compass wheel
+    /// anchored at `+90°` (straight bottom) with `.explainKISS`.
     static func defaultRadialActions(for mode: CapsuleActionMode) -> [CapsuleActionItem] {
         switch mode {
         case .selection:
             [
                 CapsuleActionItem(kind: .explainKISS, isEnabled: true),
-                CapsuleActionItem(kind: .translate, isEnabled: true),
                 CapsuleActionItem(kind: .ask, isEnabled: true),
                 CapsuleActionItem(kind: .copy, isEnabled: true),
                 CapsuleActionItem(kind: .search, isEnabled: true),
                 CapsuleActionItem(kind: .explainELI5, isEnabled: true),
                 CapsuleActionItem(kind: .explain, isEnabled: true),
-                CapsuleActionItem(kind: .pureOCR, isEnabled: false),
+                CapsuleActionItem(kind: .pureOCR, isEnabled: true),
+                CapsuleActionItem(kind: .translate, isEnabled: false),
             ]
         case .screenshot:
             [
                 CapsuleActionItem(kind: .explainKISS, isEnabled: true),
-                CapsuleActionItem(kind: .translate, isEnabled: true),
                 CapsuleActionItem(kind: .pureOCR, isEnabled: true),
                 CapsuleActionItem(kind: .ask, isEnabled: true),
                 CapsuleActionItem(kind: .copy, isEnabled: true),
-                CapsuleActionItem(kind: .explainELI5, isEnabled: true),
                 CapsuleActionItem(kind: .search, isEnabled: true),
-                CapsuleActionItem(kind: .explain, isEnabled: false),
+                CapsuleActionItem(kind: .explainELI5, isEnabled: true),
+                CapsuleActionItem(kind: .explain, isEnabled: true),
+                CapsuleActionItem(kind: .translate, isEnabled: false),
             ]
         }
     }
