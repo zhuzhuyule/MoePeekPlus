@@ -2607,4 +2607,122 @@ struct InteractiveUpgradeTests {
         fallbackController.triggerRadialHubRightClickForTesting()
         #expect(fallbackSmartTexts == ["   "])
     }
+
+    @Test func staleFirstResponderNSTextViewSelectionDoesNotShadowDragInOtherWindowRegion() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 420, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        // Upper region simulating SourceInputView (y: 280...360 in window coordinates)
+        let sourceTextView = NSTextView(frame: NSRect(x: 20, y: 280, width: 380, height: 80))
+        sourceTextView.string = "stale source text"
+        window.contentView?.addSubview(sourceTextView)
+        #expect(window.makeFirstResponder(sourceTextView))
+        sourceTextView.setSelectedRange(NSRange(location: 0, length: 12)) // "stale source"
+
+        // Dragging in the lower result area (y: 60 in window coordinates, > 190pt away from sourceTextView)
+        let lowerDown = window.convertPoint(toScreen: NSPoint(x: 40, y: 60))
+        let lowerUp = window.convertPoint(toScreen: NSPoint(x: 160, y: 60))
+
+        #expect(!SelectionMonitor.isPointNearTextView(lowerUp, fallbackPoint: lowerDown, textView: sourceTextView))
+
+        var axFallbackCalls = 0
+        let resultFromAX = SelectionMonitor.grabLocalSelectedText(
+            in: window,
+            at: lowerUp,
+            fallbackPoint: lowerDown,
+            axFallback: { _, _ in
+                axFallbackCalls += 1
+                return "result card selection"
+            }
+        )
+        #expect(axFallbackCalls == 1)
+        #expect(resultFromAX == "result card selection")
+
+        // When AX fallback has no selection, stale NSTextView selection must NEVER leak through
+        let emptyAXResult = SelectionMonitor.grabLocalSelectedText(
+            in: window,
+            at: lowerUp,
+            fallbackPoint: lowerDown,
+            axFallback: { _, _ in nil }
+        )
+        #expect(emptyAXResult == nil)
+
+        // Dragging inside (or within 24pt tolerance of) sourceTextView reads NSTextView directly without hitting AX
+        let nearUp = window.convertPoint(toScreen: NSPoint(x: 140, y: 262)) // 18pt below minY (280), within 24pt tolerance
+        let nearDown = window.convertPoint(toScreen: NSPoint(x: 60, y: 310))
+        var axCalledForNear = false
+        let directResult = SelectionMonitor.grabLocalSelectedText(
+            in: window,
+            at: nearUp,
+            fallbackPoint: nearDown,
+            axFallback: { _, _ in
+                axCalledForNear = true
+                return "should not be used"
+            }
+        )
+        #expect(!axCalledForNear)
+        #expect(directResult == "stale source")
+
+        // Pure AX focused-element 20pt tolerance check (AppKit bottom-left -> AX top-left)
+        let screenHeight: CGFloat = 1000
+        // AX frame: x: 120...500, y: 140...220 (AppKit y: 780...860)
+        let axFrame = CGRect(x: 120, y: 140, width: 380, height: 80)
+        // Inside AX frame
+        #expect(AccessibilityGrabber.isPoint(CGPoint(x: 200, y: 820), orFallback: nil, withinAXFrame: axFrame, screenHeight: screenHeight))
+        // Within 20pt tolerance via fallbackPoint
+        #expect(AccessibilityGrabber.isPoint(CGPoint(x: 200, y: 500), orFallback: CGPoint(x: 200, y: 765), withinAXFrame: axFrame, screenHeight: screenHeight))
+        // Both points far below (y = 500 -> axY = 500, outside 120...240)
+        #expect(!AccessibilityGrabber.isPoint(CGPoint(x: 200, y: 500), orFallback: CGPoint(x: 140, y: 500), withinAXFrame: axFrame, screenHeight: screenHeight))
+    }
+
+    @Test func collapsedRightHoldIgnoresMouseExitedAndDoesNotCollapseMidHold() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let controller = TriggerIconController(
+            pasteboard: pasteboard,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            smartCapsuleConfigProvider: { .default },
+            visualThemeProvider: { .radialWheel },
+            radialShowLabelsProvider: { true },
+            rightLongPressThreshold: 0.06,
+            urlOpener: { _ in true },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+
+        controller.show(text: "serendipity", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerCollapsedRightSmartPressStartForTesting(isControlLeft: false)
+        #expect(controller.viewModel.isExpanded)
+        #expect(controller.testingIsTrackingCollapsedRightHold)
+
+        let expandedFrame = try #require(controller.testingPanelFrame)
+        let insidePt = NSPoint(x: expandedFrame.midX, y: expandedFrame.midY)
+        let outsidePt = NSPoint(x: expandedFrame.maxX + 90, y: expandedFrame.maxY + 90)
+
+        // Drag out of wheel and fire container mouseExited; hold outside longer than leaveGraceDelay (0.35s)
+        controller.triggerCollapsedRightSmartDragForTesting(to: outsidePt)
+        controller.triggerContainerMouseExitedForTesting()
+        try await Task.sleep(for: .milliseconds(420))
+
+        // Panel MUST remain expanded and tracking must still be active (never collapsed mid-hold!)
+        #expect(controller.viewModel.isExpanded == true)
+        #expect(controller.testingIsTrackingCollapsedRightHold == true)
+        #expect(controller.viewModel.externalWheelPressState == .holdingRightSmart(inside: false))
+        #expect(controller.testingMoreMenuVisible == false)
+
+        // Dragging back inside restarts the 0.06s timer and opens the Smart menu cleanly
+        controller.triggerCollapsedRightSmartDragForTesting(to: insidePt)
+        #expect(controller.viewModel.externalWheelPressState == .holdingRightSmart(inside: true))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(controller.testingMoreMenuVisible == true)
+
+        controller.triggerCollapsedRightSmartReleaseForTesting(at: insidePt)
+        #expect(!controller.testingIsTrackingCollapsedRightHold)
+        #expect(controller.testingMoreMenuVisible == true)
+    }
 }

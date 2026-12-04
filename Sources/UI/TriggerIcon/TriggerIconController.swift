@@ -329,6 +329,9 @@ final class TriggerIconController: NSObject {
             guard let self else { return }
             self.viewModel.isBallHovered = false
             self.cancelMoreHoverOpenTimer()
+            if self.isTrackingCollapsedRightHold {
+                return
+            }
             if self.viewModel.isMoreMenuOpen {
                 if !self.isMoreMenuClickLocked {
                     self.scheduleMoreBridgeClose()
@@ -490,6 +493,10 @@ final class TriggerIconController: NSObject {
 
     func triggerCollapsedRightLongPressFireForTesting() {
         handleCollapsedRightLongPressTimerFired()
+    }
+
+    func triggerContainerMouseExitedForTesting() {
+        containerView?.onMouseExited?()
     }
 
     /// Begins a cross-expansion right-button / Control+left hold gesture directly on the collapsed ball:

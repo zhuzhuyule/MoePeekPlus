@@ -30,35 +30,12 @@ enum AccessibilityGrabber {
         // If a click point is provided, verify the click is within the focused element's bounds.
         // This prevents returning stale selected text from a distant text field when the user
         // clicks on a non-text element (button, icon, etc.).
-        if let clickPoint {
-            var positionValue: CFTypeRef?
-            var sizeValue: CFTypeRef?
-            AXUIElementCopyAttributeValue(focusedElement, kAXPositionAttribute as CFString, &positionValue)
-            AXUIElementCopyAttributeValue(focusedElement, kAXSizeAttribute as CFString, &sizeValue)
-
-            if let positionValue, let sizeValue,
-               CFGetTypeID(positionValue) == AXValueGetTypeID(),
-               CFGetTypeID(sizeValue) == AXValueGetTypeID() {
-                var position = CGPoint.zero
-                var size = CGSize.zero
-                AXValueGetValue(positionValue as! AXValue, .cgPoint, &position)
-                AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
-
-                // NSEvent.mouseLocation uses bottom-left origin; AX uses top-left origin
-                let screenHeight = NSScreen.screens.first?.frame.height ?? 0
-                let axClickY = screenHeight - clickPoint.y
-
-                let tolerance: CGFloat = 20
-                let expandedRect = CGRect(
-                    x: position.x - tolerance,
-                    y: position.y - tolerance,
-                    width: size.width + tolerance * 2,
-                    height: size.height + tolerance * 2
-                )
-
-                if !expandedRect.contains(CGPoint(x: clickPoint.x, y: axClickY)) {
-                    return nil
-                }
+        if let clickPoint,
+           let elementFrame = axFrame(of: focusedElement)
+        {
+            let screenHeight = NSScreen.screens.first?.frame.height ?? 0
+            if !isPoint(clickPoint, orFallback: nil, withinAXFrame: elementFrame, screenHeight: screenHeight, tolerance: 20) {
+                return nil
             }
         }
 
@@ -67,22 +44,17 @@ enum AccessibilityGrabber {
 
     /// Reads the selected text from the current process (MoePeekPlus itself) using Accessibility APIs
     /// without touching the clipboard or simulating `⌘C`.
-    /// 1) Checks the app's focused UI element for `kAXSelectedTextAttribute`.
-    /// 2) Falls back to `AXUIElementCopyElementAtPosition` at `clickPoint` (then `fallbackPoint`),
-    ///    walking up `kAXParentAttribute` up to 4 ancestor hops to support SwiftUI `.textSelection(.enabled)`
-    ///    and `Textual` views that do not become the focused AX element on drag selection.
+    /// 1) Prioritizes `AXUIElementCopyElementAtPosition` at `clickPoint` (then `fallbackPoint`),
+    ///    walking up `kAXParentAttribute` up to 4 ancestor hops so drag-selecting SwiftUI `.textSelection(.enabled)`
+    ///    / `Textual` result cards never gets shadowed by a stale selection in an upper input field.
+    /// 2) Falls back to `copyFocusedUIElement(of: appElement)` ONLY if `clickPoint` or `fallbackPoint`
+    ///    lies within the focused element's AX frame (+ 20pt tolerance) when frame bounds are available.
     @MainActor
     static func grabSelectedTextFromCurrentProcess(
         near clickPoint: CGPoint,
         fallbackPoint: CGPoint? = nil
     ) -> String? {
         let appElement = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-
-        if let focusedElement = copyFocusedUIElement(of: appElement),
-           let text = selectedText(of: focusedElement)
-        {
-            return text
-        }
 
         if let hitText = selectedTextAtScreenPoint(clickPoint, in: appElement) {
             return hitText
@@ -95,7 +67,67 @@ enum AccessibilityGrabber {
             return fallbackText
         }
 
+        if let focusedElement = copyFocusedUIElement(of: appElement),
+           let text = selectedText(of: focusedElement)
+        {
+            if let elementFrame = axFrame(of: focusedElement) {
+                let screenHeight = NSScreen.screens.first?.frame.height ?? 0
+                guard isPoint(
+                    clickPoint,
+                    orFallback: fallbackPoint,
+                    withinAXFrame: elementFrame,
+                    screenHeight: screenHeight,
+                    tolerance: 20
+                ) else {
+                    return nil
+                }
+            }
+            return text
+        }
+
         return nil
+    }
+
+    /// Pure coordinate-space bounds check converting AppKit bottom-left screen points into AX top-left space.
+    static func isPoint(
+        _ clickPoint: CGPoint,
+        orFallback fallbackPoint: CGPoint?,
+        withinAXFrame frame: CGRect,
+        screenHeight: CGFloat,
+        tolerance: CGFloat = 20
+    ) -> Bool {
+        let expanded = frame.insetBy(dx: -tolerance, dy: -tolerance)
+        let axClick = CGPoint(x: clickPoint.x, y: screenHeight - clickPoint.y)
+        if expanded.contains(axClick) {
+            return true
+        }
+        if let fallbackPoint {
+            let axFallback = CGPoint(x: fallbackPoint.x, y: screenHeight - fallbackPoint.y)
+            if expanded.contains(axFallback) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func axFrame(of element: AXUIElement) -> CGRect? {
+        var positionValue: CFTypeRef?
+        var sizeValue: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue)
+        AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue)
+
+        guard let positionValue, let sizeValue,
+              CFGetTypeID(positionValue) == AXValueGetTypeID(),
+              CFGetTypeID(sizeValue) == AXValueGetTypeID()
+        else {
+            return nil
+        }
+
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        AXValueGetValue(positionValue as! AXValue, .cgPoint, &position)
+        AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+        return CGRect(origin: position, size: size)
     }
 
     @MainActor

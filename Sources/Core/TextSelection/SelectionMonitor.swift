@@ -238,20 +238,43 @@ final class SelectionMonitor {
         return selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : selected
     }
 
-    private static func grabLocalSelectedText(
+    static func isPointNearTextView(
+        _ screenPoint: CGPoint,
+        fallbackPoint: CGPoint?,
+        textView: NSTextView,
+        tolerance: CGFloat = 24
+    ) -> Bool {
+        guard let window = textView.window else { return false }
+        // On macOS 14+, NSView.clipsToBounds defaults to false so `visibleRect` can expand to the
+        // entire window. Intersecting with `bounds` clamps both standalone and scroll-hosted text views
+        // strictly to the visible portion of the text view itself.
+        let clippedVisible = textView.visibleRect.intersection(textView.bounds)
+        let localRect = clippedVisible.isNull || clippedVisible.isEmpty ? textView.bounds : clippedVisible
+        guard !localRect.isEmpty else { return false }
+        let rectInWindow = textView.convert(localRect, to: nil)
+        let screenRect = window.convertToScreen(rectInWindow).insetBy(dx: -tolerance, dy: -tolerance)
+        if screenRect.contains(screenPoint) {
+            return true
+        }
+        if let fallbackPoint, screenRect.contains(fallbackPoint) {
+            return true
+        }
+        return false
+    }
+
+    static func grabLocalSelectedText(
         in window: NSWindow?,
         at screenPoint: CGPoint,
-        fallbackPoint: CGPoint?
+        fallbackPoint: CGPoint?,
+        axFallback: @MainActor (_ clickPoint: CGPoint, _ fallbackPoint: CGPoint?) -> String? = AccessibilityGrabber.grabSelectedTextFromCurrentProcess
     ) -> String? {
         if let textView = window?.firstResponder as? NSTextView,
+           isPointNearTextView(screenPoint, fallbackPoint: fallbackPoint, textView: textView),
            let directSelection = selectedText(from: textView)
         {
             return directSelection
         }
-        return AccessibilityGrabber.grabSelectedTextFromCurrentProcess(
-            near: screenPoint,
-            fallbackPoint: fallbackPoint
-        )
+        return axFallback(screenPoint, fallbackPoint)
     }
 
     private static func screenPoint(for event: NSEvent) -> CGPoint {
