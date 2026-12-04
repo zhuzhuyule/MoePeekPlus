@@ -497,9 +497,16 @@ final class TriggerIconController: NSObject {
         )
     }
 
-    /// Testing hook to simulate right-clicking the expanded radial wheel hub (short-click directly runs Smart Mode).
+    /// Testing hook to simulate short right-clicking the expanded radial wheel hub
+    /// (maps 1:1 to `executeLastSmartSectorClick()`).
     func triggerRadialHubRightShortClickForTesting() {
         handleRadialHubRightShortClick()
+    }
+
+    /// Testing hook to simulate clicking (left or right) the trailing Smart sector directly
+    /// (`radialItems.last(where: \.isSmartSlot)`), executing the exact same path as hub short right-click.
+    func triggerLastSmartSectorClickForTesting() {
+        executeLastSmartSectorClick()
     }
 
     /// Testing hook to simulate long-pressing right-click on the expanded radial wheel hub / smart sector
@@ -793,8 +800,9 @@ final class TriggerIconController: NSObject {
         viewModel.externalWheelPressState = nil
     }
 
-    /// Resolves the first action executed immediately on a short right-click on the radial hub
-    /// (or collapsed ball), staying 1:1 aligned with `radialHubRightAction` and `radialMoreMenuResolution`:
+    /// Resolves the action executed immediately by the trailing Smart sector (`radialItems.last(where: \.isSmartSlot)`)
+    /// and by a short right-click on the radial hub (or collapsed ball), staying 1:1 aligned with
+    /// `radialHubRightAction` and `radialMoreMenuResolution`:
     /// 1. Contextual Smart Block `primary` (URL / file path / color / timestamp / math / FX / JSON / Base64 / JWT ...)
     /// 2. `SmartIntentRouter` previewed `smartIntentAction` (`.runSmartMode`)
     /// 3. First item in `smartResolution.moreItems` when neither `primary` nor `smartIntentAction` exists.
@@ -805,7 +813,11 @@ final class TriggerIconController: NSObject {
         resolution.primary ?? smartIntentAction ?? resolution.moreItems.first
     }
 
-    private func handleRadialHubRightShortClick() {
+    /// Canonical single-click execution function for the trailing Smart sector (`radialItems.last(where: \.isSmartSlot)`).
+    /// Shared 1:1 by:
+    /// - Left-click / right-click on the trailing Smart sector itself;
+    /// - Short right-click on the radial center hub (and collapsed ball) as a zero-swipe shortcut.
+    func executeLastSmartSectorClick() {
         if let firstAction = Self.radialRightShortClickAction(
             for: viewModel.smartResolution,
             smartIntentAction: viewModel.smartIntentAction
@@ -814,6 +826,10 @@ final class TriggerIconController: NSObject {
         } else {
             triggerSmartModeDirectly()
         }
+    }
+
+    private func handleRadialHubRightShortClick() {
+        executeLastSmartSectorClick()
     }
 
     private func handleRadialHubRightLongPress() {

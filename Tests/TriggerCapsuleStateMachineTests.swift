@@ -1262,11 +1262,22 @@ struct TriggerRadialWheelThemeTests {
         #expect(wheelView.pressState == .idle)
         #expect(clickedSectors == [7])
 
-        // 6. Right-click on outer ordinary sector is strictly ignored (never enters .holdingRightSmart);
-        //    right-click hold on hub -> drag outside wheel -> release = cancel (0 calls)
+        // 6. Right-click on outer ordinary sector fires that sector directly (with hold-to-drag cancel/re-enter),
+        //    never triggering hub smart shortcut; right-click hold on hub -> drag outside -> release = cancel (0 calls)
         wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .holdingSector(index: 2, inside: true))
+        wheelView.rightMouseDragged(with: try makeMouseEvent(type: .rightMouseDragged, windowPoint: outsidePt))
+        #expect(wheelView.pressState == .holdingSector(index: 2, inside: false))
+        wheelView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: outsidePt))
         #expect(wheelView.pressState == .idle)
+        #expect(clickedSectors == [7])
+        #expect(rightSmartClicks == 0)
+
+        wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .holdingSector(index: 2, inside: true))
         wheelView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: sector2Pt))
+        #expect(wheelView.pressState == .idle)
+        #expect(clickedSectors == [7, 2])
         #expect(rightSmartClicks == 0)
 
         wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt))
@@ -1278,7 +1289,7 @@ struct TriggerRadialWheelThemeTests {
         #expect(wheelView.pressState == .idle)
         #expect(rightSmartClicks == 0)
 
-        // 7. Right-click hold on hub -> release inside = fires Smart/More jump once
+        // 7. Right-click hold on hub -> release inside = fires Smart/More shortcut once
         wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt))
         #expect(wheelView.pressState == .holdingRightSmart(inside: true))
         wheelView.rightMouseUp(with: try makeMouseEvent(type: .rightMouseUp, windowPoint: hubPt))
@@ -1286,10 +1297,12 @@ struct TriggerRadialWheelThemeTests {
         #expect(rightSmartClicks == 1)
 
         // 8. Control + left-click on hub -> .holdingRightSmart -> drag outside -> return -> release = fires once;
-        //    Control + left-click on outer ordinary sector is strictly ignored
+        //    Control + left-click on outer ordinary sector fires that sector directly (never hub smart shortcut)
         wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: sector0Pt, modifiers: [.control]))
-        #expect(wheelView.pressState == .idle)
+        #expect(wheelView.pressState == .holdingSector(index: 0, inside: true))
         wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: sector0Pt, modifiers: [.control]))
+        #expect(wheelView.pressState == .idle)
+        #expect(clickedSectors == [7, 2, 0])
         #expect(rightSmartClicks == 1)
 
         wheelView.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, windowPoint: hubPt, modifiers: [.control]))
@@ -1311,7 +1324,7 @@ struct TriggerRadialWheelThemeTests {
         #expect(wheelView.pressState == .holdingSector(index: 2, inside: true))
         wheelView.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, windowPoint: sector2Pt))
         #expect(wheelView.pressState == .idle)
-        #expect(clickedSectors == [7, 2])
+        #expect(clickedSectors == [7, 2, 0, 2])
         #expect(rightSmartClicks == 2)
 
         wheelView.rightMouseDown(with: try makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt))
@@ -1337,7 +1350,7 @@ struct TriggerRadialWheelThemeTests {
         #expect(wheelView.pressState == .idle)
         await Task.yield()
         #expect(centerLeftClicks == 1)
-        #expect(clickedSectors == [7, 2])
+        #expect(clickedSectors == [7, 2, 0, 2])
         #expect(rightSmartClicks == 3)
         #expect(pressHistory.last == .idle)
     }
@@ -3317,8 +3330,10 @@ struct InteractiveUpgradeTests {
 
         var shortClicks = 0
         var longPresses = 0
+        var clickedSectors: [Int] = []
         wheelView.onRightSmartShortClick = { shortClicks += 1 }
         wheelView.onRightSmartLongPress = { longPresses += 1 }
+        wheelView.onSectorClick = { clickedSectors.append($0) }
 
         let localCenter = CGPoint(x: visualSize.width / 2, y: visualSize.height / 2)
         let hubPt = wheelView.convert(localCenter, to: nil)
@@ -3331,6 +3346,7 @@ struct InteractiveUpgradeTests {
             RadialSectorGeometry.labelPoint(center: localCenter, midDegrees: sectors[7].midDegrees, radius: midR),
             to: nil
         )
+        let outsidePt = wheelView.convert(CGPoint(x: 2, y: 2), to: nil)
 
         // Center hub short right-click -> shortClicks == 1, longPresses == 0
         wheelView.rightMouseDown(with: try Self.makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt, window: window))
@@ -3347,29 +3363,36 @@ struct InteractiveUpgradeTests {
         #expect(shortClicks == 1)
         #expect(longPresses == 1)
 
-        // Outer ordinary sector right-click & Control+Left -> completely ignored
+        // Outer ordinary sector: left-click, right-click, and Control+Left ALL directly fire sector 0 (with drag-out cancel)
+        wheelView.mouseDown(with: try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: ordinarySectorPt, window: window))
+        #expect(wheelView.pressState == .holdingSector(index: 0, inside: true))
+        wheelView.mouseUp(with: try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: ordinarySectorPt, window: window))
         wheelView.rightMouseDown(with: try Self.makeMouseEvent(type: .rightMouseDown, windowPoint: ordinarySectorPt, window: window))
-        #expect(wheelView.pressState == .idle)
+        #expect(wheelView.pressState == .holdingSector(index: 0, inside: true))
+        wheelView.rightMouseDragged(with: try Self.makeMouseEvent(type: .rightMouseDragged, windowPoint: outsidePt, window: window))
+        #expect(wheelView.pressState == .holdingSector(index: 0, inside: false))
+        wheelView.rightMouseDragged(with: try Self.makeMouseEvent(type: .rightMouseDragged, windowPoint: ordinarySectorPt, window: window))
+        #expect(wheelView.pressState == .holdingSector(index: 0, inside: true))
         wheelView.rightMouseUp(with: try Self.makeMouseEvent(type: .rightMouseUp, windowPoint: ordinarySectorPt, window: window))
         wheelView.mouseDown(with: try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: ordinarySectorPt, window: window, modifiers: [.control]))
-        #expect(wheelView.pressState == .idle)
+        #expect(wheelView.pressState == .holdingSector(index: 0, inside: true))
         wheelView.mouseUp(with: try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: ordinarySectorPt, window: window, modifiers: [.control]))
+        #expect(clickedSectors == [0, 0, 0])
         #expect(shortClicks == 1)
         #expect(longPresses == 1)
 
-        // Smart sector short right-click does NOT fire Smart Mode directly; long right-press opens SmartMoreMenu
+        // Trailing Smart sector (index 7): BOTH left-click and right-click directly fire sector 7 (hover still opens menu)
+        wheelView.mouseMoved(with: try Self.makeMouseEvent(type: .mouseMoved, windowPoint: smartSectorPt, window: window))
+        #expect(wheelView.hoveredHit == .sector(7))
+        wheelView.mouseDown(with: try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: smartSectorPt, window: window))
+        #expect(wheelView.pressState == .holdingSector(index: 7, inside: true))
+        wheelView.mouseUp(with: try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: smartSectorPt, window: window))
         wheelView.rightMouseDown(with: try Self.makeMouseEvent(type: .rightMouseDown, windowPoint: smartSectorPt, window: window))
-        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        #expect(wheelView.pressState == .holdingSector(index: 7, inside: true))
         wheelView.rightMouseUp(with: try Self.makeMouseEvent(type: .rightMouseUp, windowPoint: smartSectorPt, window: window))
+        #expect(clickedSectors == [0, 0, 0, 7, 7])
         #expect(shortClicks == 1)
         #expect(longPresses == 1)
-
-        wheelView.rightMouseDown(with: try Self.makeMouseEvent(type: .rightMouseDown, windowPoint: smartSectorPt, window: window))
-        try await Task.sleep(for: .milliseconds(90))
-        #expect(longPresses == 2)
-        wheelView.rightMouseUp(with: try Self.makeMouseEvent(type: .rightMouseUp, windowPoint: smartSectorPt, window: window))
-        #expect(shortClicks == 1)
-        #expect(longPresses == 2)
 
         // 2. Collapsed ball controller: short right-click (< 0.28s) directly fires onSmartModeRequested
         //    even when moreItems is non-empty; long-press (>= 0.28s) opens SmartMoreMenuView instead.
@@ -3525,7 +3548,30 @@ struct InteractiveUpgradeTests {
             "https://example.com/menu",
         ])
 
-        // 8. Pure priority contract: radialRightShortClickAction matches radialMoreMenuResolution #1
+        // 8. Trailing Smart sector direct click matches center hub short right-click 1:1 (shared executeLastSmartSectorClick)
+        controller.show(text: "https://example.com/smart-sector", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        #expect(controller.viewModel.radialItems.last?.isSmartSlot == true)
+        controller.triggerLastSmartSectorClickForTesting()
+        #expect(openedURLs.map(\.absoluteString) == [
+            "https://example.com/docs",
+            "https://example.com/guide",
+            "https://example.com/menu",
+            "https://example.com/smart-sector",
+        ])
+        #expect(directActions.count == 1)
+        #expect(primaryClickTexts.isEmpty)
+        #expect(legacyTranslateTexts.isEmpty)
+
+        // Plain text on trailing Smart sector direct click also runs Smart Mode directly (never toggles menu or translates directly)
+        controller.show(text: "什么是零拷贝技术？", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        controller.triggerLastSmartSectorClickForTesting()
+        #expect(smartModeTexts == ["什么是零拷贝技术？", "什么是零拷贝技术？"])
+        #expect(controller.viewModel.isMoreMenuOpen == false)
+        #expect(directActions.count == 1)
+
+        // 9. Pure priority contract: radialRightShortClickAction matches radialMoreMenuResolution #1
         let urlResolution = SmartTrailingResolver.resolve(for: "https://example.com/docs")
         let urlIntent = SmartTrailingResolver.smartModeAction(for: "https://example.com/docs")
         #expect(SmartIntentRouter.route(text: "https://example.com/docs", source: .selection).recommendedSlot == .translate)

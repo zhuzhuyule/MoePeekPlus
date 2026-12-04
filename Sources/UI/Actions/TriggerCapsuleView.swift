@@ -641,9 +641,9 @@ final class RadialWheelInteractiveNSView: NSView {
         case leftCenter
         case leftSector(Int)
         case leftControlSmartCenter
-        case leftControlSmartSector(Int)
+        case leftControlSector(Int)
         case rightSmartCenter
-        case rightSmartSector(Int)
+        case rightSector(Int)
     }
 
     private var activeTrackKind: ActiveTrackKind?
@@ -762,7 +762,7 @@ final class RadialWheelInteractiveNSView: NSView {
         rightLongPressTimer = nil
         guard !didTriggerRightLongPress else { return }
         switch activeTrackKind {
-        case .rightSmartCenter, .rightSmartSector, .leftControlSmartCenter, .leftControlSmartSector:
+        case .rightSmartCenter, .leftControlSmartCenter:
             guard pressState == .holdingRightSmart(inside: true) else { return }
             didTriggerRightLongPress = true
             updatePressState(.idle)
@@ -816,13 +816,11 @@ final class RadialWheelInteractiveNSView: NSView {
                 activeTrackKind = .leftControlSmartCenter
                 updatePressState(.holdingRightSmart(inside: true))
                 startRightLongPressTimer()
-            case let .sector(index) where smartSectorIndices.contains(index):
-                didTriggerRightLongPress = false
-                activeTrackKind = .leftControlSmartSector(index)
-                updatePressState(.holdingRightSmart(inside: true))
-                startRightLongPressTimer()
-            case .sector, .outside:
-                // Outer non-smart sectors strictly ignore Control+Left (never route to Smart Mode).
+            case let .sector(index):
+                // All non-center sectors respond identically on left / right / Control+left click with hold-to-drag preview.
+                activeTrackKind = .leftControlSector(index)
+                updatePressState(.holdingSector(index: index, inside: true))
+            case .outside:
                 break
             }
             return
@@ -847,7 +845,7 @@ final class RadialWheelInteractiveNSView: NSView {
         switch activeTrackKind {
         case .leftCenter:
             updatePressState(.holdingCenterLeft(inside: hit == .centerHub))
-        case let .leftSector(index):
+        case let .leftSector(index), let .leftControlSector(index):
             updatePressState(.holdingSector(index: index, inside: hit == .sector(index)))
         case .leftControlSmartCenter:
             guard !didTriggerRightLongPress else { return }
@@ -859,17 +857,7 @@ final class RadialWheelInteractiveNSView: NSView {
             } else if !wasInside {
                 startRightLongPressTimer()
             }
-        case let .leftControlSmartSector(index):
-            guard !didTriggerRightLongPress else { return }
-            let wasInside = (pressState == .holdingRightSmart(inside: true))
-            let isInside = (hit == .sector(index))
-            updatePressState(.holdingRightSmart(inside: isInside))
-            if !isInside {
-                cancelRightLongPressTimer()
-            } else if !wasInside {
-                startRightLongPressTimer()
-            }
-        case .rightSmartCenter, .rightSmartSector:
+        case .rightSmartCenter, .rightSector:
             break
         }
     }
@@ -877,7 +865,7 @@ final class RadialWheelInteractiveNSView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard let activeTrackKind else { return }
         switch activeTrackKind {
-        case .rightSmartCenter, .rightSmartSector:
+        case .rightSmartCenter, .rightSector:
             return
         default:
             break
@@ -897,7 +885,7 @@ final class RadialWheelInteractiveNSView: NSView {
             if hit == .centerHub {
                 onCenterLeftClick?()
             }
-        case let .leftSector(index):
+        case let .leftSector(index), let .leftControlSector(index):
             if hit == .sector(index) {
                 onSectorClick?(index)
             }
@@ -905,10 +893,7 @@ final class RadialWheelInteractiveNSView: NSView {
             if !triggeredLongPress, hit == .centerHub {
                 (onRightSmartShortClick ?? onRightSmartClick)?()
             }
-        case .leftControlSmartSector:
-            // Smart/More sector opens SmartMoreMenuView on long-press (>= 0.28s); short right/Ctrl+Left does not fire Smart Mode directly.
-            break
-        case .rightSmartCenter, .rightSmartSector:
+        case .rightSmartCenter, .rightSector:
             break
         }
     }
@@ -924,44 +909,42 @@ final class RadialWheelInteractiveNSView: NSView {
             activeTrackKind = .rightSmartCenter
             updatePressState(.holdingRightSmart(inside: true))
             startRightLongPressTimer()
-        case let .sector(index) where smartSectorIndices.contains(index):
-            didTriggerRightLongPress = false
-            activeTrackKind = .rightSmartSector(index)
-            updatePressState(.holdingRightSmart(inside: true))
-            startRightLongPressTimer()
-        case .sector, .outside:
-            // Outer non-smart sectors strictly ignore right-click (never enter .rightSmart or trigger Smart Mode).
+        case let .sector(index):
+            // Every non-center sector (including the trailing Smart sector) fires directly on right-click,
+            // preserving hold-to-drag cancel/re-enter semantics identical to left-click.
+            activeTrackKind = .rightSector(index)
+            updatePressState(.holdingSector(index: index, inside: true))
+        case .outside:
             return
         }
     }
 
     override func rightMouseDragged(with event: NSEvent) {
         guard let activeTrackKind else { return }
-        guard !didTriggerRightLongPress else { return }
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
-        let isInside: Bool
         switch activeTrackKind {
         case .rightSmartCenter:
-            isInside = (hit == .centerHub)
-        case let .rightSmartSector(index):
-            isInside = (hit == .sector(index))
+            guard !didTriggerRightLongPress else { return }
+            let isInside = (hit == .centerHub)
+            let wasInside = (pressState == .holdingRightSmart(inside: true))
+            updatePressState(.holdingRightSmart(inside: isInside))
+            if !isInside {
+                cancelRightLongPressTimer()
+            } else if !wasInside {
+                startRightLongPressTimer()
+            }
+        case let .rightSector(index):
+            updatePressState(.holdingSector(index: index, inside: hit == .sector(index)))
         default:
             return
-        }
-        let wasInside = (pressState == .holdingRightSmart(inside: true))
-        updatePressState(.holdingRightSmart(inside: isInside))
-        if !isInside {
-            cancelRightLongPressTimer()
-        } else if !wasInside {
-            startRightLongPressTimer()
         }
     }
 
     override func rightMouseUp(with event: NSEvent) {
         guard let activeTrackKind else { return }
         switch activeTrackKind {
-        case .rightSmartCenter, .rightSmartSector:
+        case .rightSmartCenter, .rightSector:
             break
         default:
             return
@@ -976,8 +959,17 @@ final class RadialWheelInteractiveNSView: NSView {
         updatePressState(.idle)
         updateHoveredHit(hit)
 
-        if case .rightSmartCenter = activeTrackKind, !triggeredLongPress, hit == .centerHub {
-            (onRightSmartShortClick ?? onRightSmartClick)?()
+        switch activeTrackKind {
+        case .rightSmartCenter:
+            if !triggeredLongPress, hit == .centerHub {
+                (onRightSmartShortClick ?? onRightSmartClick)?()
+            }
+        case let .rightSector(index):
+            if hit == .sector(index) {
+                onSectorClick?(index)
+            }
+        default:
+            break
         }
     }
 }
@@ -2376,13 +2368,13 @@ struct TriggerCapsuleView: View {
             case .searchInBrowser:
                 onSearchInBrowser()
             }
-        case let .smartSlot(primary, moreCount):
-            if let primary {
-                onSmartAction(primary)
-            } else if moreCount > 0 {
-                onToggleMoreMenu()
-            } else if let onHubRightShortClick {
+        case let .smartSlot(primary, _):
+            // Both left-click and right-click on the trailing Smart sector execute the exact same action function
+            // as a short right-click on the center hub (hovering the sector already opens SmartMoreMenuView).
+            if let onHubRightShortClick {
                 onHubRightShortClick()
+            } else if let primary {
+                onSmartAction(primary)
             } else {
                 onToggleMoreMenu()
             }
