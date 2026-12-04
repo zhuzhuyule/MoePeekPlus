@@ -4,8 +4,18 @@ import SwiftUI
 import Testing
 @testable import MoePeekPlus
 
+private final class UnconstrainedOffscreenWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
 @Suite("SettingsWindowSizing & Adaptive Persistence", .serialized)
 struct SettingsWindowSizingTests {
+    @MainActor
+    private static func pumpMainRunLoop(for duration: TimeInterval) {
+        _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(duration))
+    }
     private let standardScreen = NSRect(x: 0, y: 40, width: 1512, height: 900)
     private let compact13InchScreen = NSRect(x: 0, y: 50, width: 1280, height: 700)
     private let ultraSmallScreen = NSRect(x: 0, y: 20, width: 680, height: 500)
@@ -225,7 +235,7 @@ struct SettingsWindowSizingTests {
         hostingView.sizingOptions = []
 
         let targetSize = NSSize(width: 1209, height: 945)
-        let window = NSWindow(
+        let window = UnconstrainedOffscreenWindow(
             contentRect: NSRect(x: 100, y: 100, width: targetSize.width, height: targetSize.height),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -255,12 +265,12 @@ struct SettingsWindowSizingTests {
 
         // Allow onAppear + async system font family load to settle.
         for _ in 0..<5 {
-            _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.015))
+            Self.pumpMainRunLoop(for: 0.015)
             window.layoutIfNeeded()
         }
         try? await Task.sleep(for: .milliseconds(120))
         for _ in 0..<4 {
-            _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.015))
+            Self.pumpMainRunLoop(for: 0.015)
             window.layoutIfNeeded()
         }
 
@@ -279,7 +289,7 @@ struct SettingsWindowSizingTests {
                 scrollView.reflectScrolledClipView(scrollView.contentView)
                 window.layoutIfNeeded()
                 CATransaction.flush()
-                _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+                Self.pumpMainRunLoop(for: 0.01)
 
                 let currentPopups = Set(collectViews(in: hostingView, type: NSPopUpButton.self).map(ObjectIdentifier.init))
                 let currentSliders = Set(collectViews(in: hostingView, type: NSSlider.self).map(ObjectIdentifier.init))
@@ -292,7 +302,7 @@ struct SettingsWindowSizingTests {
         let convergenceStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<6 {
             Defaults[.renderMarkdownResults].toggle()
-            _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            Self.pumpMainRunLoop(for: 0.01)
             window.layoutIfNeeded()
             CATransaction.flush()
         }
@@ -415,7 +425,7 @@ struct SettingsWindowSizingTests {
         }
 
         for _ in 0..<5 {
-            _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            Self.pumpMainRunLoop(for: 0.01)
             window.layoutIfNeeded()
         }
         #expect(Defaults[.favoriteTargetLanguages] == validFavorites)
@@ -428,7 +438,7 @@ struct SettingsWindowSizingTests {
         let repairHost = NSHostingView(rootView: TargetLanguageSettingsView())
         window.contentView = repairHost
         for _ in 0..<5 {
-            _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            Self.pumpMainRunLoop(for: 0.01)
             window.layoutIfNeeded()
         }
         #expect(Defaults[.favoriteTargetLanguages] == SupportedLanguages.defaultTargetCodes)
@@ -456,7 +466,7 @@ struct SettingsWindowSizingTests {
         hostingView.sizingOptions = []
 
         let targetSize = NSSize(width: 1209, height: 945)
-        let window = NSWindow(
+        let window = UnconstrainedOffscreenWindow(
             contentRect: NSRect(x: 100, y: 100, width: targetSize.width, height: targetSize.height),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -477,7 +487,7 @@ struct SettingsWindowSizingTests {
         for tab in SettingsTab.allCases {
             Defaults[.selectedSettingsTab] = tab
             for _ in 0..<3 {
-                _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+                Self.pumpMainRunLoop(for: 0.01)
                 window.layoutIfNeeded()
                 CATransaction.flush()
             }

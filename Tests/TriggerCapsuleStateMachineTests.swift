@@ -3259,7 +3259,9 @@ struct InteractiveUpgradeTests {
         let coordinator = TranslationCoordinator(
             permissionManager: GrantedPermissionStub(),
             registry: TranslationProviderRegistry(providers: []),
-            resolveSmart: { .selection(.plain(chinesePhrase)) }
+            resolveSmart: { .selection(.plain(chinesePhrase)) },
+            frontmostBundleIDProvider: { "com.apple.TextEdit" },
+            isCurrentAppActiveProvider: { false }
         )
 
         var primaryClicks: [String] = []
