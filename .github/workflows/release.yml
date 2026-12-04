@@ -20,13 +20,73 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Select Xcode (Swift >= 6.2)
+        run: |
+          set -euo pipefail
+
+          extract_swift_version() {
+            printf '%s\n' "$1" | sed -nE 's/.*Swift version ([0-9]+)\.([0-9]+).*/\1 \2/p' | head -n 1
+          }
+
+          swift_meets_min() {
+            local major="${1:-0}"
+            local minor="${2:-0}"
+            (( major > 6 || (major == 6 && minor >= 2) ))
+          }
+
+          CURRENT_SWIFT_OUT="$(swift --version 2>/dev/null || true)"
+          read -r CUR_MAJOR CUR_MINOR <<< "$(extract_swift_version "$CURRENT_SWIFT_OUT")" || true
+          CUR_MAJOR="${CUR_MAJOR:-0}"
+          CUR_MINOR="${CUR_MINOR:-0}"
+
+          if ! swift_meets_min "$CUR_MAJOR" "$CUR_MINOR"; then
+            echo "Current Swift version (${CUR_MAJOR}.${CUR_MINOR}) is below 6.2; searching /Applications/Xcode*.app..."
+            shopt -s nullglob
+            CANDIDATES=()
+            for app in /Applications/Xcode*.app; do
+              [[ -d "$app/Contents/Developer" ]] || continue
+              ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo '0')"
+              CANDIDATES+=("${ver}"$'\t'"${app}")
+            done
+
+            if (( ${#CANDIDATES[@]} > 0 )); then
+              while IFS=$'\t' read -r _ver app; do
+                cand_out="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun swift --version 2>/dev/null || true)"
+                read -r cand_major cand_minor <<< "$(extract_swift_version "$cand_out")" || true
+                cand_major="${cand_major:-0}"
+                cand_minor="${cand_minor:-0}"
+                if swift_meets_min "$cand_major" "$cand_minor"; then
+                  echo "Switching active Xcode to $app (Xcode ${_ver}, Swift ${cand_major}.${cand_minor})"
+                  sudo xcode-select -s "$app/Contents/Developer"
+                  break
+                fi
+              done < <(printf '%s\n' "${CANDIDATES[@]}" | sort -t$'\t' -k1,1Vr)
+            fi
+          fi
+
+          echo "=== Active Xcode & Swift Toolchain ==="
+          xcode-select -p
+          xcodebuild -version
+          FINAL_SWIFT_OUT="$(swift --version)"
+          printf '%s\n' "$FINAL_SWIFT_OUT"
+
+          read -r FINAL_MAJOR FINAL_MINOR <<< "$(extract_swift_version "$FINAL_SWIFT_OUT")" || true
+          FINAL_MAJOR="${FINAL_MAJOR:-0}"
+          FINAL_MINOR="${FINAL_MINOR:-0}"
+          if ! swift_meets_min "$FINAL_MAJOR" "$FINAL_MINOR"; then
+            echo "::error::Swift >= 6.2 is required, but active Swift is ${FINAL_MAJOR}.${FINAL_MINOR}."
+            echo "Installed Xcode bundles in /Applications:"
+            ls -ld /Applications/Xcode*.app 2>/dev/null || echo "  (none found)"
+            exit 1
+          fi
 
       - name: Install Tuist via mise
         uses: jdx/mise-action@v2
