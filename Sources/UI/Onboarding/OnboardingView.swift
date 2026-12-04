@@ -292,7 +292,7 @@ struct OnboardingView: View {
                 .font(.title3.bold())
                 .foregroundStyle(LightThemeTokens.textPrimary)
 
-            Text("已默认开启「B站免费翻译（Index-Translate）」，可随时勾选 Google / Bing / Youdao / Apple 作为兜底引擎。")
+            Text("已默认开启「B站翻译」，可随时勾选 Google / Bing / Youdao / Apple 作为兜底引擎。")
                 .font(.caption)
                 .foregroundStyle(LightThemeTokens.textSecondary)
                 .multilineTextAlignment(.center)

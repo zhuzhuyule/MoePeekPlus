@@ -24,7 +24,6 @@ struct OpenAIConfigFields: View {
     @State private var showCustomAdvancedOptions = false
     @State private var customHeaderRows: [CustomHeaderDraftRow]
     @State private var customHeaderError: String?
-    @Default(.enabledProviders) private var enabledProviders
     private let metaService = ModelMetadataService.shared
 
     init(provider: OpenAICompatibleProvider, compact: Bool = false) {
@@ -287,10 +286,6 @@ struct OpenAIConfigFields: View {
     @ViewBuilder
     private var apiConfigurationSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if provider.isPublicFreeEndpoint, !compact {
-                publicFreeEndpointBanner
-            }
-
             if provider.isCustom, !compact {
                 HStack(spacing: 6) {
                     Text("协议兼容模式")
@@ -446,55 +441,6 @@ struct OpenAIConfigFields: View {
                 extraHeaders: provider.effectiveExtraHeaders
             )
         }
-    }
-
-    private var publicFreeEndpointBanner: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "info.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(LightThemeTokens.fallbackBannerText)
-                Text("公开免费端点")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(LightThemeTokens.fallbackBannerText)
-                Text("免费")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(LightThemeTokens.localBadgeText)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(LightThemeTokens.localBadgeBackground, in: Capsule())
-                Spacer()
-                if enabledProviders.contains(provider.id) {
-                    Button {
-                        provider.disableAndFallbackIfEmpty(fallbackProviderID: "google")
-                    } label: {
-                        Text("一键禁用并回退")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(LightThemeTokens.errorText)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(LightThemeTokens.cardBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(String(localized: "从已启用列表移出并回退至 Google / Bing / Youdao / Apple"))
-                }
-            }
-
-            Text("内置 B站公开翻译接口（默认占位 Key 为 abc），翻译文本将发送至该公网 HTTPS 端点；可随时清空 Key、更换自定义 Key 或一键禁用回退至 Google / Bing / Youdao / Apple。")
-                .font(.system(size: 11))
-                .foregroundStyle(LightThemeTokens.fallbackBannerText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .background(LightThemeTokens.fallbackBannerBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(LightThemeTokens.fallbackBannerBorder, lineWidth: 1)
-        )
     }
 
     private var customHeadersDisclosureSection: some View {

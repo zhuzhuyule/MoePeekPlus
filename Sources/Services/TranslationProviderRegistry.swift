@@ -179,7 +179,7 @@ final class TranslationProviderRegistry {
             // Free Translation
             OpenAICompatibleProvider(
                 id: "bilibili-index-translate",
-                displayName: "B站免费翻译（Index-Translate）",
+                displayName: "B站翻译",
                 iconSystemName: "character.book.closed",
                 iconAssetName: nil,
                 category: .freeTranslation,

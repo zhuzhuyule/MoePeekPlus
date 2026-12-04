@@ -36,7 +36,7 @@ struct Batch2ProvidersAndHeaderSecurityTests {
         Defaults[provider.baseURLKey] = provider.baseURLKey.defaultValue
         Defaults[provider.modelKey] = provider.modelKey.defaultValue
 
-        #expect(provider.displayName == "B站免费翻译（Index-Translate）")
+        #expect(provider.displayName == "B站翻译")
         #expect(provider.category == .freeTranslation)
         #expect(provider.baseURLKey.defaultValue == "https://index-translate.bilibili.com/v1")
         #expect(provider.modelKey.defaultValue == "Index-Translate-35B-A3B")
