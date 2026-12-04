@@ -2,6 +2,8 @@
 
 # MoePeekPlus
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/E1V62BT4K7)
+
 **Native macOS AI Selection, Multi-Lens Explanation & Offline/Custom-Gateway OCR Workbench**
 
 [简体中文](README_zh.md) · [Releases](https://github.com/zhuzhuyule/MoePeekPlus/releases) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/zhuzhuyule/MoePeekPlus/issues)
