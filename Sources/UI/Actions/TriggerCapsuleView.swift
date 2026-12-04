@@ -2381,8 +2381,10 @@ struct TriggerCapsuleView: View {
                 onSmartAction(primary)
             } else if moreCount > 0 {
                 onToggleMoreMenu()
+            } else if let onHubRightShortClick {
+                onHubRightShortClick()
             } else {
-                onPrimaryClick()
+                onToggleMoreMenu()
             }
         }
     }

@@ -793,8 +793,27 @@ final class TriggerIconController: NSObject {
         viewModel.externalWheelPressState = nil
     }
 
+    /// Resolves the first action executed immediately on a short right-click on the radial hub
+    /// (or collapsed ball), staying 1:1 aligned with `radialHubRightAction` and `radialMoreMenuResolution`:
+    /// 1. Contextual Smart Block `primary` (URL / file path / color / timestamp / math / FX / JSON / Base64 / JWT ...)
+    /// 2. `SmartIntentRouter` previewed `smartIntentAction` (`.runSmartMode`)
+    /// 3. First item in `smartResolution.moreItems` when neither `primary` nor `smartIntentAction` exists.
+    static func radialRightShortClickAction(
+        for resolution: SmartTrailingResolution,
+        smartIntentAction: SmartTrailingAction? = nil
+    ) -> SmartTrailingAction? {
+        resolution.primary ?? smartIntentAction ?? resolution.moreItems.first
+    }
+
     private func handleRadialHubRightShortClick() {
-        triggerSmartModeDirectly()
+        if let firstAction = Self.radialRightShortClickAction(
+            for: viewModel.smartResolution,
+            smartIntentAction: viewModel.smartIntentAction
+        ) {
+            executeSmartAction(firstAction)
+        } else {
+            triggerSmartModeDirectly()
+        }
     }
 
     private func handleRadialHubRightLongPress() {

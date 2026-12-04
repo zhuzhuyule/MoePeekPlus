@@ -3404,6 +3404,143 @@ struct InteractiveUpgradeTests {
         #expect(controller.viewModel.isMoreMenuOpen == true)
         #expect(directSmartTexts.count == 1)
     }
+
+    @Test func radialHubShortRightClickExecutesSmartBlockPrimaryInsteadOfTranslate() async throws {
+        let uniquePB = NSPasteboard.withUniqueName()
+        defer { uniquePB.releaseGlobally() }
+
+        var openedURLs: [URL] = []
+        var codecCalls: [(String, CodecWorkbenchMode?, Bool)] = []
+        var toastMessages: [String] = []
+        var directActions: [(PopupActionSlot, String)] = []
+        var primaryClickTexts: [String] = []
+        var legacyTranslateTexts: [String] = []
+        var smartModeTexts: [String] = []
+
+        let controller = TriggerIconController(
+            pasteboard: uniquePB,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            smartCapsuleConfigProvider: { .default },
+            visualThemeProvider: { .radialWheel },
+            radialShowLabelsProvider: { true },
+            rightLongPressThreshold: 0.05,
+            urlOpener: { url in
+                openedURLs.append(url)
+                return true
+            },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+
+        controller.onActionRequested = { slot, text in directActions.append((slot, text)) }
+        controller.onPrimaryClickRequested = { primaryClickTexts.append($0) }
+        controller.onTranslateRequested = { legacyTranslateTexts.append($0) }
+        controller.onSmartModeRequested = { smartModeTexts.append($0) }
+        controller.onSmartToast = { toastMessages.append($0) }
+        controller.onCodecWorkbenchRequested = { text, mode, isAuto in
+            codecCalls.append((text, mode, isAuto))
+        }
+
+        // 1. Hub left-click -> direct Translate (.actionClicked(.translate))
+        controller.show(text: "https://example.com/docs", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        controller.triggerRadialHubLeftClickForTesting()
+        #expect(directActions.count == 1)
+        #expect(directActions.first?.0 == .translate)
+        #expect(openedURLs.isEmpty)
+        #expect(smartModeTexts.isEmpty)
+
+        // 2. Hub short right-click on URL -> executes Smart Block primary (.openURL) directly, NEVER translate / smartMode
+        controller.show(text: "https://example.com/docs", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        #expect(controller.viewModel.smartResolution.primary?.title == "打开链接")
+        controller.triggerRadialHubRightShortClickForTesting()
+        #expect(openedURLs.map(\.absoluteString) == ["https://example.com/docs"])
+        #expect(directActions.count == 1)
+        #expect(primaryClickTexts.isEmpty)
+        #expect(legacyTranslateTexts.isEmpty)
+        #expect(smartModeTexts.isEmpty)
+        #expect(controller.viewModel.isMoreMenuOpen == false)
+
+        // 3. Hub short right-click on JSON -> executes Smart Block primary (.openCodecWorkbench), NEVER translate
+        let jsonSample = #"{"status":"ok","code":200}"#
+        controller.show(text: jsonSample, near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        controller.triggerRadialHubRightShortClickForTesting()
+        #expect(codecCalls.count == 1)
+        #expect(codecCalls.first?.0 == jsonSample)
+        #expect(codecCalls.first?.1 == .jsonPretty)
+        #expect(codecCalls.first?.2 == true)
+        #expect(directActions.count == 1)
+        #expect(primaryClickTexts.isEmpty)
+        #expect(legacyTranslateTexts.isEmpty)
+        #expect(smartModeTexts.isEmpty)
+
+        // 4. Hub short right-click on HEX color -> copies color & fires toast directly, NEVER translate
+        controller.show(text: "#2563EB", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        controller.triggerRadialHubRightShortClickForTesting()
+        #expect(toastMessages.count == 1)
+        #expect(uniquePB.string(forType: .string) == "#2563EB")
+        #expect(directActions.count == 1)
+        #expect(primaryClickTexts.isEmpty)
+        #expect(legacyTranslateTexts.isEmpty)
+        #expect(smartModeTexts.isEmpty)
+
+        // 5. Collapsed ball short right-click on URL -> executes Smart Block primary (.openURL) directly
+        controller.show(text: "https://example.com/guide", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerCollapsedRightSmartPressStartForTesting(isControlLeft: false)
+        let frame = try #require(controller.testingPanelFrame)
+        controller.triggerCollapsedRightSmartReleaseForTesting(at: NSPoint(x: frame.midX, y: frame.midY))
+        #expect(openedURLs.map(\.absoluteString) == ["https://example.com/docs", "https://example.com/guide"])
+        #expect(controller.viewModel.isMoreMenuOpen == false)
+        #expect(smartModeTexts.isEmpty)
+        #expect(directActions.count == 1)
+
+        // 6. Plain text without micro-data primary -> routes to onSmartModeRequested (never direct translate callbacks)
+        controller.show(text: "什么是零拷贝技术？", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        #expect(controller.viewModel.smartResolution.primary == nil)
+        controller.triggerRadialHubRightShortClickForTesting()
+        #expect(smartModeTexts == ["什么是零拷贝技术？"])
+        #expect(directActions.count == 1)
+        #expect(primaryClickTexts.isEmpty)
+        #expect(legacyTranslateTexts.isEmpty)
+        #expect(controller.viewModel.isMoreMenuOpen == false)
+
+        // 7. Hub long right-press on URL -> still opens click-locked More menu with #1 = 打开链接 (no regression)
+        controller.show(text: "https://example.com/menu", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        controller.triggerRadialHubRightLongPressForTesting()
+        #expect(controller.viewModel.isMoreMenuOpen == true)
+        #expect(controller.testingMoreMenuVisible == true)
+        #expect(controller.testingMoreMenuItems.first?.title == "打开链接")
+        #expect(openedURLs.count == 2)
+        // Pressing Enter executes #1 (.openURL)
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 36))
+        #expect(openedURLs.map(\.absoluteString) == [
+            "https://example.com/docs",
+            "https://example.com/guide",
+            "https://example.com/menu",
+        ])
+
+        // 8. Pure priority contract: radialRightShortClickAction matches radialMoreMenuResolution #1
+        let urlResolution = SmartTrailingResolver.resolve(for: "https://example.com/docs")
+        let urlIntent = SmartTrailingResolver.smartModeAction(for: "https://example.com/docs")
+        #expect(SmartIntentRouter.route(text: "https://example.com/docs", source: .selection).recommendedSlot == .translate)
+        #expect(TriggerIconController.radialRightShortClickAction(for: urlResolution, smartIntentAction: urlIntent) == urlResolution.primary)
+        #expect(TriggerIconController.radialRightShortClickAction(for: urlResolution, smartIntentAction: urlIntent) == TriggerIconController.radialMoreMenuResolution(for: urlResolution, smartIntentAction: urlIntent).moreItems.first)
+
+        let plainResolution = SmartTrailingResolver.resolve(for: "什么是零拷贝技术？")
+        let plainIntent = SmartTrailingResolver.smartModeAction(for: "什么是零拷贝技术？")
+        #expect(plainResolution.primary == nil)
+        #expect(TriggerIconController.radialRightShortClickAction(for: plainResolution, smartIntentAction: plainIntent) == plainIntent)
+
+        // When both primary and smartIntentAction are nil, falls back to first moreItem (never translate)
+        #expect(TriggerIconController.radialRightShortClickAction(for: plainResolution, smartIntentAction: nil) == plainResolution.moreItems.first)
+        #expect(TriggerIconController.radialRightShortClickAction(for: .empty, smartIntentAction: nil) == nil)
+    }
 }
 
 private final class FakeSwiftUISecureFieldHostView: NSView {}
