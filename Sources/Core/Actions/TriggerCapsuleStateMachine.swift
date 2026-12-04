@@ -910,7 +910,10 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
                     .cancelAutoDismissTimer,
                     .startHoverExpandTimer(TriggerCapsuleMetrics.legacyHoverTriggerDelay),
                 ]
-            case .hidden, .hoveringPreExpand, .expanded, .leavingGrace:
+            case .leavingGrace:
+                state = .expanded
+                return [.cancelLeaveGraceTimer]
+            case .hidden, .hoveringPreExpand, .expanded:
                 return []
             }
 
@@ -918,7 +921,10 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
             switch state {
             case .collapsed:
                 return [.cancelAutoDismissTimer]
-            case .hidden, .hoveringPreExpand, .expanded, .leavingGrace:
+            case .leavingGrace:
+                state = .expanded
+                return [.cancelLeaveGraceTimer]
+            case .hidden, .hoveringPreExpand, .expanded:
                 return []
             }
         }
@@ -949,7 +955,10 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
                     .cancelHoverExpandTimer,
                     .startAutoDismissTimer(TriggerCapsuleMetrics.collapsedAutoDismissDelay),
                 ]
-            case .hidden, .collapsed, .expanded, .leavingGrace:
+            case .expanded:
+                state = .leavingGrace
+                return [.startLeaveGraceTimer(TriggerCapsuleMetrics.leaveGraceDelay)]
+            case .hidden, .collapsed, .leavingGrace:
                 return []
             }
 
@@ -957,7 +966,10 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
             switch state {
             case .collapsed:
                 return [.startAutoDismissTimer(TriggerCapsuleMetrics.collapsedAutoDismissDelay)]
-            case .hidden, .hoveringPreExpand, .expanded, .leavingGrace:
+            case .expanded:
+                state = .leavingGrace
+                return [.startLeaveGraceTimer(TriggerCapsuleMetrics.leaveGraceDelay)]
+            case .hidden, .hoveringPreExpand, .leavingGrace:
                 return []
             }
         }

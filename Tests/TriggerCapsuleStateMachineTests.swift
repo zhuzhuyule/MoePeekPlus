@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Defaults
 import Foundation
@@ -2725,4 +2726,582 @@ struct InteractiveUpgradeTests {
         #expect(!controller.testingIsTrackingCollapsedRightHold)
         #expect(controller.testingMoreMenuVisible == true)
     }
+
+    // MARK: - QA R1 Regression Tests (P0-1, P1-1..P1-3, P2-1..P2-5)
+
+    @Test func p0_1_secureTextControlsBlockLocalSelectionAndShortCircuitAXFallback() async throws {
+        let savedAutoDetect = Defaults[.isAutoDetectEnabled]
+        defer { Defaults[.isAutoDetectEnabled] = savedAutoDetect }
+        Defaults[.isAutoDetectEnabled] = true
+
+        // 1. Real NSSecureTextField & NSSecureTextView inside a Settings-like window
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 420, height: 280),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let secureField = NSSecureTextField(frame: NSRect(x: 20, y: 200, width: 320, height: 28))
+        secureField.stringValue = "sk-proj-super-secret-api-key-9999"
+        let innerSecureChild = NSView(frame: NSRect(x: 4, y: 4, width: 100, height: 20))
+        secureField.addSubview(innerSecureChild)
+
+        let swiftUISecureBacking = FakeSwiftUISecureFieldHostView(frame: NSRect(x: 20, y: 140, width: 320, height: 28))
+        let flagSecureView = FakeIsSecureTextFieldFlagView(frame: NSRect(x: 20, y: 90, width: 320, height: 28))
+        let plainTextView = NSTextView(frame: NSRect(x: 20, y: 20, width: 320, height: 50))
+        plainTextView.string = "ordinary editable text"
+
+        window.contentView?.addSubview(secureField)
+        window.contentView?.addSubview(swiftUISecureBacking)
+        window.contentView?.addSubview(flagSecureView)
+        window.contentView?.addSubview(plainTextView)
+
+        #expect(secureField.cell?.accessibilitySubrole() == .secureTextField)
+
+        // AppDelegate.shouldIgnoreLocalSelection rejects direct hit, descendant hit, SwiftUI SecureField, and isSecureTextField flag
+        let secureFieldCenter = NSPoint(x: secureField.frame.midX, y: secureField.frame.midY)
+        let innerChildPoint = NSPoint(x: secureField.frame.minX + 12, y: secureField.frame.minY + 10)
+        let swiftUISecureCenter = NSPoint(x: swiftUISecureBacking.frame.midX, y: swiftUISecureBacking.frame.midY)
+        let flagSecureCenter = NSPoint(x: flagSecureView.frame.midX, y: flagSecureView.frame.midY)
+        let plainCenter = NSPoint(x: plainTextView.frame.midX, y: plainTextView.frame.midY)
+
+        #expect(AppDelegate.shouldIgnoreLocalSelection(in: window, locationInWindow: secureFieldCenter, ownsTriggerWindow: { _ in false }))
+        #expect(AppDelegate.shouldIgnoreLocalSelection(in: window, locationInWindow: innerChildPoint, ownsTriggerWindow: { _ in false }))
+        #expect(AppDelegate.shouldIgnoreLocalSelection(in: window, locationInWindow: swiftUISecureCenter, ownsTriggerWindow: { _ in false }))
+        #expect(AppDelegate.shouldIgnoreLocalSelection(in: window, locationInWindow: flagSecureCenter, ownsTriggerWindow: { _ in false }))
+        #expect(!AppDelegate.shouldIgnoreLocalSelection(in: window, locationInWindow: plainCenter, ownsTriggerWindow: { _ in false }))
+
+        // 2. Real AppKit NSSecureTextView (obtained via window.fieldEditor for NSSecureTextField)
+        //    & generic field-editor NSTextView with NSSecureTextField delegate
+        let secureTextView = try #require(window.fieldEditor(true, for: secureField) as? NSTextView)
+        #expect(NSStringFromClass(type(of: secureTextView)).contains("SecureTextView"))
+        secureTextView.string = "sk-ant-secret-key-0001"
+        secureTextView.setSelectedRange(NSRange(location: 0, length: secureTextView.string.count))
+        #expect(SelectionMonitor.selectedText(from: secureTextView) == nil)
+
+        let fieldEditor = NSTextView(frame: NSRect(x: 20, y: 200, width: 320, height: 28))
+        fieldEditor.isFieldEditor = true
+        fieldEditor.setValue(secureField, forKey: "delegate")
+        #expect((fieldEditor as NSText).delegate === secureField)
+        fieldEditor.string = "sk-field-editor-secret-0002"
+        fieldEditor.setSelectedRange(NSRange(location: 0, length: fieldEditor.string.count))
+        #expect(SelectionMonitor.selectedText(from: fieldEditor) == nil)
+
+        // 3. grabLocalSelectedText MUST short-circuit return nil and NEVER call axFallback
+        var axFallbackCalls = 0
+        let countingFallback: @MainActor (CGPoint, CGPoint?) -> String? = { _, _ in
+            axFallbackCalls += 1
+            return "leaked-from-ax"
+        }
+
+        // 3a. Hit on NSSecureTextField when firstResponder is NOT even set
+        let secureScreenPt = window.convertPoint(toScreen: secureFieldCenter)
+        let plainScreenPt = window.convertPoint(toScreen: plainCenter)
+        #expect(SelectionMonitor.grabLocalSelectedText(in: window, at: secureScreenPt, fallbackPoint: nil, axFallback: countingFallback) == nil)
+        #expect(SelectionMonitor.grabLocalSelectedText(in: window, at: plainScreenPt, fallbackPoint: secureScreenPt, axFallback: countingFallback) == nil)
+        #expect(axFallbackCalls == 0)
+
+        // 3b. Focus real NSSecureTextField -> AppKit installs NSSecureTextView as window.firstResponder -> short-circuit even if click point is elsewhere
+        #expect(window.makeFirstResponder(secureField))
+        #expect(SelectionMonitor.isSecureTextResponder(window.firstResponder))
+        #expect(AppDelegate.shouldIgnoreLocalSelection(in: window, locationInWindow: plainCenter, ownsTriggerWindow: { _ in false }))
+        #expect(SelectionMonitor.grabLocalSelectedText(in: window, at: plainScreenPt, fallbackPoint: nil, axFallback: countingFallback) == nil)
+        #expect(axFallbackCalls == 0)
+
+        // 3c. firstResponder is a generic field-editor NSTextView whose delegate is NSSecureTextField -> short-circuit
+        window.contentView?.addSubview(fieldEditor)
+        #expect(window.makeFirstResponder(fieldEditor))
+        #expect(AppDelegate.shouldIgnoreLocalSelection(in: window, locationInWindow: plainCenter, ownsTriggerWindow: { _ in false }))
+        #expect(SelectionMonitor.grabLocalSelectedText(in: window, at: plainScreenPt, fallbackPoint: nil, axFallback: countingFallback) == nil)
+        #expect(axFallbackCalls == 0)
+        fieldEditor.removeFromSuperview()
+
+        // 3d. SelectionMonitor local mouse down/up directly rejects secure field drag without firing callback
+        #expect(window.makeFirstResponder(nil))
+        let monitor = SelectionMonitor()
+        monitor.localSelectionSettleDelay = .zero
+        var delivered: [String] = []
+        monitor.onTextSelectedWithOrigin = { text, _, _ in delivered.append(text) }
+        monitor.localTextGrabber = { _, _, _ in "should-never-run" }
+        let downEvent = try Self.makeMouseEvent(
+            type: .leftMouseDown,
+            windowPoint: NSPoint(x: secureField.frame.minX + 5, y: secureField.frame.midY),
+            window: window
+        )
+        let upEvent = try Self.makeMouseEvent(
+            type: .leftMouseUp,
+            windowPoint: NSPoint(x: secureField.frame.maxX - 5, y: secureField.frame.midY),
+            window: window
+        )
+        monitor.handleLocalMouseDown(downEvent)
+        monitor.handleLocalMouseUp(upEvent)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(delivered.isEmpty)
+
+        // 4. AccessibilityGrabber kAXSecureTextFieldSubrole & parent-chain short-circuit
+        #expect(AccessibilityGrabber.isSecureAXAttributes(role: "AXTextField", subrole: kAXSecureTextFieldSubrole as String))
+        #expect(AccessibilityGrabber.isSecureAXAttributes(role: "AXSecureTextField", subrole: nil))
+        #expect(!AccessibilityGrabber.isSecureAXAttributes(role: "AXTextField", subrole: "AXSearchField"))
+
+        let outerParent = MockAXNode(role: "AXGroup", subrole: nil, selectedText: "outer public text", parent: nil)
+        let secureNode = MockAXNode(role: "AXTextField", subrole: kAXSecureTextFieldSubrole as String, selectedText: "sk-ax-secret", parent: outerParent)
+        let childLeaf = MockAXNode(role: "AXStaticText", subrole: nil, selectedText: "sk-leaf-secret", parent: secureNode)
+
+        var selectedTextReads = 0
+        let directSecureResult = AccessibilityGrabber.readSelectedTextInHierarchy(
+            startingAt: secureNode,
+            maxParentHops: 4,
+            roleOf: \.role,
+            subroleOf: \.subrole,
+            selectedTextOf: { node in
+                selectedTextReads += 1
+                return node.selectedText
+            },
+            parentOf: \.parent
+        )
+        #expect(directSecureResult == .blockedSecure)
+        #expect(selectedTextReads == 0)
+
+        let childOfSecureResult = AccessibilityGrabber.readSelectedTextInHierarchy(
+            startingAt: childLeaf,
+            maxParentHops: 4,
+            roleOf: \.role,
+            subroleOf: \.subrole,
+            selectedTextOf: { node in
+                selectedTextReads += 1
+                return node.selectedText
+            },
+            parentOf: \.parent
+        )
+        #expect(childOfSecureResult == .blockedSecure)
+        #expect(selectedTextReads == 0)
+
+        let normalNode = MockAXNode(role: "AXTextField", subrole: nil, selectedText: "safe text", parent: outerParent)
+        let normalResult = AccessibilityGrabber.readSelectedTextInHierarchy(
+            startingAt: normalNode,
+            maxParentHops: 4,
+            roleOf: \.role,
+            subroleOf: \.subrole,
+            selectedTextOf: \.selectedText,
+            parentOf: \.parent
+        )
+        #expect(normalResult == .text("safe text"))
+    }
+
+    @Test func p1_1_rightSmartHoldExpandHasLeaveGraceClosureInHoverAndClickModes() {
+        for mode in [TriggerActivationMode.hover, TriggerActivationMode.click] {
+            var sm = TriggerCapsuleStateMachine(mode: mode)
+            _ = sm.send(.show)
+            #expect(sm.state == .collapsed)
+
+            let expandEffects = sm.send(.rightSmartHoldExpand)
+            #expect(sm.state == .expanded)
+            #expect(expandEffects.contains(.expandWindow))
+
+            // Mouse exits while expanded -> must enter .leavingGrace and start leaveGraceTimer
+            let exitEffects = sm.send(.mouseExited)
+            #expect(sm.state == .leavingGrace)
+            #expect(exitEffects == [.startLeaveGraceTimer(TriggerCapsuleMetrics.leaveGraceDelay)])
+
+            // Mouse re-enters during leavingGrace -> must return to .expanded and cancel timer
+            let reenterEffects = sm.send(.mouseEntered)
+            #expect(sm.state == .expanded)
+            #expect(reenterEffects == [.cancelLeaveGraceTimer])
+
+            // Mouse exits again and leaveGraceTimer fires -> collapses cleanly back to .collapsed
+            _ = sm.send(.mouseExited)
+            #expect(sm.state == .leavingGrace)
+            let collapseEffects = sm.send(.leaveGraceFired)
+            #expect(sm.state == .collapsed)
+            #expect(collapseEffects.contains(.collapseWindow))
+            #expect(collapseEffects.contains(.startAutoDismissTimer(TriggerCapsuleMetrics.collapsedAutoDismissDelay)))
+
+            // Auto-dismiss fires -> cleanly returns to .hidden (no absorbing state)
+            let dismissEffects = sm.send(.autoDismissFired)
+            #expect(sm.state == .hidden)
+            #expect(dismissEffects.contains(.dismissWindow))
+        }
+    }
+
+    @Test func p1_2_expandedRadialWheelHoldPastLeaveGraceDoesNotCollapseAndRecoversOnReleaseOutside() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let controller = TriggerIconController(
+            pasteboard: pasteboard,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            smartCapsuleConfigProvider: { .default },
+            visualThemeProvider: { .radialWheel },
+            radialShowLabelsProvider: { true },
+            urlOpener: { _ in true },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+
+        controller.show(text: "serendipity", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        #expect(controller.viewModel.isExpanded == true)
+
+        let expandedFrame = try #require(controller.testingPanelFrame)
+        let insidePt = NSPoint(x: expandedFrame.midX, y: expandedFrame.midY)
+        let outsidePt = NSPoint(x: expandedFrame.maxX + 90, y: expandedFrame.maxY + 90)
+
+        // Start holding on expanded wheel, then drag outside and fire container mouseExited for > 0.35s
+        controller.triggerRadialWheelHoldingChangedForTesting(true)
+        #expect(controller.testingIsRadialWheelHolding == true)
+        controller.triggerContainerMouseExitedForTesting()
+        try await Task.sleep(for: .milliseconds(420))
+
+        // Must NOT collapse mid-hold
+        #expect(controller.viewModel.isExpanded == true)
+        #expect(controller.testingIsRadialWheelHolding == true)
+
+        // Releasing while pointer is inside keeps wheel expanded
+        controller.triggerRadialWheelHoldingChangedForTesting(false, pointerLocation: insidePt)
+        #expect(controller.testingIsRadialWheelHolding == false)
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(controller.viewModel.isExpanded == true)
+
+        // Hold again, drag outside, then release outside -> must synthesize .mouseExited and collapse after 0.35s
+        controller.triggerRadialWheelHoldingChangedForTesting(true)
+        controller.triggerContainerMouseExitedForTesting()
+        controller.triggerRadialWheelHoldingChangedForTesting(false, pointerLocation: outsidePt)
+        #expect(controller.testingIsRadialWheelHolding == false)
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(controller.viewModel.isExpanded == false)
+
+        // dismissSilently resets holding state unconditionally
+        controller.triggerExpandForTesting()
+        controller.triggerRadialWheelHoldingChangedForTesting(true)
+        #expect(controller.testingIsRadialWheelHolding == true)
+        controller.dismissSilently()
+        #expect(controller.testingIsRadialWheelHolding == false)
+    }
+
+    @Test func p1_3_recursiveSelectionDisablesCanReplaceSelectionForTargetedStyledAndCustomPrompts() {
+        let permissions = GrantedPermissionStub()
+        let coordinator = TranslationCoordinator(
+            permissionManager: permissions,
+            registry: TranslationProviderRegistry(providers: [])
+        )
+
+        var dismissCount = 0
+
+        // 1. Recursive targeted translation: canReplaceSelection == false and replaceSelectionInFrontmostApp refuses ⌘V
+        coordinator.triggerTargetedTranslation(
+            text: "Hello world",
+            targetLanguageCode: "ja",
+            allowReplaceSelection: false
+        )
+        #expect(coordinator.canReplaceSelection == false)
+        #expect(!coordinator.replaceSelectionInFrontmostApp(with: "こんにちは世界") { dismissCount += 1 })
+        #expect(dismissCount == 0)
+
+        // 2. Recursive styled explain (KISS / ELI5): canReplaceSelection == false
+        coordinator.triggerStyledExplain(
+            text: "Hello world",
+            style: .kiss,
+            allowReplaceSelection: false
+        )
+        #expect(coordinator.canReplaceSelection == false)
+        #expect(!coordinator.replaceSelectionInFrontmostApp(with: "解释结果") { dismissCount += 1 })
+        #expect(dismissCount == 0)
+
+        // 3. Recursive custom prompt action: canReplaceSelection == false
+        coordinator.triggerCustomPromptAction(
+            title: "润色",
+            instruction: "请润色以下文本",
+            text: "Hello world",
+            allowReplaceSelection: false
+        )
+        #expect(coordinator.canReplaceSelection == false)
+        #expect(!coordinator.replaceSelectionInFrontmostApp(with: "润色结果") { dismissCount += 1 })
+        #expect(dismissCount == 0)
+
+        // 4. External selection (default allowReplaceSelection == true) preserves canReplaceSelection == true
+        coordinator.triggerTargetedTranslation(text: "Hello world", targetLanguageCode: "ja")
+        #expect(coordinator.canReplaceSelection == true)
+
+        coordinator.triggerStyledExplain(text: "Hello world", style: .eli5)
+        #expect(coordinator.canReplaceSelection == true)
+
+        coordinator.triggerCustomPromptAction(title: "润色", instruction: "请润色", text: "Hello world")
+        #expect(coordinator.canReplaceSelection == true)
+    }
+
+    @Test func p2_1_smartSelectionFrontmostBundleIDOverrideAlignsLocalPreviewAndExecution() async {
+        let savedTarget = Defaults[.targetLanguage]
+        let savedUseAppContext = Defaults[.smartModeUseAppContext]
+        let savedThreshold = Defaults[.smartModeForeignThreshold]
+        defer {
+            Defaults[.targetLanguage] = savedTarget
+            Defaults[.smartModeUseAppContext] = savedUseAppContext
+            Defaults[.smartModeForeignThreshold] = savedThreshold
+        }
+        Defaults[.targetLanguage] = "zh-Hans"
+        Defaults[.smartModeUseAppContext] = true
+        Defaults[.smartModeForeignThreshold] = 0.80
+
+        let technicalIdentifier = "NSWorkspace.shared.frontmostApplication"
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        // TriggerIconController preview for recursive local selection while Xcode is frontmost
+        let controller = TriggerIconController(
+            pasteboard: pasteboard,
+            suppressWindowOrdering: true,
+            frontmostBundleIDProvider: { "com.apple.dt.Xcode" },
+            visualThemeProvider: { .radialWheel },
+            urlOpener: { _ in true },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+        controller.show(
+            text: technicalIdentifier,
+            near: NSPoint(x: 420, y: 420),
+            context: .selection,
+            isLocalSelection: true
+        )
+        let previewDecision = SmartIntentRouter.route(
+            text: technicalIdentifier,
+            source: .selection,
+            config: SmartIntentConfig(isEnabled: true, foreignLanguageThreshold: 0.80, useFrontmostAppContext: true, targetLanguage: "zh-Hans"),
+            frontmostBundleID: AppIdentity.bundleIdentifier
+        )
+        #expect(previewDecision.appCategory == .neutral)
+        #expect(previewDecision.recommendedSlot == .translate)
+        #expect(controller.viewModel.smartIntentAction?.title == "智能 · 智能翻译")
+
+        // TranslationCoordinator with Xcode as frontmost app:
+        // - Without override (external Xcode selection): routes to .explain (.developer)
+        // - With override = AppIdentity.bundleIdentifier (recursive in-app selection): routes to .translate (.neutral), matching preview 1:1
+        let coordinator = TranslationCoordinator(
+            permissionManager: GrantedPermissionStub(),
+            registry: TranslationProviderRegistry(providers: []),
+            frontmostBundleIDProvider: { "com.apple.dt.Xcode" }
+        )
+
+        await coordinator.triggerSmartSelection(
+            technicalIdentifier,
+            applySmartRouting: true,
+            allowRichClipboardCapture: false,
+            frontmostBundleIDOverride: nil
+        )
+        #expect(coordinator.smartDecision?.appCategory == .developer)
+        #expect(coordinator.smartDecision?.recommendedSlot == .explain)
+        #expect(coordinator.activeAction == .explain)
+
+        await coordinator.triggerSmartSelection(
+            technicalIdentifier,
+            applySmartRouting: true,
+            allowRichClipboardCapture: false,
+            frontmostBundleIDOverride: AppIdentity.bundleIdentifier
+        )
+        #expect(coordinator.smartDecision?.appCategory == .neutral)
+        #expect(coordinator.smartDecision?.recommendedSlot == .translate)
+        #expect(coordinator.activeAction == .translate)
+        #expect(coordinator.canReplaceSelection == false)
+    }
+
+    @Test func p2_2_isPointNearTextViewRejectsHiddenAndZeroVisibleRectTextViews() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 420, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+
+        // 1. Directly hidden textView is rejected even when point is right on its center
+        let hiddenTextView = NSTextView(frame: NSRect(x: 20, y: 20, width: 300, height: 80))
+        hiddenTextView.isHidden = true
+        window.contentView?.addSubview(hiddenTextView)
+        let hiddenCenter = window.convertPoint(toScreen: NSPoint(x: 170, y: 60))
+        #expect(!SelectionMonitor.isPointNearTextView(hiddenCenter, fallbackPoint: hiddenCenter, textView: hiddenTextView))
+
+        // 2. Visible textView inside a hidden ancestor container is rejected
+        let hiddenAncestor = NSView(frame: NSRect(x: 20, y: 120, width: 300, height: 80))
+        hiddenAncestor.isHidden = true
+        let childTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 80))
+        hiddenAncestor.addSubview(childTextView)
+        window.contentView?.addSubview(hiddenAncestor)
+        let childCenter = window.convertPoint(toScreen: NSPoint(x: 170, y: 160))
+        #expect(!SelectionMonitor.isPointNearTextView(childCenter, fallbackPoint: childCenter, textView: childTextView))
+
+        // 3. TextView with empty visibleRect (clipped out inside zero-size clip container) is rejected — never falls back to full bounds
+        let zeroClipView = NSClipView(frame: NSRect(x: 20, y: 220, width: 0, height: 0))
+        let clippedTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 80))
+        zeroClipView.documentView = clippedTextView
+        window.contentView?.addSubview(zeroClipView)
+        let clippedCenter = window.convertPoint(toScreen: NSPoint(x: 100, y: 260))
+        #expect(clippedTextView.visibleRect.intersection(clippedTextView.bounds).isEmpty)
+        #expect(!SelectionMonitor.isPointNearTextView(clippedCenter, fallbackPoint: clippedCenter, textView: clippedTextView))
+    }
+
+    @Test func p2_4_collapsedRightHoldEscapeAndGlobalMouseUpCleanUpStateAndMonitors() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let controller = TriggerIconController(
+            pasteboard: pasteboard,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            smartCapsuleConfigProvider: { .default },
+            visualThemeProvider: { .radialWheel },
+            radialShowLabelsProvider: { true },
+            rightLongPressThreshold: 0.06,
+            urlOpener: { _ in true },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+
+        // 1. Escape key cancels collapsed right-hold immediately, removes monitors, and prevents long-press firing
+        controller.show(text: "serendipity", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerCollapsedRightSmartPressStartForTesting(isControlLeft: false)
+        #expect(controller.testingIsTrackingCollapsedRightHold == true)
+        #expect(controller.testingHasActiveCollapsedRightHoldLocalMonitor == true)
+
+        let expandedFrame = try #require(controller.testingPanelFrame)
+        let outsidePt = NSPoint(x: expandedFrame.maxX + 90, y: expandedFrame.maxY + 90)
+
+        // Non-Escape key is ignored
+        #expect(!controller.triggerCollapsedRightHoldKeyDownForTesting(keyCode: 49, pointerLocation: outsidePt))
+        #expect(controller.testingIsTrackingCollapsedRightHold == true)
+
+        // Escape key (keyCode 53) cancels immediately & removes all monitors
+        #expect(controller.triggerCollapsedRightHoldKeyDownForTesting(keyCode: 53, pointerLocation: outsidePt))
+        #expect(controller.testingIsTrackingCollapsedRightHold == false)
+        #expect(!controller.testingHasAnyCollapsedRightHoldMonitor)
+        #expect(controller.viewModel.externalWheelPressState == nil)
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(!controller.testingMoreMenuVisible)
+
+        // 2. Cross-window global rightMouseUp cleans up tracking and monitors when released outside
+        controller.show(text: "serendipity", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerCollapsedRightSmartPressStartForTesting(isControlLeft: false)
+        #expect(controller.testingIsTrackingCollapsedRightHold == true)
+        #expect(controller.testingHasActiveCollapsedRightHoldLocalMonitor == true)
+
+        let frame2 = try #require(controller.testingPanelFrame)
+        let outsidePt2 = NSPoint(x: frame2.maxX + 90, y: frame2.maxY + 90)
+        // Wrong button (leftMouseUp) during right-button hold is ignored
+        controller.triggerCollapsedRightHoldGlobalMouseUpForTesting(type: .leftMouseUp, at: outsidePt2)
+        #expect(controller.testingIsTrackingCollapsedRightHold == true)
+        // Matching rightMouseUp cleans up tracking + monitors and triggers exit
+        controller.triggerCollapsedRightHoldGlobalMouseUpForTesting(type: .rightMouseUp, at: outsidePt2)
+        #expect(controller.testingIsTrackingCollapsedRightHold == false)
+        #expect(!controller.testingHasAnyCollapsedRightHoldMonitor)
+        #expect(!controller.testingMoreMenuVisible)
+
+        // 3. Control+left hold cleans up on matching global leftMouseUp (and ignores rightMouseUp)
+        controller.show(text: "serendipity", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerCollapsedRightSmartPressStartForTesting(isControlLeft: true)
+        controller.triggerCollapsedRightHoldGlobalMouseUpForTesting(type: .rightMouseUp, at: outsidePt2)
+        #expect(controller.testingIsTrackingCollapsedRightHold == true)
+        controller.triggerCollapsedRightHoldGlobalMouseUpForTesting(type: .leftMouseUp, at: outsidePt2)
+        #expect(controller.testingIsTrackingCollapsedRightHold == false)
+        #expect(!controller.testingHasAnyCollapsedRightHoldMonitor)
+    }
+
+    @Test func p2_5_leftClicksAlwaysDirectTranslateEvenWhenSmartModeEnabledWhileTranslateSmartPreservesRouting() async {
+        let savedSmartMode = Defaults[.smartModeEnabled]
+        let savedTarget = Defaults[.targetLanguage]
+        let savedCaptureRich = Defaults[.captureRichText]
+        defer {
+            Defaults[.smartModeEnabled] = savedSmartMode
+            Defaults[.targetLanguage] = savedTarget
+            Defaults[.captureRichText] = savedCaptureRich
+        }
+        Defaults[.smartModeEnabled] = true
+        Defaults[.targetLanguage] = "zh-Hans"
+        Defaults[.captureRichText] = false
+
+        // Chinese question phrase that SmartIntentRouter routes to .explain (NOT .translate)
+        let chinesePhrase = "什么是零拷贝架构"
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let controller = TriggerIconController(
+            pasteboard: pasteboard,
+            suppressWindowOrdering: true,
+            visualThemeProvider: { .radialWheel },
+            urlOpener: { _ in true },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+
+        let coordinator = TranslationCoordinator(
+            permissionManager: GrantedPermissionStub(),
+            registry: TranslationProviderRegistry(providers: []),
+            resolveSmart: { .selection(.plain(chinesePhrase)) }
+        )
+
+        var primaryClicks: [String] = []
+        var actionClicks: [(PopupActionSlot, String)] = []
+        var smartClicks: [String] = []
+        controller.onPrimaryClickRequested = { primaryClicks.append($0) }
+        controller.onActionRequested = { actionClicks.append(($0, $1)) }
+        controller.onSmartModeRequested = { smartClicks.append($0) }
+
+        // 1. Left-clicking collapsed ball with Defaults[.smartModeEnabled] == true -> direct translate, never SmartIntentRouter
+        controller.show(text: chinesePhrase, near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerPrimaryClickForTesting()
+        #expect(primaryClicks == [chinesePhrase])
+        #expect(smartClicks.isEmpty)
+
+        await coordinator.translateTriggeredSelection(chinesePhrase, allowRichClipboardCapture: false)
+        #expect(coordinator.activeAction == .translate)
+        #expect(coordinator.smartDecision == nil)
+
+        // 2. Left-clicking expanded radial center hub with Defaults[.smartModeEnabled] == true -> direct translate
+        controller.show(text: chinesePhrase, near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerExpandForTesting()
+        controller.triggerRadialHubLeftClickForTesting()
+        #expect(actionClicks.count == 1)
+        #expect(actionClicks.first?.0 == .translate)
+        #expect(actionClicks.first?.1 == chinesePhrase)
+        #expect(smartClicks.isEmpty)
+
+        _ = await coordinator.triggerCapsuleAction(.translate, text: chinesePhrase, allowRichClipboardCapture: false)
+        #expect(coordinator.activeAction == .translate)
+        #expect(coordinator.smartDecision == nil)
+
+        // 3. Global shortcut `translateSmart()` preserves SmartIntentRouter routing when Defaults[.smartModeEnabled] == true
+        let smartResult = await coordinator.translateSmart()
+        if case let .selection(doc) = smartResult {
+            #expect(doc.markdown == chinesePhrase)
+        } else {
+            Issue.record("Expected .selection from translateSmart()")
+        }
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.smartDecision?.recommendedSlot == .explain)
+        #expect(coordinator.canReplaceSelection == true)
+    }
+}
+
+private final class FakeSwiftUISecureFieldHostView: NSView {}
+
+private final class FakeIsSecureTextFieldFlagView: NSView {
+    @objc var isSecureTextField: Bool { true }
+}
+
+private final class MockAXNode {
+    let role: String?
+    let subrole: String?
+    let selectedText: String?
+    let parent: MockAXNode?
+
+    init(role: String?, subrole: String?, selectedText: String?, parent: MockAXNode?) {
+        self.role = role
+        self.subrole = subrole
+        self.selectedText = selectedText
+        self.parent = parent
+    }
+}
+
+@MainActor
+private final class GrantedPermissionStub: PermissionChecking {
+    let isAccessibilityGranted = true
+    let isScreenRecordingGranted = true
+    func refresh() {}
 }

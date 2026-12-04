@@ -115,8 +115,10 @@ final class TriggerIconController: NSObject {
     private var isTrackingCollapsedRightHold = false
     private var collapsedRightHoldIsControlLeft = false
     private var didTriggerCollapsedRightLongPress = false
+    private var isRadialWheelHolding = false
     nonisolated(unsafe) private var collapsedRightLongPressTimer: Timer?
     nonisolated(unsafe) private var collapsedRightHoldEventMonitor: Any?
+    nonisolated(unsafe) private var collapsedRightHoldGlobalMonitor: Any?
 
     private var panel: TriggerIconPanel?
     private var containerView: TriggerCapsuleContainerView?
@@ -210,6 +212,7 @@ final class TriggerIconController: NSObject {
     deinit {
         collapsedRightLongPressTimer?.invalidate()
         if let collapsedRightHoldEventMonitor { NSEvent.removeMonitor(collapsedRightHoldEventMonitor) }
+        if let collapsedRightHoldGlobalMonitor { NSEvent.removeMonitor(collapsedRightHoldGlobalMonitor) }
         if let moreLocalKeyMonitor { NSEvent.removeMonitor(moreLocalKeyMonitor) }
         if let moreGlobalKeyMonitor { NSEvent.removeMonitor(moreGlobalKeyMonitor) }
         if let moreLocalClickMonitor { NSEvent.removeMonitor(moreLocalClickMonitor) }
@@ -291,6 +294,9 @@ final class TriggerIconController: NSObject {
             onCollapsedRightSmartPressStart: { [weak self] isControlLeft in
                 self?.beginCollapsedRightSmartHold(isControlLeft: isControlLeft)
             },
+            onRadialWheelHoldingChanged: { [weak self] isHolding in
+                self?.handleRadialWheelHoldingChanged(isHolding)
+            },
             onSelectStyledExplain: { [weak self] style in
                 self?.lastTriggerWasPrimaryBall = false
                 self?.send(.styledExplainClicked(style))
@@ -329,7 +335,7 @@ final class TriggerIconController: NSObject {
             guard let self else { return }
             self.viewModel.isBallHovered = false
             self.cancelMoreHoverOpenTimer()
-            if self.isTrackingCollapsedRightHold {
+            if self.isTrackingCollapsedRightHold || self.isRadialWheelHolding {
                 return
             }
             if self.viewModel.isMoreMenuOpen {
@@ -364,6 +370,7 @@ final class TriggerIconController: NSObject {
 
     /// Dismiss the capsule with fade-out and notify via `onDismissed`.
     func dismiss() {
+        isRadialWheelHolding = false
         stopCollapsedRightSmartHoldTracking()
         closeMoreMenu(notifyExitIfOutside: false)
         guard panel != nil else { return }
@@ -372,6 +379,7 @@ final class TriggerIconController: NSObject {
 
     /// Dismiss silently — used when replacing with a new trigger or clicking elsewhere. Does NOT trigger `onDismissed`.
     func dismissSilently() {
+        isRadialWheelHolding = false
         stopCollapsedRightSmartHoldTracking()
         cancelAllTimers()
         closeMoreMenu(notifyExitIfOutside: false)
@@ -392,6 +400,18 @@ final class TriggerIconController: NSObject {
 
     var testingIsTrackingCollapsedRightHold: Bool {
         isTrackingCollapsedRightHold
+    }
+
+    var testingIsRadialWheelHolding: Bool {
+        isRadialWheelHolding
+    }
+
+    var testingHasActiveCollapsedRightHoldLocalMonitor: Bool {
+        collapsedRightHoldEventMonitor != nil
+    }
+
+    var testingHasAnyCollapsedRightHoldMonitor: Bool {
+        collapsedRightHoldEventMonitor != nil || collapsedRightHoldGlobalMonitor != nil
     }
 
     var testingPanelFrame: NSRect? {
@@ -499,6 +519,55 @@ final class TriggerIconController: NSObject {
         containerView?.onMouseExited?()
     }
 
+    func triggerRadialWheelHoldingChangedForTesting(_ isHolding: Bool, pointerLocation: NSPoint? = nil) {
+        handleRadialWheelHoldingChanged(isHolding, pointerLocation: pointerLocation)
+    }
+
+    @discardableResult
+    func triggerCollapsedRightHoldKeyDownForTesting(
+        keyCode: UInt16,
+        modifierFlags: NSEvent.ModifierFlags = [],
+        pointerLocation: NSPoint? = nil
+    ) -> Bool {
+        handleCollapsedRightHoldKeyDown(
+            keyCode: keyCode,
+            modifierFlags: modifierFlags,
+            pointerLocation: pointerLocation
+        )
+    }
+
+    func triggerCollapsedRightHoldGlobalMouseUpForTesting(
+        type eventType: NSEvent.EventType,
+        at screenPoint: NSPoint
+    ) {
+        handleCollapsedRightHoldGlobalMouseUp(type: eventType, at: screenPoint)
+    }
+
+    private func handleRadialWheelHoldingChanged(_ isHolding: Bool, pointerLocation: NSPoint? = nil) {
+        let wasHolding = isRadialWheelHolding
+        isRadialWheelHolding = isHolding
+        if isHolding {
+            if stateMachine.state == .leavingGrace {
+                send(.mouseEntered)
+            } else {
+                cancelLeaveGraceTimer()
+            }
+            return
+        }
+        guard wasHolding,
+              !isTrackingCollapsedRightHold,
+              viewModel.isExpanded,
+              !viewModel.isMoreMenuOpen,
+              let panel
+        else {
+            return
+        }
+        let currentPointer = pointerLocation ?? NSEvent.mouseLocation
+        if !panel.frame.contains(currentPointer) {
+            send(.mouseExited)
+        }
+    }
+
     /// Begins a cross-expansion right-button / Control+left hold gesture directly on the collapsed ball:
     /// expands immediately via `.rightSmartHoldExpand`, shows live Smart Mode preview in the center hub,
     /// starts the `0.28s` long-press timer, and installs a temporary local `NSEvent` monitor so unmounting
@@ -595,12 +664,54 @@ final class TriggerIconController: NSObject {
         }
     }
 
+    @discardableResult
+    private func handleCollapsedRightHoldKeyDown(
+        keyCode: UInt16,
+        modifierFlags: NSEvent.ModifierFlags,
+        pointerLocation: NSPoint? = nil
+    ) -> Bool {
+        guard isTrackingCollapsedRightHold else { return false }
+        let disallowed: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        guard keyCode == 53, modifierFlags.intersection(disallowed).isEmpty else {
+            return false
+        }
+        stopCollapsedRightSmartHoldTracking()
+        if viewModel.isExpanded, !viewModel.isMoreMenuOpen, let panel {
+            let currentPointer = pointerLocation ?? NSEvent.mouseLocation
+            if !panel.frame.contains(currentPointer) {
+                send(.mouseExited)
+            }
+        }
+        return true
+    }
+
+    private func handleCollapsedRightHoldGlobalMouseUp(
+        type eventType: NSEvent.EventType,
+        at screenPoint: NSPoint
+    ) {
+        guard isTrackingCollapsedRightHold else { return }
+        let isMatchingUp = collapsedRightHoldIsControlLeft
+            ? (eventType == .leftMouseUp)
+            : (eventType == .rightMouseUp)
+        guard isMatchingUp else { return }
+        handleCollapsedRightHoldEnded(at: screenPoint)
+    }
+
     private func installCollapsedRightHoldEventMonitor() {
         removeCollapsedRightHoldEventMonitor()
         collapsedRightHoldEventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.rightMouseDragged, .rightMouseUp, .leftMouseDragged, .leftMouseUp]
+            matching: [.rightMouseDragged, .rightMouseUp, .leftMouseDragged, .leftMouseUp, .keyDown]
         ) { [weak self] event in
             guard let self, self.isTrackingCollapsedRightHold else { return event }
+            if event.type == .keyDown {
+                if self.handleCollapsedRightHoldKeyDown(
+                    keyCode: event.keyCode,
+                    modifierFlags: event.modifierFlags
+                ) {
+                    return nil
+                }
+                return event
+            }
             let isMatchingDrag: Bool
             let isMatchingUp: Bool
             if self.collapsedRightHoldIsControlLeft {
@@ -626,12 +737,35 @@ final class TriggerIconController: NSObject {
             }
             return nil
         }
+
+        // Cross-window fallback: if the user drags outside and releases the mouse button over another app
+        // (or presses Escape while another app is active), still clean up tracking state deterministically.
+        collapsedRightHoldGlobalMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.rightMouseUp, .leftMouseUp, .keyDown]
+        ) { [weak self] event in
+            let eventType = event.type
+            let keyCode = event.keyCode
+            let flags = event.modifierFlags
+            let screenPoint = NSEvent.mouseLocation
+            Task { @MainActor in
+                guard let self, self.isTrackingCollapsedRightHold else { return }
+                if eventType == .keyDown {
+                    _ = self.handleCollapsedRightHoldKeyDown(keyCode: keyCode, modifierFlags: flags)
+                    return
+                }
+                self.handleCollapsedRightHoldGlobalMouseUp(type: eventType, at: screenPoint)
+            }
+        }
     }
 
     private func removeCollapsedRightHoldEventMonitor() {
         if let monitor = collapsedRightHoldEventMonitor {
             NSEvent.removeMonitor(monitor)
             collapsedRightHoldEventMonitor = nil
+        }
+        if let monitor = collapsedRightHoldGlobalMonitor {
+            NSEvent.removeMonitor(monitor)
+            collapsedRightHoldGlobalMonitor = nil
         }
     }
 
@@ -1330,6 +1464,7 @@ final class TriggerIconController: NSObject {
         currentText = ""
         isCurrentSelectionLocal = false
         isHeadlessVisible = false
+        isRadialWheelHolding = false
         lastTriggerWasPrimaryBall = false
         viewModel.isExpanded = false
         viewModel.isBallHovered = false

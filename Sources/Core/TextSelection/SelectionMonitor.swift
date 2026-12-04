@@ -136,7 +136,7 @@ final class SelectionMonitor {
     /// Handles a local in-app `.leftMouseDown` event synchronously on `@MainActor`.
     /// Exposed internally for deterministic unit testing without global monitors.
     func handleLocalMouseDown(_ event: NSEvent) {
-        if shouldIgnoreLocalEvent?(event) == true {
+        if shouldIgnoreLocalEvent?(event) == true || Self.isSecureLocalEvent(event) {
             clearLocalMouseDownState()
             return
         }
@@ -157,7 +157,7 @@ final class SelectionMonitor {
         let hadOptionAtDown = localMouseDownHadOption
         clearLocalMouseDownState()
 
-        if shouldIgnoreLocalEvent?(event) == true {
+        if shouldIgnoreLocalEvent?(event) == true || Self.isSecureLocalEvent(event) {
             return
         }
         guard Defaults[.isAutoDetectEnabled], !isSuppressed else { return }
@@ -223,7 +223,119 @@ final class SelectionMonitor {
         }
     }
 
+    private static let secureTextViewClass: AnyClass? = NSClassFromString("NSSecureTextView")
+
+    /// Detects whether an AppKit/SwiftUI class name represents a secure text input control.
+    static func isSecureClassName(_ className: String) -> Bool {
+        className.contains("SecureTextField")
+            || className.contains("SecureTextView")
+            || className.contains("SecureField")
+    }
+
+    /// Detects whether an AppKit object (`NSView`, `NSResponder`, `NSCell`, field-editor `delegate`, etc.)
+    /// is a secure text control (`NSSecureTextField`, `NSSecureTextView`, `NSSecureTextFieldCell`,
+    /// SwiftUI `SecureField` backing view, or `AXSecureTextField` subrole).
+    static func isSecureTextObject(_ object: AnyObject?) -> Bool {
+        guard let object else { return false }
+        if object is NSSecureTextField || object is NSSecureTextFieldCell {
+            return true
+        }
+        if let secureTextViewClass,
+           let nsObject = object as? NSObject,
+           nsObject.isKind(of: secureTextViewClass)
+        {
+            return true
+        }
+        if let control = object as? NSControl,
+           let cell = control.cell,
+           isSecureTextObject(cell)
+        {
+            return true
+        }
+        let className = NSStringFromClass(type(of: object))
+        if isSecureClassName(className) {
+            return true
+        }
+        if let view = object as? NSView,
+           view.accessibilitySubrole() == .secureTextField
+        {
+            return true
+        }
+        if let cell = object as? NSCell,
+           cell.accessibilitySubrole() == .secureTextField
+        {
+            return true
+        }
+        if let nsObject = object as? NSObject {
+            let secureFieldSelector = Selector(("isSecureTextField"))
+            if nsObject.responds(to: secureFieldSelector),
+               (nsObject.value(forKey: "isSecureTextField") as? Bool) == true
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` if `view` or any ancestor in its superview chain is a secure text input
+    /// (including field-editor `NSTextView` instances whose `delegate` is an `NSSecureTextField`).
+    static func isSecureTextHierarchy(startingAt view: NSView?) -> Bool {
+        var current = view
+        while let node = current {
+            if isSecureTextObject(node) {
+                return true
+            }
+            if let text = node as? NSText,
+               let delegate = text.delegate,
+               isSecureTextObject(delegate)
+            {
+                return true
+            }
+            current = node.superview
+        }
+        return false
+    }
+
+    /// Returns `true` if `responder` (e.g. `window.firstResponder`) is a secure text view,
+    /// secure text field, field editor editing a secure text field, or lives inside a secure ancestor chain.
+    static func isSecureTextResponder(_ responder: NSResponder?) -> Bool {
+        guard let responder else { return false }
+        if isSecureTextObject(responder) {
+            return true
+        }
+        if let text = responder as? NSText,
+           let delegate = text.delegate,
+           isSecureTextObject(delegate)
+        {
+            return true
+        }
+        if let view = responder as? NSView,
+           isSecureTextHierarchy(startingAt: view)
+        {
+            return true
+        }
+        return false
+    }
+
+    /// Returns `true` if `event`'s window has a secure `firstResponder` or the event hits a secure control.
+    static func isSecureLocalEvent(_ event: NSEvent) -> Bool {
+        guard let window = event.window else { return false }
+        if isSecureTextResponder(window.firstResponder) {
+            return true
+        }
+        return containsSecureTextHit(in: window, locationInWindow: event.locationInWindow)
+    }
+
+    /// Returns `true` if `locationInWindow` hits a secure text control or a descendant inside one.
+    static func containsSecureTextHit(in window: NSWindow, locationInWindow: NSPoint) -> Bool {
+        guard let contentView = window.contentView else { return false }
+        let pointInContent = contentView.convert(locationInWindow, from: nil)
+        guard let hitView = contentView.hitTest(pointInContent) else { return false }
+        return isSecureTextHierarchy(startingAt: hitView)
+    }
+
     static func selectedText(from textView: NSTextView) -> String? {
+        guard !isSecureTextResponder(textView) else { return nil }
         let range = textView.selectedRange()
         guard range.location != NSNotFound, range.length > 0 else { return nil }
         let fullString = textView.string as NSString
@@ -245,13 +357,14 @@ final class SelectionMonitor {
         tolerance: CGFloat = 24
     ) -> Bool {
         guard let window = textView.window else { return false }
+        guard !textView.isHiddenOrHasHiddenAncestor else { return false }
         // On macOS 14+, NSView.clipsToBounds defaults to false so `visibleRect` can expand to the
         // entire window. Intersecting with `bounds` clamps both standalone and scroll-hosted text views
-        // strictly to the visible portion of the text view itself.
+        // strictly to the visible portion of the text view itself; never fall back to full `bounds`
+        // when scrolled off-screen or clipped to empty.
         let clippedVisible = textView.visibleRect.intersection(textView.bounds)
-        let localRect = clippedVisible.isNull || clippedVisible.isEmpty ? textView.bounds : clippedVisible
-        guard !localRect.isEmpty else { return false }
-        let rectInWindow = textView.convert(localRect, to: nil)
+        guard !clippedVisible.isNull, !clippedVisible.isEmpty else { return false }
+        let rectInWindow = textView.convert(clippedVisible, to: nil)
         let screenRect = window.convertToScreen(rectInWindow).insetBy(dx: -tolerance, dy: -tolerance)
         if screenRect.contains(screenPoint) {
             return true
@@ -268,6 +381,24 @@ final class SelectionMonitor {
         fallbackPoint: CGPoint?,
         axFallback: @MainActor (_ clickPoint: CGPoint, _ fallbackPoint: CGPoint?) -> String? = AccessibilityGrabber.grabSelectedTextFromCurrentProcess
     ) -> String? {
+        // Hard security short-circuit: never read or fall back to AX when a secure text control
+        // (`NSSecureTextField` / `NSSecureTextView` / SwiftUI `SecureField`) is focused or hit.
+        if let window {
+            if isSecureTextResponder(window.firstResponder) {
+                return nil
+            }
+            let upInWindow = window.convertPoint(fromScreen: screenPoint)
+            if containsSecureTextHit(in: window, locationInWindow: upInWindow) {
+                return nil
+            }
+            if let fallbackPoint {
+                let downInWindow = window.convertPoint(fromScreen: fallbackPoint)
+                if containsSecureTextHit(in: window, locationInWindow: downInWindow) {
+                    return nil
+                }
+            }
+        }
+
         if let textView = window?.firstResponder as? NSTextView,
            isPointNearTextView(screenPoint, fallbackPoint: fallbackPoint, textView: textView),
            let directSelection = selectedText(from: textView)

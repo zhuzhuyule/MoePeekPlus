@@ -564,6 +564,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ownsTriggerWindow(window) || window is CopyToastPanel {
             return true
         }
+        // Hard security barrier: never allow recursive in-app selection inside or while editing
+        // any secure text input (`NSSecureTextField` / `NSSecureTextView` / SwiftUI `SecureField`).
+        if SelectionMonitor.isSecureTextResponder(window.firstResponder) {
+            return true
+        }
         if let popupPanel = window as? PopupPanel {
             if popupPanel.isUserResizing {
                 return true
@@ -579,6 +584,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let contentView = window.contentView {
             let pointInContent = contentView.convert(locationInWindow, from: nil)
             if let hitView = contentView.hitTest(pointInContent) {
+                if SelectionMonitor.isSecureTextHierarchy(startingAt: hitView) {
+                    return true
+                }
                 var current: NSView? = hitView
                 while let view = current {
                     if view is NSButton
@@ -653,7 +661,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await self.coordinator.triggerSmartSelection(
                     text,
                     applySmartRouting: true,
-                    allowRichClipboardCapture: !isLocal
+                    allowRichClipboardCapture: !isLocal,
+                    frontmostBundleIDOverride: isLocal ? AppIdentity.bundleIdentifier : nil
                 )
                 if case .idle = self.coordinator.phase { return }
                 self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
@@ -676,7 +685,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
-                self.coordinator.triggerTargetedTranslation(text: text, targetLanguageCode: targetCode)
+                self.coordinator.triggerTargetedTranslation(
+                    text: text,
+                    targetLanguageCode: targetCode,
+                    allowReplaceSelection: !isLocal
+                )
                 if case .idle = self.coordinator.phase { return }
                 self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
             }
@@ -688,7 +701,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
-                self.coordinator.triggerStyledExplain(text: text, style: style)
+                self.coordinator.triggerStyledExplain(
+                    text: text,
+                    style: style,
+                    allowReplaceSelection: !isLocal
+                )
                 if case .idle = self.coordinator.phase { return }
                 self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
             }
@@ -700,7 +717,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
-                self.coordinator.triggerCustomPromptAction(title: title, instruction: instruction, text: text)
+                self.coordinator.triggerCustomPromptAction(
+                    title: title,
+                    instruction: instruction,
+                    text: text,
+                    allowReplaceSelection: !isLocal
+                )
                 if case .idle = self.coordinator.phase { return }
                 self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
             }

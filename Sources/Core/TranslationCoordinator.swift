@@ -300,10 +300,13 @@ final class TranslationCoordinator {
     /// otherwise preserves direct translate behavior.
     /// Pass `allowRichClipboardCapture: false` for recursive in-app selections so `captureRichText`
     /// never simulates `⌘C` against a background application.
+    /// Pass `frontmostBundleIDOverride` (e.g. `AppIdentity.bundleIdentifier` for recursive in-app selection)
+    /// so non-activating panel preview and execution use the exact same app context.
     func triggerSmartSelection(
         _ text: String,
         applySmartRouting: Bool = Defaults[.smartModeEnabled],
-        allowRichClipboardCapture: Bool = true
+        allowRichClipboardCapture: Bool = true,
+        frontmostBundleIDOverride: String? = nil
     ) async {
         releaseScreenshotContext()
         canReplaceSelection = allowRichClipboardCapture
@@ -320,7 +323,11 @@ final class TranslationCoordinator {
         if applySmartRouting {
             var config = currentSmartConfig()
             config.isEnabled = true
-            applySmartSelection(document: document, config: config)
+            applySmartSelection(
+                document: document,
+                config: config,
+                frontmostBundleIDOverride: frontmostBundleIDOverride
+            )
         } else {
             translate(document: document)
         }
@@ -329,14 +336,15 @@ final class TranslationCoordinator {
     /// Applies pure-local `SmartIntentRouter` routing to a selected text document.
     func applySmartSelection(
         document: RichSourceDocument,
-        config: SmartIntentConfig? = nil
+        config: SmartIntentConfig? = nil,
+        frontmostBundleIDOverride: String? = nil
     ) {
         let effectiveConfig = config ?? currentSmartConfig()
         let decision = SmartIntentRouter.route(
             text: document.markdown,
             source: .selection,
             config: effectiveConfig,
-            frontmostBundleID: frontmostBundleIDProvider()
+            frontmostBundleID: frontmostBundleIDOverride ?? frontmostBundleIDProvider()
         )
         smartDecision = decision
         activePromptStyle = decision.promptStyle
@@ -462,9 +470,14 @@ final class TranslationCoordinator {
     }
 
     /// Triggered by a user-defined custom AI prompt inside the floating capsule「更多」menu.
-    func triggerCustomPromptAction(title _: String, instruction: String, text: String) {
+    func triggerCustomPromptAction(
+        title _: String,
+        instruction: String,
+        text: String,
+        allowReplaceSelection: Bool = true
+    ) {
         releaseScreenshotContext()
-        canReplaceSelection = true
+        canReplaceSelection = allowReplaceSelection
         isLookupMode = false
         prepareActionSession(with: text, slot: .ask)
         submitAskFollowUp(instruction)
@@ -472,9 +485,13 @@ final class TranslationCoordinator {
 
     /// Triggered by a first-level capsule button or「更多 ▾」preset for styled explanations
     /// (e.g. ELI5 "给 5 岁小孩讲懂" or KISS "极简核心"). Opens directly into the「解释」slot.
-    func triggerStyledExplain(text: String, style: SmartPromptStyle) {
+    func triggerStyledExplain(
+        text: String,
+        style: SmartPromptStyle,
+        allowReplaceSelection: Bool = true
+    ) {
         releaseScreenshotContext()
-        canReplaceSelection = true
+        canReplaceSelection = allowReplaceSelection
         isLookupMode = false
         prepareActionSession(with: text, slot: .explain)
         activeOCRAction = nil
@@ -554,9 +571,13 @@ final class TranslationCoordinator {
 
     /// Triggered by a built-in targeted translation preset inside the floating capsule「更多」menu
     /// (e.g.「译为地道英文」「译为简体中文」「译为自然日文」), overriding the target language for this session only.
-    func triggerTargetedTranslation(text: String, targetLanguageCode: String) {
+    func triggerTargetedTranslation(
+        text: String,
+        targetLanguageCode: String,
+        allowReplaceSelection: Bool = true
+    ) {
         releaseScreenshotContext()
-        canReplaceSelection = true
+        canReplaceSelection = allowReplaceSelection
         isLookupMode = false
         startTranslation(
             text,
@@ -571,9 +592,10 @@ final class TranslationCoordinator {
     /// Replaces the currently selected text in the previously active app with `text`
     /// by snapshotting full pasteboard fidelity under `ClipboardGrabber.withStableAccess`,
     /// writing clean text, sending `⌘V`, and restoring the prior pasteboard only if unmodified.
-    /// Returns `true` when Accessibility permission allowed posting `⌘V`, or `false` when it fell back to copying only.
+    /// Returns `true` when Accessibility permission allowed posting `⌘V`, or `false` when blocked or fell back to copying only.
     @discardableResult
     func replaceSelectionInFrontmostApp(with text: String, dismissPopup: () -> Void) -> Bool {
+        guard canReplaceSelection else { return false }
         let cleaned = MarkdownSupport.removingAttachmentPlaceholders(text)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return false }

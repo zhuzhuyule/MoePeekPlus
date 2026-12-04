@@ -1139,6 +1139,7 @@ struct TriggerCapsuleView: View {
     var onHubLeftClick: (() -> Void)?
     var onHubRightClick: (() -> Void)?
     var onCollapsedRightSmartPressStart: ((_ isControlLeft: Bool) -> Void)?
+    var onRadialWheelHoldingChanged: ((Bool) -> Void)?
     var onSelectStyledExplain: (SmartPromptStyle) -> Void = { _ in }
     var onCopyAndDismiss: () -> Void = {}
     var onSearchInBrowser: () -> Void = {}
@@ -1165,6 +1166,7 @@ struct TriggerCapsuleView: View {
         onHubLeftClick: (() -> Void)? = nil,
         onHubRightClick: (() -> Void)? = nil,
         onCollapsedRightSmartPressStart: ((_ isControlLeft: Bool) -> Void)? = nil,
+        onRadialWheelHoldingChanged: ((Bool) -> Void)? = nil,
         onSelectStyledExplain: @escaping (SmartPromptStyle) -> Void = { _ in },
         onCopyAndDismiss: @escaping () -> Void = {},
         onSearchInBrowser: @escaping () -> Void = {},
@@ -1180,6 +1182,7 @@ struct TriggerCapsuleView: View {
         self.onHubLeftClick = onHubLeftClick
         self.onHubRightClick = onHubRightClick
         self.onCollapsedRightSmartPressStart = onCollapsedRightSmartPressStart
+        self.onRadialWheelHoldingChanged = onRadialWheelHoldingChanged
         self.onSelectStyledExplain = onSelectStyledExplain
         self.onCopyAndDismiss = onCopyAndDismiss
         self.onSearchInBrowser = onSearchInBrowser
@@ -1259,7 +1262,11 @@ struct TriggerCapsuleView: View {
                     radialSectorsRevealed = false
                 }
                 hoveredRadialHit = .outside
+                let wasHolding = wheelPressState.isHolding
                 wheelPressState = .idle
+                if wasHolding, !isPreview {
+                    onRadialWheelHoldingChanged?(false)
+                }
                 if isHoveringRadialMore {
                     isHoveringRadialMore = false
                     if !isPreview {
@@ -1276,7 +1283,11 @@ struct TriggerCapsuleView: View {
         .onDisappear {
             replayTask?.cancel()
             replayTask = nil
+            let wasHolding = wheelPressState.isHolding
             wheelPressState = .idle
+            if wasHolding, !isPreview {
+                onRadialWheelHoldingChanged?(false)
+            }
         }
     }
 
@@ -1922,7 +1933,12 @@ struct TriggerCapsuleView: View {
                     }
                 },
                 onPressStateChanged: { nextPress in
+                    let wasHolding = wheelPressState.isHolding
                     wheelPressState = nextPress
+                    let isHolding = nextPress.isHolding
+                    if isHolding != wasHolding, !isPreview {
+                        onRadialWheelHoldingChanged?(isHolding)
+                    }
                     if nextPress.isHolding && isHoveringRadialMore {
                         isHoveringRadialMore = false
                         if !isPreview {
