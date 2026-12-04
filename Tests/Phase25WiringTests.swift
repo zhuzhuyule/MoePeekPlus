@@ -1160,12 +1160,14 @@ struct Phase25LookupTests {
 struct Phase25StatusBarAndURLRoutingTests {
     @Test func statusBarMenuHasStrictly3GroupsAndAtMost8TopLevelItemsWithLightAppearanceAndStatusDot() {
         var monitorEnabled = false
+        var silentOCRTriggered = 0
         let controller = StatusBarController(
             installStatusItem: false,
             isClipboardMonitorEnabled: { monitorEnabled },
             rightClickActionProvider: { .openSettings },
             actions: StatusBarController.Actions(
                 onScreenshotOCR: {},
+                onSilentOCR: { silentOCRTriggered += 1 },
                 onOpenLookup: {},
                 onTranslateClipboardOnce: {},
                 onToggleClipboardMonitor: { monitorEnabled.toggle() },
@@ -1180,27 +1182,40 @@ struct Phase25StatusBarAndURLRoutingTests {
 
         let separators = offMenu.items.filter(\.isSeparatorItem)
         let clickable = offMenu.items.filter { !$0.isSeparatorItem }
-        // 2 separators => strictly 3 groups; 7 top-level items <= 8
+        // 2 separators => strictly 3 groups; 8 top-level items <= 8 (AC-2.1)
         #expect(separators.count == 2)
-        #expect(clickable.count == 7)
+        #expect(clickable.count == 8)
         #expect(clickable.count <= 8)
 
+        // Group 1 item 2 is "静默 OCR" wired to onSilentOCR()
+        let silentOCRItem = clickable[1]
+        #expect(silentOCRItem.title == String(localized: "静默 OCR"))
+        #expect(silentOCRItem.action != nil)
+        if let action = silentOCRItem.action, let target = silentOCRItem.target as? NSObject {
+            target.perform(action)
+        }
+        #expect(silentOCRTriggered == 1)
+
+        // Ensure "引导设置" and "检查更新" remain excluded from the menu bar
+        let allTitles = clickable.map(\.title)
+        #expect(!allTitles.contains(where: { $0.contains("引导设置") || $0.contains("检查更新") }))
+
         // Verify dot color metadata & state when OFF (#94A3B8)
-        let monitorItemOff = clickable[3]
+        let monitorItemOff = clickable[4]
         #expect(monitorItemOff.representedObject as? String == "#94A3B8")
         #expect(monitorItemOff.state == .off)
         #expect(monitorItemOff.image != nil)
 
         // Verify Preferences (⌘,) and Quit (⌘Q)
-        #expect(clickable[5].keyEquivalent == ",")
-        #expect(clickable[5].keyEquivalentModifierMask.contains(.command))
-        #expect(clickable[6].keyEquivalent == "q")
+        #expect(clickable[6].keyEquivalent == ",")
         #expect(clickable[6].keyEquivalentModifierMask.contains(.command))
+        #expect(clickable[7].keyEquivalent == "q")
+        #expect(clickable[7].keyEquivalentModifierMask.contains(.command))
 
         // Toggle ON -> dot switches to #059669
         monitorEnabled = true
         let onMenu = controller.buildMenu()
-        let monitorItemOn = onMenu.items.filter { !$0.isSeparatorItem }[3]
+        let monitorItemOn = onMenu.items.filter { !$0.isSeparatorItem }[4]
         #expect(monitorItemOn.representedObject as? String == "#059669")
         #expect(monitorItemOn.state == .on)
     }
@@ -1218,6 +1233,7 @@ struct Phase25StatusBarAndURLRoutingTests {
             rightClickActionProvider: { configuredAction },
             actions: StatusBarController.Actions(
                 onScreenshotOCR: {},
+                onSilentOCR: {},
                 onOpenLookup: { lookupOpened += 1 },
                 onTranslateClipboardOnce: {},
                 onToggleClipboardMonitor: {},
@@ -1246,6 +1262,7 @@ struct Phase25StatusBarAndURLRoutingTests {
             installStatusItem: true,
             actions: StatusBarController.Actions(
                 onScreenshotOCR: {},
+                onSilentOCR: {},
                 onOpenLookup: {},
                 onTranslateClipboardOnce: {},
                 onToggleClipboardMonitor: {},
@@ -1775,7 +1792,27 @@ struct KISSAndOCRUpgradeTests {
         let outcome = await coordinator.performPureOCR(silentCopyPreferred: false)
         #expect(outcome == .presentPopup)
 
-        // 1. PureOCRView quick action strip + VLM button + Special actions button render cleanly with zero narrow-width overflow
+        // AC-3.1: Default screenshotOCRLandingMode is `.pureOCR` and remains switchable
+        #expect(Defaults.Keys.screenshotOCRLandingMode.defaultValue == .pureOCR)
+        let savedLanding = Defaults[.screenshotOCRLandingMode]
+        defer { Defaults[.screenshotOCRLandingMode] = savedLanding }
+        for mode in ScreenshotOCRLandingMode.allCases {
+            Defaults[.screenshotOCRLandingMode] = mode
+            #expect(Defaults[.screenshotOCRLandingMode] == mode)
+        }
+
+        // AC-3.2: Scope badge & overflow deduplication policy (zero duplication with smartReflow / extractReceipt)
+        #expect(PureOCRDisplayPolicy.scopeBadgeTitle(hasSelection: false) == String(localized: "作用于全文"))
+        #expect(PureOCRDisplayPolicy.scopeBadgeSystemImage(hasSelection: false) == "doc.text")
+        #expect(PureOCRDisplayPolicy.scopeBadgeTitle(hasSelection: true) == String(localized: "作用于选中文本"))
+        #expect(PureOCRDisplayPolicy.scopeBadgeSystemImage(hasSelection: true) == "selection.pin.in.out")
+        let defaultOverflow = PureOCRDisplayPolicy.overflowOCRActions(from: PopupToolbarConfig.default.enabledOCRActions)
+        #expect(defaultOverflow == [.tableToMarkdown, .formulaToLaTeX, .restoreCode])
+        #expect(!defaultOverflow.contains(.smartReflow))
+        #expect(!defaultOverflow.contains(.extractReceipt))
+        #expect(PureOCRDisplayPolicy.overflowOCRActions(from: [.smartReflow, .extractReceipt]).isEmpty)
+
+        // 1. PureOCRView top quick action strip + scope badge + 5 direct items + overflow button render cleanly on narrow widths
         for width in [CGFloat(280), 320, 360, 440] {
             let hosting = NSHostingView(
                 rootView: PureOCRView(
@@ -1794,9 +1831,55 @@ struct KISSAndOCRUpgradeTests {
             let stripRect = strip.convert(strip.bounds, to: hosting)
             #expect(stripRect.minX >= -0.5)
             #expect(stripRect.maxX <= width + 0.5)
+            #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.scopeBadge, in: hosting) != nil)
+            #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickCopyButton, in: hosting) != nil)
+            #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickSmartReflowButton, in: hosting) != nil)
+            #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickExtractKeyInfoButton, in: hosting) != nil)
+            #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickTranslateButton, in: hosting) != nil)
             #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickVLMDirectButton, in: hosting) != nil)
             #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickSpecialActionsButton, in: hosting) != nil)
         }
+
+        // 1b. When all 3 overflow actions are disabled, trailing "更多专项 ▾" button is hidden; when no screenshot, "看图直识" is hidden
+        let savedToolbarCfg = Defaults[.popupToolbarConfig]
+        defer { Defaults[.popupToolbarConfig] = savedToolbarCfg }
+        var onlyPromotedCfg = PopupToolbarConfig.default
+        onlyPromotedCfg.enabledOCRActions = [.smartReflow, .extractReceipt]
+        Defaults[.popupToolbarConfig] = onlyPromotedCfg
+        let textOnlyCoord = TranslationCoordinator(
+            permissionManager: Phase25MockPermissions(),
+            registry: registry
+        )
+        textOnlyCoord.prepareInputMode()
+        textOnlyCoord.updatePureOCRText("Text without screenshot")
+        let hiddenHosting = NSHostingView(
+            rootView: PureOCRView(
+                coordinator: textOnlyCoord,
+                containerWidth: 360,
+                onShowCopyToast: { _ in }
+            )
+            .frame(width: 360, height: 260)
+            .preferredColorScheme(.light)
+        )
+        hiddenHosting.frame = NSRect(x: 0, y: 0, width: 360, height: 260)
+        hiddenHosting.layoutSubtreeIfNeeded()
+        #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickVLMDirectButton, in: hiddenHosting) == nil)
+        #expect(findTaggedNSView(withIdentifier: PureOCRViewIdentifier.quickSpecialActionsButton, in: hiddenHosting) == nil)
+        Defaults[.popupToolbarConfig] = savedToolbarCfg
+
+        // 1c. Promoted actions (smartReflow & extractReceipt) respect selection scope vs full text
+        coordinator.pureOCRSelectedText = "Garbled chart"
+        coordinator.triggerOCRSpecialAction(.extractReceipt)
+        await waitUntil { !coordinator.explainState.isStreaming && coordinator.explainState != .idle }
+        #expect(coordinator.activeOCRAction == .extractReceipt)
+        #expect(coordinator.sourceText == "Garbled chart")
+        coordinator.selectAction(.pureOCR)
+        coordinator.pureOCRSelectedText = ""
+        coordinator.triggerOCRSpecialAction(.smartReflow)
+        await waitUntil { !coordinator.explainState.isStreaming && coordinator.explainState != .idle }
+        #expect(coordinator.activeOCRAction == .smartReflow)
+        #expect(coordinator.sourceText == "Garbled chart OCR 123%")
+        coordinator.selectAction(.pureOCR)
 
         // 2. One-click VLM Direct works even when OCR text is non-empty, sending screenshot imagePayload
         coordinator.handoffFromPureOCR(to: .ask, forceVLMDirect: true)

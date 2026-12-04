@@ -359,7 +359,7 @@ extension Defaults.Keys {
     static let sourceLanguage = Key<String>("sourceLanguage", default: "auto")
 
     // Enabled translation providers
-    static let enabledProviders = Key<Set<String>>("enabledProviders", default: ["openai"])
+    static let enabledProviders = Key<Set<String>>("enabledProviders", default: ["bilibili-index-translate"])
 
     // Enabled providers that wait for an explicit action in the result card.
     // Storing the opt-out keeps automatic translation as the backward-compatible default.
@@ -412,7 +412,7 @@ extension Defaults.Keys {
     // Pure OCR preference: copy directly without popup when OCR finds non-empty text (default false)
     static let pureOCRSilentCopy = Key<Bool>("pureOCRSilentCopy", default: false)
     // Screenshot OCR default landing mode (`⌥S`)
-    static let screenshotOCRLandingMode = Key<ScreenshotOCRLandingMode>("screenshotOCRLandingMode", default: .smart)
+    static let screenshotOCRLandingMode = Key<ScreenshotOCRLandingMode>("screenshotOCRLandingMode", default: .pureOCR)
 
     // Smart Mode (Phase 1.5 local intent routing)
     static let smartModeEnabled = Key<Bool>("smartModeEnabled", default: true)

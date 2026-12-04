@@ -186,6 +186,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onScreenshotOCR: { [weak self] in
                     self?.performPureOCR()
                 },
+                onSilentOCR: { [weak self] in
+                    self?.performSilentOCR()
+                },
                 onOpenLookup: { [weak self] in
                     self?.openLookupPopup()
                 },

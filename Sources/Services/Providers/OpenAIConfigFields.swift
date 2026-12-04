@@ -20,6 +20,11 @@ struct OpenAIConfigFields: View {
     @State private var parallelEntriesState: [ParallelModelEntry]
     @State private var systemPromptText: String
     @State private var supportsVisionState: Bool
+    @State private var showAPIKeyPlaintext = false
+    @State private var showCustomAdvancedOptions = false
+    @State private var customHeaderRows: [CustomHeaderDraftRow]
+    @State private var customHeaderError: String?
+    @Default(.enabledProviders) private var enabledProviders
     private let metaService = ModelMetadataService.shared
 
     init(provider: OpenAICompatibleProvider, compact: Bool = false) {
@@ -27,6 +32,9 @@ struct OpenAIConfigFields: View {
         self.compact = compact
         let storedKey = provider.rawAPIKey
         let initialEntries = provider.migrateLegacyParallelModelsIfNeeded()
+        let initialHeaders = provider.effectiveExtraHeaders
+            .sorted(by: { $0.key < $1.key })
+            .map { CustomHeaderDraftRow(name: $0.key, value: $0.value) }
         self._connectionManager = State(initialValue: OpenAIConnectionManager())
         self._activeProvider = State(initialValue: provider)
         self._baseURLText = State(initialValue: Defaults[provider.baseURLKey])
@@ -36,6 +44,7 @@ struct OpenAIConfigFields: View {
         self._parallelEntriesState = State(initialValue: initialEntries)
         self._systemPromptText = State(initialValue: Defaults[provider.systemPromptKey])
         self._supportsVisionState = State(initialValue: Defaults[provider.supportsVisionKey])
+        self._customHeaderRows = State(initialValue: initialHeaders)
     }
 
     private var model: Binding<String> {
@@ -205,6 +214,11 @@ struct OpenAIConfigFields: View {
             if systemPromptText != storedPrompt { systemPromptText = storedPrompt }
             let storedVision = Defaults[provider.supportsVisionKey]
             if supportsVisionState != storedVision { supportsVisionState = storedVision }
+            showAPIKeyPlaintext = false
+            customHeaderError = nil
+            customHeaderRows = provider.effectiveExtraHeaders
+                .sorted(by: { $0.key < $1.key })
+                .map { CustomHeaderDraftRow(name: $0.key, value: $0.value) }
         }
         .onDisappear {
             flushAPIKeyPersist(for: activeProvider)
@@ -235,7 +249,7 @@ struct OpenAIConfigFields: View {
                 await connectionManager.fetchModels(
                     baseURL: baseURLText,
                     apiKey: apiKeyText,
-                    extraHeaders: provider.extraHeaders,
+                    extraHeaders: provider.effectiveExtraHeaders,
                     silent: true
                 )
             }
@@ -273,6 +287,29 @@ struct OpenAIConfigFields: View {
     @ViewBuilder
     private var apiConfigurationSection: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if provider.isPublicFreeEndpoint, !compact {
+                publicFreeEndpointBanner
+            }
+
+            if provider.isCustom, !compact {
+                HStack(spacing: 6) {
+                    Text("协议兼容模式")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                    Text(CustomLLMProtocol.openAIChatCompletions.displayName)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.activePillText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(LightThemeTokens.activePillBackground, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 1)
+                        )
+                    Spacer()
+                }
+            }
+
             VStack(alignment: .leading, spacing: 4) {
                 Text("Base URL")
                     .font(.system(size: 12, weight: .semibold))
@@ -282,15 +319,76 @@ struct OpenAIConfigFields: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("API Key")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(LightThemeTokens.textPrimary)
-                SecureField("sk-...", text: $apiKeyText)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($isAPIKeyFocused)
-                    .onSubmit {
-                        flushAPIKeyPersist(for: activeProvider)
+                HStack(spacing: 6) {
+                    Text("API Key")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+
+                    if provider.isPublicFreeEndpoint, let defaultKey = provider.defaultAPIKey {
+                        Text("默认占位 \(defaultKey)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.localBadgeText)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(LightThemeTokens.localBadgeBackground, in: Capsule())
                     }
+
+                    Spacer()
+
+                    if provider.isPublicFreeEndpoint {
+                        Button {
+                            showAPIKeyPlaintext.toggle()
+                        } label: {
+                            Image(systemName: showAPIKeyPlaintext ? "eye.slash" : "eye")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LightThemeTokens.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(showAPIKeyPlaintext ? String(localized: "隐藏密钥") : String(localized: "显示密钥"))
+
+                        Button("清空") {
+                            apiKeyPersistTask?.cancel()
+                            apiKeyText = ""
+                            lastPersistedAPIKey = ""
+                            provider.setAPIKey("")
+                            connectionManager.clearModels()
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .disabled(apiKeyText.isEmpty)
+
+                        if let defaultKey = provider.defaultAPIKey {
+                            Button("恢复默认 \(defaultKey)") {
+                                apiKeyPersistTask?.cancel()
+                                provider.restoreDefaultAPIKey()
+                                apiKeyText = defaultKey
+                                lastPersistedAPIKey = defaultKey
+                                connectionManager.clearModels()
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(LightThemeTokens.activePillText)
+                            .disabled(apiKeyText == defaultKey && !Defaults[provider.userClearedAPIKeyKey])
+                        }
+                    }
+                }
+
+                if showAPIKeyPlaintext && provider.isPublicFreeEndpoint {
+                    TextField(provider.defaultAPIKey ?? "sk-...", text: $apiKeyText)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($isAPIKeyFocused)
+                        .onSubmit {
+                            flushAPIKeyPersist(for: activeProvider)
+                        }
+                } else {
+                    SecureField(provider.defaultAPIKey ?? "sk-...", text: $apiKeyText)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($isAPIKeyFocused)
+                        .onSubmit {
+                            flushAPIKeyPersist(for: activeProvider)
+                        }
+                }
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -306,7 +404,7 @@ struct OpenAIConfigFields: View {
                         model: model,
                         baseURL: baseURLText,
                         apiKey: apiKeyText,
-                        extraHeaders: provider.extraHeaders
+                        extraHeaders: provider.effectiveExtraHeaders
                     )
                 }
                 if !compact, parallelEntriesState.isEmpty {
@@ -336,13 +434,142 @@ struct OpenAIConfigFields: View {
                 }
             }
 
+            if provider.isCustom, !compact {
+                customHeadersDisclosureSection
+            }
+
             ConnectionTestView(
                 connectionManager: connectionManager,
                 baseURL: baseURLText,
                 apiKey: apiKeyText,
                 model: model.wrappedValue,
-                extraHeaders: provider.extraHeaders
+                extraHeaders: provider.effectiveExtraHeaders
             )
+        }
+    }
+
+    private var publicFreeEndpointBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                Text("公开免费端点")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                Text("免费")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.localBadgeText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(LightThemeTokens.localBadgeBackground, in: Capsule())
+                Spacer()
+                if enabledProviders.contains(provider.id) {
+                    Button {
+                        provider.disableAndFallbackIfEmpty(fallbackProviderID: "google")
+                    } label: {
+                        Text("一键禁用并回退")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.errorText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(LightThemeTokens.cardBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "从已启用列表移出并回退至 Google / Bing / Youdao / Apple"))
+                }
+            }
+
+            Text("内置 B站公开翻译接口（默认占位 Key 为 abc），翻译文本将发送至该公网 HTTPS 端点；可随时清空 Key、更换自定义 Key 或一键禁用回退至 Google / Bing / Youdao / Apple。")
+                .font(.system(size: 11))
+                .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(LightThemeTokens.fallbackBannerBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(LightThemeTokens.fallbackBannerBorder, lineWidth: 1)
+        )
+    }
+
+    private var customHeadersDisclosureSection: some View {
+        DisclosureGroup("高级选项（可选：自定义请求头）", isExpanded: $showCustomAdvancedOptions) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("自定义请求头")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                    Spacer()
+                    Button {
+                        customHeaderRows.append(CustomHeaderDraftRow())
+                    } label: {
+                        Label("添加请求头", systemImage: "plus")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                }
+
+                ForEach($customHeaderRows) { $row in
+                    HStack(spacing: 6) {
+                        TextField("Header-Name", text: $row.name)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 130)
+                        TextField("Value", text: $row.value)
+                            .textFieldStyle(.roundedBorder)
+                        Button {
+                            customHeaderRows.removeAll { $0.id == row.id }
+                            persistCustomHeadersIfValid()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LightThemeTokens.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if let customHeaderError {
+                    Label(customHeaderError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.errorText)
+                }
+
+                HStack {
+                    Text("禁止覆盖 Host / Content-Type / Content-Length 等保留头。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(LightThemeTokens.textTertiary)
+                    Spacer()
+                    Button("保存请求头") {
+                        persistCustomHeadersIfValid()
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .padding(.top, 8)
+        }
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(LightThemeTokens.textPrimary)
+    }
+
+    private func persistCustomHeadersIfValid() {
+        let validation = CustomProviderFormValidator.validateHeaders(customHeaderRows)
+        if let err = validation.errorMessage {
+            customHeaderError = err
+            return
+        }
+        customHeaderError = nil
+        var defs = Defaults[.customProviders]
+        if let idx = defs.firstIndex(where: { $0.id == provider.id }) {
+            defs[idx].customHeaders = validation.sanitized
+            Defaults[.customProviders] = defs
         }
     }
 }

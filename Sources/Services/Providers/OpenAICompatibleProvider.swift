@@ -9,13 +9,17 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
     let iconSystemName: String
     let iconAssetName: String?
     let isCustom: Bool
+    let categoryOverride: ProviderCategory
+    let defaultAPIKey: String?
+    let isPublicFreeEndpoint: Bool
     let supportsStreaming = true
     let isAvailable = true
 
-    /// Extra HTTP headers to add to all requests (e.g. OpenRouter's X-Title for app attribution).
+    /// Extra HTTP headers to add to all requests (e.g. OpenRouter's X-Title for app attribution
+    /// or user-defined custom LLM headers).
     let extraHeaders: [String: String]?
 
-    var category: ProviderCategory { isCustom ? .custom : .llm }
+    var category: ProviderCategory { isCustom ? .custom : categoryOverride }
     var isDeletable: Bool { isCustom }
 
     // Namespaced Defaults keys
@@ -26,10 +30,20 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
     let systemPromptKey: Defaults.Key<String>
     let supportsVisionKey: Defaults.Key<Bool>
     let apiKeyKey: Defaults.Key<String>
+    let userClearedAPIKeyKey: Defaults.Key<Bool>
     let guideURL: String?
 
     /// All UserDefaults suffixes used by this provider type.
-    private static let defaultsSuffixes = ["baseURL", "apiKey", "model", "enabledModels", "parallelEntries", "systemPrompt", "supportsVision"]
+    private static let defaultsSuffixes = [
+        "baseURL",
+        "apiKey",
+        "userClearedAPIKey",
+        "model",
+        "enabledModels",
+        "parallelEntries",
+        "systemPrompt",
+        "supportsVision",
+    ]
 
     /// Remove all UserDefaults keys associated with the given provider id.
     /// Uses `UserDefaults.standard` directly because the Defaults library
@@ -53,18 +67,24 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
         displayName: String,
         iconSystemName: String = "globe",
         iconAssetName: String? = nil,
+        category: ProviderCategory = .llm,
         defaultBaseURL: String,
         defaultModel: String,
+        defaultAPIKey: String? = nil,
         defaultSupportsVision: Bool = false,
         guideURL: String? = nil,
         isCustom: Bool = false,
+        isPublicFreeEndpoint: Bool = false,
         extraHeaders: [String: String]? = nil
     ) {
         self.id = id
         self.displayName = displayName
         self.iconSystemName = iconSystemName
         self.iconAssetName = iconAssetName
+        self.categoryOverride = category
+        self.defaultAPIKey = defaultAPIKey
         self.isCustom = isCustom
+        self.isPublicFreeEndpoint = isPublicFreeEndpoint
         self.extraHeaders = extraHeaders
         self.baseURLKey = .init("provider_\(id)_baseURL", default: defaultBaseURL)
         self.modelKey = .init("provider_\(id)_model", default: defaultModel)
@@ -76,6 +96,7 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
         )
         self.supportsVisionKey = .init("provider_\(id)_supportsVision", default: defaultSupportsVision)
         self.apiKeyKey = .init("provider_\(id)_apiKey", default: "")
+        self.userClearedAPIKeyKey = .init("provider_\(id)_userClearedAPIKey", default: false)
         self.guideURL = guideURL
     }
 
@@ -85,12 +106,26 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
             displayName: definition.name,
             iconSystemName: "server.rack",
             iconAssetName: nil,
+            category: .custom,
             defaultBaseURL: definition.defaultBaseURL,
             defaultModel: definition.defaultModel,
+            defaultAPIKey: nil,
             defaultSupportsVision: definition.supportsVision,
             isCustom: true,
-            extraHeaders: nil
+            isPublicFreeEndpoint: false,
+            extraHeaders: definition.customHeaders.isEmpty ? nil : definition.customHeaders
         )
+    }
+
+    /// Effective custom headers merged with any runtime updates persisted on `CustomProviderDefinition`.
+    var effectiveExtraHeaders: [String: String] {
+        var merged = extraHeaders ?? [:]
+        if isCustom,
+           let def = Defaults[.customProviders].first(where: { $0.id == id })
+        {
+            merged = def.customHeaders
+        }
+        return HTTPHeaderSanitizer.sanitizeHeaders(merged)
     }
 
     private var usesCustomEndpoint: Bool {
@@ -105,11 +140,58 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
     }
 
     var rawAPIKey: String {
-        KeychainSecretStore.shared.secret(forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+        let stored = KeychainSecretStore.shared.secret(forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+        if ProviderEndpointURL.normalizedAPIKey(stored) != nil {
+            return stored
+        }
+        if isPublicFreeEndpoint,
+           !Defaults[userClearedAPIKeyKey],
+           let defaultAPIKey,
+           ProviderEndpointURL.normalizedAPIKey(defaultAPIKey) != nil
+        {
+            return defaultAPIKey
+        }
+        return stored
     }
 
     func setAPIKey(_ value: String) {
-        KeychainSecretStore.shared.setSecret(value, forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+        if ProviderEndpointURL.normalizedAPIKey(value) == nil {
+            KeychainSecretStore.shared.deleteSecret(forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+            if isPublicFreeEndpoint {
+                Defaults[userClearedAPIKeyKey] = true
+            }
+        } else {
+            KeychainSecretStore.shared.setSecret(value, forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+            if isPublicFreeEndpoint {
+                Defaults[userClearedAPIKeyKey] = false
+            }
+        }
+    }
+
+    /// Restores the built-in placeholder key (e.g. `"abc"`) for a public free endpoint by clearing
+    /// any user Keychain override and resetting `userClearedAPIKeyKey`.
+    func restoreDefaultAPIKey() {
+        KeychainSecretStore.shared.deleteSecret(forKey: apiKeyKey.name, legacyDefaultsKey: apiKeyKey.name)
+        Defaults[userClearedAPIKeyKey] = false
+    }
+
+    /// One-click disable for a public free endpoint: removes it from `enabledProviders` and `providerOrder`,
+    /// optionally falling back to `"google"` when no other provider remains enabled.
+    @MainActor
+    func disableAndFallbackIfEmpty(fallbackProviderID: String? = "google") {
+        var enabled = Defaults[.enabledProviders]
+        enabled.remove(id)
+        if enabled.isEmpty, let fallbackProviderID {
+            enabled.insert(fallbackProviderID)
+        }
+        Defaults[.enabledProviders] = enabled
+        Defaults[.providerOrder].removeAll { $0 == id }
+        if let fallbackProviderID,
+           enabled.contains(fallbackProviderID),
+           !Defaults[.providerOrder].contains(fallbackProviderID)
+        {
+            Defaults[.providerOrder].append(fallbackProviderID)
+        }
     }
 
     @MainActor
@@ -200,7 +282,7 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
         if let apiKey {
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
-        for (name, value) in extraHeaders ?? [:] {
+        for (name, value) in effectiveExtraHeaders {
             request.setValue(value, forHTTPHeaderField: name)
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)

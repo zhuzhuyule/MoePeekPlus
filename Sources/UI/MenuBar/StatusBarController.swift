@@ -97,7 +97,7 @@ enum StatusBarMenuSpec {
 }
 
 /// Native macOS `NSStatusItem` controller replacing SwiftUI `MenuBarExtra`.
-/// - Left-click opens a strictly 3-group, 7-item (≤ 8) Aqua light menu with shortcut hints and
+/// - Left-click opens a strictly 3-group, 8-item (≤ 8) Aqua light menu with shortcut hints and
 ///   a 6pt clipboard-monitor status dot (`#94A3B8` off / `#059669` on).
 /// - Right-click dispatches immediately with zero menu flash to `openSettings` (default) or `openLookup`.
 /// - Automatically syncs custom menu bar icon preferences (`menuBarIconStyle` / `menuBarCustomIcon*`).
@@ -105,6 +105,7 @@ enum StatusBarMenuSpec {
 final class StatusBarController: NSObject, NSMenuDelegate {
     struct Actions {
         var onScreenshotOCR: @MainActor () -> Void
+        var onSilentOCR: @MainActor () -> Void
         var onOpenLookup: @MainActor () -> Void
         var onTranslateClipboardOnce: @MainActor () -> Void
         var onToggleClipboardMonitor: @MainActor () -> Void
@@ -348,17 +349,22 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    // MARK: - Left-Click Menu Construction (3 Groups, 7 Top-Level Items ≤ 8)
+    // MARK: - Left-Click Menu Construction (3 Groups, 8 Top-Level Items ≤ 8)
 
     func buildMenu() -> NSMenu {
         let menu = NSMenu(title: AppIdentity.displayName)
         menu.autoenablesItems = false
 
-        // Group 1: 动作区 (4 items)
+        // Group 1: 动作区 (5 items)
         let ocrItem = makeItem(
             title: String(localized: "截图 OCR"),
             action: #selector(triggerScreenshotOCR),
             shortcutName: .ocrScreenshot
+        )
+        let silentOCRItem = makeItem(
+            title: String(localized: "静默 OCR"),
+            action: #selector(triggerSilentOCR),
+            shortcutName: .silentOCR
         )
         let lookupItem = makeItem(
             title: String(localized: "输入查词"),
@@ -387,6 +393,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         monitorItem.representedObject = StatusBarMenuSpec.dotHex(isEnabled: monitorEnabled)
 
         menu.addItem(ocrItem)
+        menu.addItem(silentOCRItem)
         menu.addItem(lookupItem)
         menu.addItem(clipboardOnceItem)
         menu.addItem(monitorItem)
@@ -453,6 +460,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     // MARK: - Selectors
 
     @objc private func triggerScreenshotOCR() { actions.onScreenshotOCR() }
+    @objc private func triggerSilentOCR() { actions.onSilentOCR() }
     @objc private func triggerOpenLookup() { actions.onOpenLookup() }
     @objc private func triggerTranslateClipboardOnce() { actions.onTranslateClipboardOnce() }
     @objc private func triggerToggleClipboardMonitor() { actions.onToggleClipboardMonitor() }

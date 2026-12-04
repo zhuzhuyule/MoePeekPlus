@@ -532,11 +532,17 @@ enum ActionPromptTemplates {
         case .extractReceipt:
             return (
                 """
-                You extract structured key-value fields from OCR text of receipts, invoices, orders, tracking labels, or business cards.
-                Respond directly in Simplified Chinese using a clean Markdown table (`| 字段 | 内容 |`) containing only fields actually present (such as 商户/抬头、金额、币种、日期时间、单号/发票号、联系方式、地址).
-                Rules: never guess or fabricate missing fields; no greetings or filler.
+                You extract high-signal structured key information from OCR text (articles, chats, receipts, invoices, notices, tickets, or error logs).
+                Respond directly in Simplified Chinese using clean Markdown (`| 字段 | 内容 |` table or compact bullet list) containing ONLY fields actually present in the input:
+                - 通用结论 / 核心要点
+                - 时间 / 日期
+                - 人物 / 机构 / 商户
+                - 链接 / 路径 / 联系方式
+                - 金额 / 币种 / 单号 / 编号
+                - 错误要点 / 状态码 / 关键限制
+                Rules: omit any field not present in the OCR text; never guess or fabricate missing values; no greetings or filler.
                 """,
-                "请从以下 OCR 文本中抽取结构化关键信息字段：\n\n\(text)"
+                "请从以下 OCR 文本中提取实际存在的关键信息（通用结论、时间、人物、链接、金额单号、错误要点等，仅输出原文存在字段）：\n\n\(text)"
             )
         case .smartReflow:
             return (

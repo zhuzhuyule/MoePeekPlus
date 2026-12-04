@@ -65,7 +65,7 @@ final class OpenAIConnectionManager {
         if let normalizedKey = ProviderEndpointURL.normalizedAPIKey(apiKey) {
             request.setValue("Bearer \(normalizedKey)", forHTTPHeaderField: "Authorization")
         }
-        for (name, value) in extraHeaders ?? [:] {
+        for (name, value) in HTTPHeaderSanitizer.sanitizeHeaders(extraHeaders) {
             request.setValue(value, forHTTPHeaderField: name)
         }
 
@@ -157,7 +157,7 @@ final class OpenAIConnectionManager {
         if let normalizedKey = ProviderEndpointURL.normalizedAPIKey(apiKey) {
             request.setValue("Bearer \(normalizedKey)", forHTTPHeaderField: "Authorization")
         }
-        for (name, value) in extraHeaders ?? [:] {
+        for (name, value) in HTTPHeaderSanitizer.sanitizeHeaders(extraHeaders) {
             request.setValue(value, forHTTPHeaderField: name)
         }
 

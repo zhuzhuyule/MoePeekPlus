@@ -565,8 +565,8 @@ enum OCRSpecialAction: String, CaseIterable, Codable, Equatable, Hashable, Ident
         case .tableToMarkdown: String(localized: "表格 → Markdown")
         case .formulaToLaTeX: String(localized: "公式 → LaTeX")
         case .restoreCode: String(localized: "代码截图还原")
-        case .extractReceipt: String(localized: "票据 / 信息抽取")
-        case .smartReflow: String(localized: "智能排版整理")
+        case .extractReceipt: String(localized: "提取关键信息")
+        case .smartReflow: String(localized: "智能转写")
         }
     }
 
@@ -575,8 +575,8 @@ enum OCRSpecialAction: String, CaseIterable, Codable, Equatable, Hashable, Ident
         case .tableToMarkdown: String(localized: "还原表格为标准 Markdown / 可粘贴表格")
         case .formulaToLaTeX: String(localized: "提取数学公式为 $ / $$ LaTeX 代码")
         case .restoreCode: String(localized: "修复 OCR 代码缩进与 0/O、1/l 误识")
-        case .extractReceipt: String(localized: "抽取金额、日期、单号、抬头键值对")
-        case .smartReflow: String(localized: "清理 PDF 双栏与碎断行，保留结构")
+        case .extractReceipt: String(localized: "抽取通用结论、时间、人物、链接、金额单号与错误要点")
+        case .smartReflow: String(localized: "清理 PDF 双栏与碎断行，保留段落与列表结构")
         }
     }
 

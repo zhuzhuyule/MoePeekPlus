@@ -177,6 +177,18 @@ final class TranslationProviderRegistry {
     static func builtIn() -> TranslationProviderRegistry {
         var allProviders: [any TranslationProvider] = [
             // Free Translation
+            OpenAICompatibleProvider(
+                id: "bilibili-index-translate",
+                displayName: "B站免费翻译（Index-Translate）",
+                iconSystemName: "character.book.closed",
+                iconAssetName: nil,
+                category: .freeTranslation,
+                defaultBaseURL: "https://index-translate.bilibili.com/v1",
+                defaultModel: "Index-Translate-35B-A3B",
+                defaultAPIKey: "abc",
+                defaultSupportsVision: false,
+                isPublicFreeEndpoint: true
+            ),
             GoogleTranslateProvider(),
             BingTranslateProvider(),
             YoudaoTranslateProvider(),

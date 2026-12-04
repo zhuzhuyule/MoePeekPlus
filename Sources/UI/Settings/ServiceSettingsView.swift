@@ -100,14 +100,29 @@ struct ServiceSettingsView: View {
 
             SettingsLightDivider()
 
-            HStack {
+            HStack(spacing: 8) {
                 Button {
                     showingAddSheet = true
                 } label: {
-                    Image(systemName: "plus")
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("添加自定义 LLM")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(LightThemeTokens.activePillText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity)
+                    .background(LightThemeTokens.activePillBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 1)
+                    )
                 }
-                .buttonStyle(.borderless)
-                .help(String(localized: "Add Custom Provider"))
+                .buttonStyle(.plain)
+                .help(String(localized: "添加自定义 OpenAI 兼容 LLM 服务"))
 
                 Button {
                     if let id = selectedProviderID,
@@ -117,15 +132,21 @@ struct ServiceSettingsView: View {
                         providerToDelete = provider
                     }
                 } label: {
-                    Image(systemName: "minus")
+                    Image(systemName: "trash")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isSelectedProviderDeletable ? LightThemeTokens.errorText : LightThemeTokens.textTertiary)
+                        .frame(width: 26, height: 26)
+                        .background(LightThemeTokens.subtleSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
+                        )
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .disabled(!isSelectedProviderDeletable)
-                .help(String(localized: "Delete Provider"))
-
-                Spacer()
+                .help(String(localized: "删除选中的自定义服务并清理密钥"))
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(LightThemeTokens.cardBackground)
         }

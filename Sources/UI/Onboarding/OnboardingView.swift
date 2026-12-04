@@ -19,27 +19,39 @@ struct OnboardingView: View {
         registry.providers.first { $0.id == "openai" } as? OpenAICompatibleProvider
     }
 
-    private enum Page: Equatable {
+    enum OnboardingPage: Equatable, Sendable {
         case welcome, accessibility, screenRecording
         case providerSelection, openaiSetup, appleTranslation
     }
 
-    private var pages: [Page] {
-        var result: [Page] = [.welcome, .accessibility, .screenRecording, .providerSelection]
-        if enabledProviders.contains("openai"), openaiProvider != nil {
+    /// Pure page-sequence resolver so unit tests can verify fresh installs never stall on `.openaiSetup`.
+    static func resolvedPages(
+        enabledProviders: Set<String>,
+        availableProviderIDs: Set<String>
+    ) -> [OnboardingPage] {
+        var result: [OnboardingPage] = [.welcome, .accessibility, .screenRecording, .providerSelection]
+        if enabledProviders.contains("openai"), availableProviderIDs.contains("openai") {
             result.append(.openaiSetup)
         }
         #if canImport(Translation)
         if #available(macOS 15.0, *),
-           registry.providers.contains(where: { $0.id == "apple" }),
-           enabledProviders.contains("apple") {
+           availableProviderIDs.contains("apple"),
+           enabledProviders.contains("apple")
+        {
             result.append(.appleTranslation)
         }
         #endif
         return result
     }
 
-    private var currentPage: Page {
+    private var pages: [OnboardingPage] {
+        Self.resolvedPages(
+            enabledProviders: enabledProviders,
+            availableProviderIDs: Set(registry.providers.map(\.id))
+        )
+    }
+
+    private var currentPage: OnboardingPage {
         guard currentPageIndex < pages.count else { return pages.last ?? .welcome }
         return pages[currentPageIndex]
     }
@@ -254,8 +266,14 @@ struct OnboardingView: View {
 
     // MARK: - Provider Selection Step
 
-    /// Core providers shown during onboarding (subset of all available providers).
-    private static let onboardingProviderIDs = ["openai", "google", "apple"]
+    /// Core providers shown during onboarding: built-in Bilibili free translate + free fallback engines.
+    static let onboardingProviderIDs = [
+        "bilibili-index-translate",
+        "google",
+        "bing",
+        "youdao",
+        "apple",
+    ]
 
     private var onboardingProviders: [any TranslationProvider] {
         Self.onboardingProviderIDs.compactMap { id in
@@ -264,40 +282,42 @@ struct OnboardingView: View {
     }
 
     private var providerSelectionStep: some View {
-        VStack(spacing: 16) {
-            Spacer()
-
+        VStack(spacing: 12) {
             Image(systemName: "globe")
-                .font(.system(size: 40))
-                .foregroundStyle(.blue)
+                .font(.system(size: 34))
+                .foregroundStyle(LightThemeTokens.activePillText)
+                .padding(.top, 16)
 
-            Text("Select Translation Service")
-                .font(.title2.bold())
+            Text("选择翻译服务")
+                .font(.title3.bold())
+                .foregroundStyle(LightThemeTokens.textPrimary)
 
-            Text("Enable at least one translation service.\nYou can enable multiple services for comparison.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Text("已默认开启「B站免费翻译（Index-Translate）」，可随时勾选 Google / Bing / Youdao / Apple 作为兜底引擎。")
+                .font(.caption)
+                .foregroundStyle(LightThemeTokens.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
 
-            VStack(spacing: 10) {
-                ForEach(onboardingProviders, id: \.id) { provider in
-                    providerToggleRow(provider)
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(onboardingProviders, id: \.id) { provider in
+                        providerToggleRow(provider)
+                    }
                 }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 2)
             }
-            .padding(.horizontal, 24)
 
             if enabledProviders.isEmpty {
-                Text("Please select at least one translation service")
+                Label("请至少启用一个翻译服务", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(LightThemeTokens.errorText)
             }
 
-            Text("More translation services available in Settings")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-
-            Spacer()
+            Text("更多模型与自定义 LLM 可稍后在「偏好设置 → 服务」中配置")
+                .font(.caption2)
+                .foregroundStyle(LightThemeTokens.textTertiary)
+                .padding(.bottom, 10)
         }
     }
 
@@ -312,33 +332,47 @@ struct OnboardingView: View {
             }
             enabledProviders = current
         } label: {
-            HStack(spacing: 12) {
-                ProviderIconView(provider: provider, font: .title3, size: 28)
-                    .foregroundStyle(isEnabled ? .blue : .secondary)
+            HStack(spacing: 10) {
+                ProviderIconView(provider: provider, font: .title3, size: 24)
+                    .foregroundStyle(isEnabled ? LightThemeTokens.activePillText : LightThemeTokens.textSecondary)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(provider.displayName)
-                        .font(.headline)
+                    HStack(spacing: 6) {
+                        Text(provider.displayName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                            .lineLimit(1)
+
+                        if provider.id == "bilibili-index-translate" {
+                            Text("免费 · 默认")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(LightThemeTokens.localBadgeText)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(LightThemeTokens.localBadgeBackground, in: Capsule())
+                        }
+                    }
                     Text(providerDescription(for: provider.id))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.caption2)
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .lineLimit(1)
                 }
 
                 Spacer()
 
                 Image(systemName: isEnabled ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isEnabled ? .blue : .secondary)
+                    .font(.system(size: 16))
+                    .foregroundStyle(isEnabled ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(isEnabled ? Color.blue.opacity(0.08) : Color.secondary.opacity(0.05))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isEnabled ? LightThemeTokens.activePillBackground : LightThemeTokens.cardBackground)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(isEnabled ? Color.blue.opacity(0.3) : Color.clear, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(isEnabled ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -346,10 +380,13 @@ struct OnboardingView: View {
 
     private func providerDescription(for id: String) -> String {
         switch id {
+        case "bilibili-index-translate": String(localized: "内置公开免费端点，开箱即用，可随时关闭")
+        case "google": String(localized: "免费兜底，无需 API Key")
+        case "bing": String(localized: "免费兜底，无需 API Key")
+        case "youdao": String(localized: "免费兜底，无需 API Key")
+        case "apple": String(localized: "系统本地离线翻译，无需 API Key（macOS 15+）")
         case "openai": String(localized: "OpenAI-compatible API, requires API Key")
         case "openrouter": String(localized: "Unified API for 200+ models, requires API Key")
-        case "google": String(localized: "Free, no API key needed.")
-        case "apple": String(localized: "Built-in system translation, no API Key needed (macOS 15+)")
         default: ""
         }
     }
