@@ -21,13 +21,90 @@ struct SettingsLightCanvas<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: spacing) {
+            // Settings tabs hold a small fixed set of sections; eager VStack avoids
+            // macOS 26 LazyLayoutViewCache phase-mutation & AppKit control destroy/rebuild loops.
+            VStack(alignment: .leading, spacing: spacing) {
                 content
             }
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(LightThemeTokens.subtleSurface)
+    }
+}
+
+/// Normalized, equality-guarded Slider binding helpers to prevent macOS 26 Solarium
+/// `NSSlider` step-alignment write-back oscillations (e.g. non-step persisted values or
+/// `Int($0)` truncation).
+enum SettingsSliderBinding {
+    static func snappedInt(
+        _ value: Double,
+        in range: ClosedRange<Int>,
+        step: Int
+    ) -> Int {
+        guard value.isFinite else { return range.lowerBound }
+        let safeStep = max(1, step)
+        let clamped = min(max(value, Double(range.lowerBound)), Double(range.upperBound))
+        let offset = clamped - Double(range.lowerBound)
+        let steps = (offset / Double(safeStep)).rounded()
+        let snapped = range.lowerBound + Int(steps) * safeStep
+        return min(max(snapped, range.lowerBound), range.upperBound)
+    }
+
+    static func intBinding(
+        _ source: Binding<Int>,
+        in range: ClosedRange<Int>,
+        step: Int
+    ) -> Binding<Double> {
+        Binding(
+            get: {
+                Double(snappedInt(Double(source.wrappedValue), in: range, step: step))
+            },
+            set: { newValue in
+                let currentRaw = source.wrappedValue
+                let currentSnapped = snappedInt(Double(currentRaw), in: range, step: step)
+                let nextSnapped = snappedInt(newValue, in: range, step: step)
+                guard nextSnapped != currentSnapped, nextSnapped != currentRaw else { return }
+                source.wrappedValue = nextSnapped
+            }
+        )
+    }
+
+    static func snappedDouble(
+        _ value: Double,
+        in range: ClosedRange<Double>,
+        step: Double
+    ) -> Double {
+        guard value.isFinite else { return range.lowerBound }
+        let clamped = min(max(value, range.lowerBound), range.upperBound)
+        guard step > 0 else { return clamped }
+        let steps = ((clamped - range.lowerBound) / step).rounded()
+        let snapped = range.lowerBound + steps * step
+        // Eliminate binary floating-point tail noise (e.g. 0.6000000000000001).
+        let rounded = (snapped * 10_000).rounded() / 10_000
+        return min(max(rounded, range.lowerBound), range.upperBound)
+    }
+
+    static func doubleBinding(
+        _ source: Binding<Double>,
+        in range: ClosedRange<Double>,
+        step: Double,
+        epsilon: Double = 1e-4
+    ) -> Binding<Double> {
+        Binding(
+            get: {
+                snappedDouble(source.wrappedValue, in: range, step: step)
+            },
+            set: { newValue in
+                let currentRaw = source.wrappedValue
+                let currentSnapped = snappedDouble(currentRaw, in: range, step: step)
+                let nextSnapped = snappedDouble(newValue, in: range, step: step)
+                guard abs(nextSnapped - currentSnapped) > epsilon,
+                      abs(nextSnapped - currentRaw) > epsilon
+                else { return }
+                source.wrappedValue = nextSnapped
+            }
+        )
     }
 }
 
@@ -76,6 +153,16 @@ struct KeepAliveVisibilityHost<Content: View>: NSViewRepresentable {
         if isActive && updatesRootView {
             nsView.rootView = makeContent()
         }
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsView _: NSHostingView<Content>,
+        context _: Context
+    ) -> CGSize? {
+        // Defer strictly to parent proposed size so outer layout never queries inner
+        // NSHostingView.fittingSize and re-enters ViewGraphRootValueUpdater.
+        proposal.replacingUnspecifiedDimensions()
     }
 }
 

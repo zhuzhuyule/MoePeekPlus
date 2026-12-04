@@ -25,11 +25,19 @@ struct ExcludedAppsSettingsView: View {
         // Insert into destination set BEFORE removing from source so bundleID is never transiently absent.
         switch mode {
         case .disabled:
-            excludedAppBundleIDs.insert(bundleID)
-            optionOnlyTriggerAppBundleIDs.remove(bundleID)
+            if !excludedAppBundleIDs.contains(bundleID) {
+                excludedAppBundleIDs.insert(bundleID)
+            }
+            if optionOnlyTriggerAppBundleIDs.contains(bundleID) {
+                optionOnlyTriggerAppBundleIDs.remove(bundleID)
+            }
         case .optionOnly:
-            optionOnlyTriggerAppBundleIDs.insert(bundleID)
-            excludedAppBundleIDs.remove(bundleID)
+            if !optionOnlyTriggerAppBundleIDs.contains(bundleID) {
+                optionOnlyTriggerAppBundleIDs.insert(bundleID)
+            }
+            if excludedAppBundleIDs.contains(bundleID) {
+                excludedAppBundleIDs.remove(bundleID)
+            }
         }
     }
 
@@ -73,7 +81,7 @@ struct ExcludedAppsSettingsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 0) {
+                        VStack(spacing: 0) {
                             ForEach(resolvedApps, id: \.bundleID) { app in
                                 HStack(spacing: 10) {
                                     Image(nsImage: app.icon)

@@ -111,7 +111,11 @@ struct TargetLanguageSettingsView: View {
                     favoriteCodes: favoriteTargetLanguages
                 )
             },
-            set: { targetLanguage = $0 }
+            set: { newValue in
+                if targetLanguage != newValue {
+                    targetLanguage = newValue
+                }
+            }
         )
     }
 
@@ -135,12 +139,18 @@ struct TargetLanguageSettingsView: View {
 
     private func reconcilePersistedValues() {
         let normalized = SupportedLanguages.normalizedTargetCodes(favoriteTargetLanguages)
-        favoriteTargetLanguages = normalized.isEmpty
+        let resolvedFavorites = normalized.isEmpty
             ? SupportedLanguages.defaultTargetCodes
             : normalized
-        targetLanguage = SupportedLanguages.resolvedTarget(
+        if favoriteTargetLanguages != resolvedFavorites {
+            favoriteTargetLanguages = resolvedFavorites
+        }
+        let resolvedTarget = SupportedLanguages.resolvedTarget(
             targetLanguage,
-            favoriteCodes: favoriteTargetLanguages
+            favoriteCodes: resolvedFavorites
         )
+        if targetLanguage != resolvedTarget {
+            targetLanguage = resolvedTarget
+        }
     }
 }

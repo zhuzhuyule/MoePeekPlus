@@ -14,7 +14,6 @@ struct GeneralSettingsView: View {
     @Default(.popupDefaultWidth) private var popupDefaultWidth
     @Default(.popupDefaultHeight) private var popupDefaultHeight
     @Default(.popupFontSize) private var popupFontSize
-    @Default(.popupFontName) private var popupFontName
     @Default(.renderMarkdownResults) private var renderMarkdownResults
     @Default(.captureRichText) private var captureRichText
     @Default(.pureOCRSilentCopy) private var pureOCRSilentCopy
@@ -91,8 +90,10 @@ struct GeneralSettingsView: View {
             },
             set: { selection in
                 let target = selection.routingTarget
-                ocrRoutingStrategy = target.strategy
-                if let preset = target.preset {
+                if ocrRoutingStrategy != target.strategy {
+                    ocrRoutingStrategy = target.strategy
+                }
+                if let preset = target.preset, ocrGatewayPreset != preset {
                     ocrGatewayPreset = preset
                 }
             }
@@ -112,21 +113,6 @@ struct GeneralSettingsView: View {
 
     @State private var launchAtLogin = false
     @State private var showRestartAlert = false
-    @State private var availableFonts: [String] = []
-
-    /// One-time cached system font family list so `NSFontManager.shared.availableFontFamilies`
-    /// never blocks `@MainActor` repeatedly on Settings mounts.
-    @MainActor
-    private enum SystemFontFamilyCache {
-        static var cached: [String]?
-
-        static func loadIfNeeded() -> [String] {
-            if let cached { return cached }
-            let list = NSFontManager.shared.availableFontFamilies.sorted()
-            cached = list
-            return list
-        }
-    }
 
     var body: some View {
         SettingsLightCanvas {
@@ -339,7 +325,15 @@ struct GeneralSettingsView: View {
                         Text("外语占比触发翻译阈值：\(Int((smartModeForeignThreshold * 100).rounded()))%")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(LightThemeTokens.textPrimary)
-                        Slider(value: $smartModeForeignThreshold, in: 0.60...0.95, step: 0.05)
+                        Slider(
+                            value: SettingsSliderBinding.doubleBinding(
+                                $smartModeForeignThreshold,
+                                in: 0.60...0.95,
+                                step: 0.05
+                            ),
+                            in: 0.60...0.95,
+                            step: 0.05
+                        )
                     }
 
                     Toggle("结合前台 App 上下文微调（IDE/终端偏向解释，阅读类偏向翻译）", isOn: $smartModeUseAppContext)
@@ -485,7 +479,15 @@ struct GeneralSettingsView: View {
                         Text("Detection Sensitivity: \(confidenceThreshold, specifier: "%.1f")")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(LightThemeTokens.textPrimary)
-                        Slider(value: $confidenceThreshold, in: 0.1...0.8, step: 0.1)
+                        Slider(
+                            value: SettingsSliderBinding.doubleBinding(
+                                $confidenceThreshold,
+                                in: 0.1...0.8,
+                                step: 0.1
+                            ),
+                            in: 0.1...0.8,
+                            step: 0.1
+                        )
                     }
                     Text("Lower = more aggressive detection (may be inaccurate); Higher = more conservative (may return unknown)")
                         .font(.system(size: 11))
@@ -504,9 +506,10 @@ struct GeneralSettingsView: View {
                         .foregroundStyle(LightThemeTokens.textPrimary)
                         .frame(width: 140, alignment: .leading)
                     Slider(
-                        value: Binding(
-                            get: { Double(popupDefaultWidth) },
-                            set: { popupDefaultWidth = Int($0) }
+                        value: SettingsSliderBinding.intBinding(
+                            $popupDefaultWidth,
+                            in: 280...800,
+                            step: 10
                         ),
                         in: 280...800,
                         step: 10
@@ -519,9 +522,10 @@ struct GeneralSettingsView: View {
                         .foregroundStyle(LightThemeTokens.textPrimary)
                         .frame(width: 140, alignment: .leading)
                     Slider(
-                        value: Binding(
-                            get: { Double(popupDefaultHeight) },
-                            set: { popupDefaultHeight = Int($0) }
+                        value: SettingsSliderBinding.intBinding(
+                            $popupDefaultHeight,
+                            in: 200...800,
+                            step: 10
                         ),
                         in: 200...800,
                         step: 10
@@ -534,38 +538,17 @@ struct GeneralSettingsView: View {
                         .foregroundStyle(LightThemeTokens.textPrimary)
                         .frame(width: 140, alignment: .leading)
                     Slider(
-                        value: Binding(
-                            get: { Double(popupFontSize) },
-                            set: { popupFontSize = Int($0) }
+                        value: SettingsSliderBinding.intBinding(
+                            $popupFontSize,
+                            in: 12...24,
+                            step: 1
                         ),
                         in: 12...24,
                         step: 1
                     )
                 }
 
-                HStack(spacing: 12) {
-                    Text("Font:")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(LightThemeTokens.textPrimary)
-                    Spacer()
-                    Picker("Font:", selection: $popupFontName) {
-                        Text("System Default")
-                            .tag("")
-                        if !popupFontName.isEmpty, !availableFonts.contains(popupFontName) {
-                            Text(popupFontName)
-                                .tag(popupFontName)
-                        }
-                        if !availableFonts.isEmpty {
-                            Divider()
-                            ForEach(availableFonts, id: \.self) { family in
-                                Text(family)
-                                    .tag(family)
-                            }
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220)
-                }
+                PopupFontPickerRow()
 
                 Toggle("Render Markdown in results", isOn: $renderMarkdownResults)
                     .toggleStyle(.switch)
@@ -609,16 +592,9 @@ struct GeneralSettingsView: View {
                 lastPersistedOCRToken = stored
                 didLoadOCRToken = true
             }
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-            if availableFonts.isEmpty {
-                if let cached = SystemFontFamilyCache.cached {
-                    availableFonts = cached
-                } else {
-                    Task { @MainActor in
-                        await Task.yield()
-                        availableFonts = SystemFontFamilyCache.loadIfNeeded()
-                    }
-                }
+            let isLaunchEnabled = SMAppService.mainApp.status == .enabled
+            if launchAtLogin != isLaunchEnabled {
+                launchAtLogin = isLaunchEnabled
             }
         }
         .onDisappear {
@@ -869,6 +845,77 @@ struct GeneralSettingsView: View {
             try MenuBarIconStore.importIcon(from: url)
         } catch {
             iconImportError = error.localizedDescription
+        }
+    }
+}
+
+/// Isolated subview for the 200+ item system font picker so unrelated `@Default` mutations
+/// in `GeneralSettingsView` never trigger `AppKitPopUpAdaptor` full-menu rebuilds or
+/// repeated `CTFontCopyDisplayName` lookups.
+private struct PopupFontPickerRow: View {
+    @Default(.popupFontName) private var popupFontName
+    @State private var availableFonts: [String] = SystemFontFamilyCache.cached ?? []
+
+    @MainActor
+    private enum SystemFontFamilyCache {
+        static var cached: [String]?
+
+        static func loadIfNeeded() -> [String] {
+            if let cached { return cached }
+            let list = NSFontManager.shared.availableFontFamilies.sorted()
+            cached = list
+            return list
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text("Font:")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(LightThemeTokens.textPrimary)
+            Spacer()
+            Picker(
+                "Font:",
+                selection: Binding(
+                    get: { popupFontName },
+                    set: { newValue in
+                        if popupFontName != newValue {
+                            popupFontName = newValue
+                        }
+                    }
+                )
+            ) {
+                Text("System Default")
+                    .tag("")
+                if !popupFontName.isEmpty, !availableFonts.contains(popupFontName) {
+                    Text(popupFontName)
+                        .tag(popupFontName)
+                }
+                if !availableFonts.isEmpty {
+                    Divider()
+                    ForEach(availableFonts, id: \.self) { family in
+                        Text(family)
+                            .tag(family)
+                    }
+                }
+            }
+            .labelsHidden()
+            .frame(width: 220)
+        }
+        .onAppear {
+            if availableFonts.isEmpty {
+                if let cached = SystemFontFamilyCache.cached {
+                    availableFonts = cached
+                } else {
+                    Task { @MainActor in
+                        await Task.yield()
+                        let loaded = SystemFontFamilyCache.loadIfNeeded()
+                        if availableFonts != loaded {
+                            availableFonts = loaded
+                        }
+                    }
+                }
+            }
         }
     }
 }

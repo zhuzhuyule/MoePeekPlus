@@ -98,7 +98,15 @@ struct TTSSettingsView: View {
                     Text("Default Speech Rate")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(LightThemeTokens.textPrimary)
-                    Slider(value: $speechRate, in: 0.1 ... 2.0, step: 0.05) {
+                    Slider(
+                        value: SettingsSliderBinding.doubleBinding(
+                            $speechRate,
+                            in: 0.1 ... 2.0,
+                            step: 0.05
+                        ),
+                        in: 0.1 ... 2.0,
+                        step: 0.05
+                    ) {
                         Text("Default Speech Rate")
                     }
                     .labelsHidden()
@@ -119,14 +127,14 @@ struct TTSSettingsView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .onChange(of: autoPlaySource) { _, on in
-                        if on { autoPlayTarget = false }
+                        if on, autoPlayTarget { autoPlayTarget = false }
                     }
 
                 Toggle("Auto-play translation result", isOn: $autoPlayTarget)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .onChange(of: autoPlayTarget) { _, on in
-                        if on { autoPlaySource = false }
+                        if on, autoPlaySource { autoPlaySource = false }
                     }
 
                 if autoPlayTarget {
@@ -158,7 +166,7 @@ struct TTSSettingsView: View {
                                     .foregroundStyle(LightThemeTokens.textPrimary)
                                     .frame(width: 84, alignment: .leading)
                                 Slider(
-                                    value: languageRateBinding(for: lang.code),
+                                    value: languageRateSliderBinding(for: lang.code),
                                     in: 0.1 ... 2.0,
                                     step: 0.05
                                 )
@@ -282,7 +290,19 @@ struct TTSSettingsView: View {
     private func languageRateBinding(for code: String) -> Binding<Double> {
         Binding(
             get: { languageRates[code] ?? speechRate },
-            set: { languageRates[code] = $0 }
+            set: { newValue in
+                if languageRates[code] != newValue {
+                    languageRates[code] = newValue
+                }
+            }
+        )
+    }
+
+    private func languageRateSliderBinding(for code: String) -> Binding<Double> {
+        SettingsSliderBinding.doubleBinding(
+            languageRateBinding(for: code),
+            in: 0.1 ... 2.0,
+            step: 0.05
         )
     }
 }

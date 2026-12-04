@@ -192,7 +192,10 @@ struct CapsuleCustomizationView: View {
         }
         .background(LightThemeTokens.subtleSurface)
         .onAppear {
-            searchState = SearchEngineSettingsState(persistedConfig: persistedSearchConfig)
+            let nextState = SearchEngineSettingsState(persistedConfig: persistedSearchConfig)
+            if searchState != nextState {
+                searchState = nextState
+            }
         }
         .onChange(of: triggerVisualTheme) { _, newTheme in
             if newTheme == .radialWheel {
