@@ -83,6 +83,8 @@ final class TriggerIconController: NSObject {
     var onCustomPromptRequested: ((_ title: String, _ instruction: String, _ selectedText: String) -> Void)?
     /// Invoked when「临时编辑」is selected from「更多」to open the popup lightweight scratchpad.
     var onTempEditorRequested: ((String) -> Void)?
+    /// Invoked when「信息编解码」or a local decode action opens the offline Codec Workbench (preview first, copy on demand).
+    var onCodecWorkbenchRequested: ((_ text: String, _ initialMode: CodecWorkbenchMode?, _ isAutoDetected: Bool) -> Void)?
     /// Optional testing/override hook for QR code presentation.
     var onQRCodeRequested: ((_ payload: String, _ subtitle: String) -> Void)?
     /// Legacy translate-only callback kept for backward compatibility.
@@ -288,8 +290,11 @@ final class TriggerIconController: NSObject {
                 self?.lastTriggerWasPrimaryBall = false
                 self?.send(.actionClicked(.translate))
             },
-            onHubRightClick: { [weak self] in
-                self?.handleRadialHubRightClick()
+            onHubRightShortClick: { [weak self] in
+                self?.handleRadialHubRightShortClick()
+            },
+            onHubRightLongPress: { [weak self] in
+                self?.handleRadialHubRightLongPress()
             },
             onCollapsedRightSmartPressStart: { [weak self] isControlLeft in
                 self?.beginCollapsedRightSmartHold(isControlLeft: isControlLeft)
@@ -492,10 +497,20 @@ final class TriggerIconController: NSObject {
         )
     }
 
-    /// Testing hook to simulate right-clicking the expanded radial wheel (jumps focus to the
-    /// trailing Smart/More sector and opens click-locked `SmartMoreMenuView` with `primary` / `smartIntentAction` at top).
+    /// Testing hook to simulate right-clicking the expanded radial wheel hub (short-click directly runs Smart Mode).
+    func triggerRadialHubRightShortClickForTesting() {
+        handleRadialHubRightShortClick()
+    }
+
+    /// Testing hook to simulate long-pressing right-click on the expanded radial wheel hub / smart sector
+    /// (opens click-locked `SmartMoreMenuView` with `primary` / `smartIntentAction` at top).
+    func triggerRadialHubRightLongPressForTesting() {
+        handleRadialHubRightLongPress()
+    }
+
+    /// Legacy testing hook alias for long-press menu opening.
     func triggerRadialHubRightClickForTesting() {
-        handleRadialHubRightClick()
+        handleRadialHubRightLongPress()
     }
 
     /// Testing hooks for collapsed-ball right-click / long-press right-click cross-expansion tracking.
@@ -631,7 +646,7 @@ final class TriggerIconController: NSObject {
         guard viewModel.externalWheelPressState == .holdingRightSmart(inside: true) else { return }
         didTriggerCollapsedRightLongPress = true
         viewModel.externalWheelPressState = nil
-        handleRadialHubRightClick()
+        handleRadialHubRightLongPress()
     }
 
     private func handleCollapsedRightHoldDragged(at screenPoint: NSPoint) {
@@ -658,7 +673,7 @@ final class TriggerIconController: NSObject {
             return
         }
         if isInside {
-            handleRadialHubRightClick()
+            handleRadialHubRightShortClick()
         } else if viewModel.isExpanded, !viewModel.isMoreMenuOpen {
             send(.mouseExited)
         }
@@ -778,7 +793,11 @@ final class TriggerIconController: NSObject {
         viewModel.externalWheelPressState = nil
     }
 
-    private func handleRadialHubRightClick() {
+    private func handleRadialHubRightShortClick() {
+        triggerSmartModeDirectly()
+    }
+
+    private func handleRadialHubRightLongPress() {
         cancelMoreHoverOpenTimer()
         cancelMoreBridgeCloseTimer()
         let menuResolution = Self.radialMoreMenuResolution(
@@ -1252,6 +1271,9 @@ final class TriggerIconController: NSObject {
 
         case .openTempEditor:
             onTempEditorRequested?(text)
+
+        case let .openCodecWorkbench(initialMode, isAutoDetected):
+            onCodecWorkbenchRequested?(text, initialMode, isAutoDetected)
 
         case .runSmartMode:
             onSmartModeRequested?(text)

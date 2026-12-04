@@ -6,11 +6,16 @@ import SwiftUI
 @MainActor
 final class PopupPanelController {
     var onDismiss: (() -> Void)?
+    /// Invoked before in-popup interactive controls fire actions so `SelectionMonitor` suppresses accidental self-triggers.
+    var onSelectionMonitorSuppress: (() -> Void)?
+    /// Optional override for presenting a QR code from inside the popup (defaults to internal `QRCodePanelController`).
+    var onShowQRCode: ((_ payload: String, _ subtitle: String) -> Void)?
     /// Allows auxiliary floating windows (e.g. recursive trigger ball / radial wheel / Smart menu / QR preview)
     /// to receive clicks without causing an unpinned popup panel to dismiss.
     var isAuxiliaryWindowAllowed: ((NSWindow) -> Bool)?
 
     private var panel: PopupPanel?
+    private let qrCodeController = QRCodePanelController()
     private var dismissMonitor: PopupDismissMonitor?
     private var copyShortcutDismissTask: Task<Void, Never>?
     nonisolated(unsafe) private var panelMoveObserver: NSObjectProtocol?
@@ -103,6 +108,48 @@ final class PopupPanelController {
             // into it, since PopupPanel.canBecomeKey is true.
             panel.orderFront(nil)
             scheduleResultResize()
+            startDismissMonitor()
+        }
+    }
+
+    /// Presents the popup panel near the cursor in lightweight offline Codec Workbench mode.
+    func showCodecWorkbenchAtCursor() {
+        let workbenchSize = CGSize(
+            width: max(CGFloat(Defaults[.popupDefaultWidth]), 440),
+            height: min(max(CGFloat(Defaults[.popupDefaultHeight]), 460), PopupPanelSizing.autoResizeDefaultCeiling)
+        )
+        let initialSize = setupPanel(overrideSize: workbenchSize)
+        guard let panel else { return }
+        panel.configureMinimumSize(forLookupMode: false)
+
+        let frame: NSRect
+        if let origin = restoredOrigin(for: initialSize) {
+            frame = NSRect(origin: origin, size: initialSize)
+        } else {
+            let cursorPos = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first(where: { $0.frame.contains(cursorPos) })
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+            if let screen {
+                frame = PopupPositioning.panelFrame(
+                    contentSize: initialSize,
+                    cursor: cursorPos,
+                    screen: screen
+                )
+            } else {
+                frame = NSRect(origin: NSPoint(x: 200, y: 200), size: initialSize)
+            }
+        }
+
+        panel.suppressNextMoveSave += 1
+        panel.setFrame(frame, display: !suppressWindowOrdering)
+        if suppressWindowOrdering {
+            isHeadlessVisible = true
+            panel.contentView?.layoutSubtreeIfNeeded()
+        } else {
+            previouslyActiveApp = NSWorkspace.shared.frontmostApplication
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
             startDismissMonitor()
         }
     }
@@ -237,6 +284,7 @@ final class PopupPanelController {
             panelMoveObserver = nil
         }
         ttsCoordinator?.stop()
+        qrCodeController.dismiss()
         panel?.dismissActivePopoverIfOpen()
         isHeadlessVisible = false
         panel?.contentView = nil
@@ -312,6 +360,21 @@ final class PopupPanelController {
                 },
                 onShowCopyToast: { [weak self] message in
                     self?.copyToastController.show(message: message)
+                },
+                onShowQRCode: { [weak self] payload, subtitle in
+                    guard let self else { return }
+                    if let onShowQRCode = self.onShowQRCode {
+                        onShowQRCode(payload, subtitle)
+                    } else if !self.suppressWindowOrdering {
+                        self.qrCodeController.show(
+                            payload: payload,
+                            displaySubtitle: subtitle,
+                            near: NSEvent.mouseLocation
+                        )
+                    }
+                },
+                onSuppressSelection: { [weak self] in
+                    self?.onSelectionMonitorSuppress?()
                 },
                 onResultLayoutChange: { [weak self] layout in
                     self?.resultLayout = layout
@@ -389,6 +452,7 @@ final class PopupPanelController {
 
     private func resizeForResultContent() {
         guard !coordinator.isTempEditorMode,
+              !coordinator.isCodecWorkbenchMode,
               let panel, isVisible, !panel.isUserResizing,
               panel.manualResizeGeneration != coordinator.translationGeneration,
               let resultContentHeight = resultLayout.contentHeight,
@@ -494,6 +558,16 @@ final class PopupPanelController {
     }
 
     private func handlePopupShortcut(_ shortcut: PopupPanelShortcut) -> Bool {
+        if coordinator.isCodecWorkbenchMode {
+            switch shortcut {
+            case .togglePin:
+                coordinator.isPinned.toggle()
+                return true
+            default:
+                return false
+            }
+        }
+
         if coordinator.isTempEditorMode {
             switch shortcut {
             case .copyAndClose:
@@ -573,6 +647,9 @@ final class PopupPanelController {
         }
         if let popoverWindow = panel.activePopover?.contentViewController?.view.window,
            window === popoverWindow {
+            return true
+        }
+        if qrCodeController.ownsWindow(window) {
             return true
         }
         if isAuxiliaryWindowAllowed?(window) == true {

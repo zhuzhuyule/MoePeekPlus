@@ -619,6 +619,7 @@ final class RadialWheelInteractiveNSView: NSView {
     static let defaultRightLongPressThreshold: TimeInterval = 0.28
 
     var sectors: [RadialSectorGeometry] = []
+    var smartSectorIndices: Set<Int> = []
     var innerRadius: CGFloat = TriggerRadialWheelMetrics.innerRadius
     var outerRadius: CGFloat = TriggerRadialWheelMetrics.outerRadius(forItemCount: 8, showLabels: true)
     var centerHubRadius: CGFloat = TriggerRadialWheelMetrics.centerHubRadius
@@ -629,6 +630,8 @@ final class RadialWheelInteractiveNSView: NSView {
     var onPressStateChanged: ((RadialWheelPressState) -> Void)?
     var onCenterLeftClick: (() -> Void)?
     var onRightSmartClick: (() -> Void)?
+    var onRightSmartShortClick: (() -> Void)?
+    var onRightSmartLongPress: (() -> Void)?
     var onSectorClick: ((Int) -> Void)?
 
     private(set) var hoveredHit: RadialHitResult = .outside
@@ -637,8 +640,10 @@ final class RadialWheelInteractiveNSView: NSView {
     private enum ActiveTrackKind {
         case leftCenter
         case leftSector(Int)
-        case leftControlSmart
-        case rightSmart
+        case leftControlSmartCenter
+        case leftControlSmartSector(Int)
+        case rightSmartCenter
+        case rightSmartSector(Int)
     }
 
     private var activeTrackKind: ActiveTrackKind?
@@ -757,11 +762,11 @@ final class RadialWheelInteractiveNSView: NSView {
         rightLongPressTimer = nil
         guard !didTriggerRightLongPress else { return }
         switch activeTrackKind {
-        case .rightSmart, .leftControlSmart:
+        case .rightSmartCenter, .rightSmartSector, .leftControlSmartCenter, .leftControlSmartSector:
             guard pressState == .holdingRightSmart(inside: true) else { return }
             didTriggerRightLongPress = true
             updatePressState(.idle)
-            onRightSmartClick?()
+            (onRightSmartLongPress ?? onRightSmartClick)?()
         default:
             break
         }
@@ -805,10 +810,21 @@ final class RadialWheelInteractiveNSView: NSView {
         guard hit != .outside else { return }
 
         if event.modifierFlags.contains(.control) {
-            didTriggerRightLongPress = false
-            activeTrackKind = .leftControlSmart
-            updatePressState(.holdingRightSmart(inside: true))
-            startRightLongPressTimer()
+            switch hit {
+            case .centerHub:
+                didTriggerRightLongPress = false
+                activeTrackKind = .leftControlSmartCenter
+                updatePressState(.holdingRightSmart(inside: true))
+                startRightLongPressTimer()
+            case let .sector(index) where smartSectorIndices.contains(index):
+                didTriggerRightLongPress = false
+                activeTrackKind = .leftControlSmartSector(index)
+                updatePressState(.holdingRightSmart(inside: true))
+                startRightLongPressTimer()
+            case .sector, .outside:
+                // Outer non-smart sectors strictly ignore Control+Left (never route to Smart Mode).
+                break
+            }
             return
         }
 
@@ -833,25 +849,38 @@ final class RadialWheelInteractiveNSView: NSView {
             updatePressState(.holdingCenterLeft(inside: hit == .centerHub))
         case let .leftSector(index):
             updatePressState(.holdingSector(index: index, inside: hit == .sector(index)))
-        case .leftControlSmart:
+        case .leftControlSmartCenter:
             guard !didTriggerRightLongPress else { return }
             let wasInside = (pressState == .holdingRightSmart(inside: true))
-            let isInside = (hit != .outside)
+            let isInside = (hit == .centerHub)
             updatePressState(.holdingRightSmart(inside: isInside))
             if !isInside {
                 cancelRightLongPressTimer()
             } else if !wasInside {
                 startRightLongPressTimer()
             }
-        case .rightSmart:
+        case let .leftControlSmartSector(index):
+            guard !didTriggerRightLongPress else { return }
+            let wasInside = (pressState == .holdingRightSmart(inside: true))
+            let isInside = (hit == .sector(index))
+            updatePressState(.holdingRightSmart(inside: isInside))
+            if !isInside {
+                cancelRightLongPressTimer()
+            } else if !wasInside {
+                startRightLongPressTimer()
+            }
+        case .rightSmartCenter, .rightSmartSector:
             break
         }
     }
 
     override func mouseUp(with event: NSEvent) {
         guard let activeTrackKind else { return }
-        if case .rightSmart = activeTrackKind {
+        switch activeTrackKind {
+        case .rightSmartCenter, .rightSmartSector:
             return
+        default:
+            break
         }
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
@@ -872,11 +901,14 @@ final class RadialWheelInteractiveNSView: NSView {
             if hit == .sector(index) {
                 onSectorClick?(index)
             }
-        case .leftControlSmart:
-            if !triggeredLongPress, hit != .outside {
-                onRightSmartClick?()
+        case .leftControlSmartCenter:
+            if !triggeredLongPress, hit == .centerHub {
+                (onRightSmartShortClick ?? onRightSmartClick)?()
             }
-        case .rightSmart:
+        case .leftControlSmartSector:
+            // Smart/More sector opens SmartMoreMenuView on long-press (>= 0.28s); short right/Ctrl+Left does not fire Smart Mode directly.
+            break
+        case .rightSmartCenter, .rightSmartSector:
             break
         }
     }
@@ -885,21 +917,39 @@ final class RadialWheelInteractiveNSView: NSView {
         guard pressState == .idle, activeTrackKind == nil else { return }
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
-        guard hit != .outside else { return }
 
-        didTriggerRightLongPress = false
-        activeTrackKind = .rightSmart
-        updatePressState(.holdingRightSmart(inside: true))
-        startRightLongPressTimer()
+        switch hit {
+        case .centerHub:
+            didTriggerRightLongPress = false
+            activeTrackKind = .rightSmartCenter
+            updatePressState(.holdingRightSmart(inside: true))
+            startRightLongPressTimer()
+        case let .sector(index) where smartSectorIndices.contains(index):
+            didTriggerRightLongPress = false
+            activeTrackKind = .rightSmartSector(index)
+            updatePressState(.holdingRightSmart(inside: true))
+            startRightLongPressTimer()
+        case .sector, .outside:
+            // Outer non-smart sectors strictly ignore right-click (never enter .rightSmart or trigger Smart Mode).
+            return
+        }
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        guard case .rightSmart = activeTrackKind else { return }
+        guard let activeTrackKind else { return }
         guard !didTriggerRightLongPress else { return }
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
+        let isInside: Bool
+        switch activeTrackKind {
+        case .rightSmartCenter:
+            isInside = (hit == .centerHub)
+        case let .rightSmartSector(index):
+            isInside = (hit == .sector(index))
+        default:
+            return
+        }
         let wasInside = (pressState == .holdingRightSmart(inside: true))
-        let isInside = (hit != .outside)
         updatePressState(.holdingRightSmart(inside: isInside))
         if !isInside {
             cancelRightLongPressTimer()
@@ -909,19 +959,25 @@ final class RadialWheelInteractiveNSView: NSView {
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        guard case .rightSmart = activeTrackKind else { return }
+        guard let activeTrackKind else { return }
+        switch activeTrackKind {
+        case .rightSmartCenter, .rightSmartSector:
+            break
+        default:
+            return
+        }
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
 
         let triggeredLongPress = didTriggerRightLongPress
         cancelRightLongPressTimer()
         didTriggerRightLongPress = false
-        activeTrackKind = nil
+        self.activeTrackKind = nil
         updatePressState(.idle)
         updateHoveredHit(hit)
 
-        if !triggeredLongPress, hit != .outside {
-            onRightSmartClick?()
+        if case .rightSmartCenter = activeTrackKind, !triggeredLongPress, hit == .centerHub {
+            (onRightSmartShortClick ?? onRightSmartClick)?()
         }
     }
 }
@@ -1031,6 +1087,7 @@ private struct CollapsedBallInteractionOverlay: NSViewRepresentable {
 
 private struct RadialWheelInteractionOverlay: NSViewRepresentable {
     let sectors: [RadialSectorGeometry]
+    let smartSectorIndices: Set<Int>
     let innerRadius: CGFloat
     let outerRadius: CGFloat
     let centerHubRadius: CGFloat
@@ -1038,7 +1095,8 @@ private struct RadialWheelInteractionOverlay: NSViewRepresentable {
     let onHoverHitChanged: (RadialHitResult) -> Void
     let onPressStateChanged: (RadialWheelPressState) -> Void
     let onCenterLeftClick: () -> Void
-    let onRightSmartClick: () -> Void
+    let onRightSmartShortClick: () -> Void
+    let onRightSmartLongPress: () -> Void
     let onSectorClick: (Int) -> Void
 
     func makeNSView(context: Context) -> RadialWheelInteractiveNSView {
@@ -1053,6 +1111,7 @@ private struct RadialWheelInteractionOverlay: NSViewRepresentable {
 
     private func apply(to view: RadialWheelInteractiveNSView) {
         view.sectors = sectors
+        view.smartSectorIndices = smartSectorIndices
         view.innerRadius = innerRadius
         view.outerRadius = outerRadius
         view.centerHubRadius = centerHubRadius
@@ -1060,7 +1119,8 @@ private struct RadialWheelInteractionOverlay: NSViewRepresentable {
         view.onHoverHitChanged = onHoverHitChanged
         view.onPressStateChanged = onPressStateChanged
         view.onCenterLeftClick = onCenterLeftClick
-        view.onRightSmartClick = onRightSmartClick
+        view.onRightSmartShortClick = onRightSmartShortClick
+        view.onRightSmartLongPress = onRightSmartLongPress
         view.onSectorClick = onSectorClick
     }
 }
@@ -1138,6 +1198,8 @@ struct TriggerCapsuleView: View {
     let onSelectAction: (PopupActionSlot) -> Void
     var onHubLeftClick: (() -> Void)?
     var onHubRightClick: (() -> Void)?
+    var onHubRightShortClick: (() -> Void)?
+    var onHubRightLongPress: (() -> Void)?
     var onCollapsedRightSmartPressStart: ((_ isControlLeft: Bool) -> Void)?
     var onRadialWheelHoldingChanged: ((Bool) -> Void)?
     var onSelectStyledExplain: (SmartPromptStyle) -> Void = { _ in }
@@ -1165,6 +1227,8 @@ struct TriggerCapsuleView: View {
         onSelectAction: @escaping (PopupActionSlot) -> Void = { _ in },
         onHubLeftClick: (() -> Void)? = nil,
         onHubRightClick: (() -> Void)? = nil,
+        onHubRightShortClick: (() -> Void)? = nil,
+        onHubRightLongPress: (() -> Void)? = nil,
         onCollapsedRightSmartPressStart: ((_ isControlLeft: Bool) -> Void)? = nil,
         onRadialWheelHoldingChanged: ((Bool) -> Void)? = nil,
         onSelectStyledExplain: @escaping (SmartPromptStyle) -> Void = { _ in },
@@ -1181,6 +1245,8 @@ struct TriggerCapsuleView: View {
         self.onSelectAction = onSelectAction
         self.onHubLeftClick = onHubLeftClick
         self.onHubRightClick = onHubRightClick
+        self.onHubRightShortClick = onHubRightShortClick
+        self.onHubRightLongPress = onHubRightLongPress
         self.onCollapsedRightSmartPressStart = onCollapsedRightSmartPressStart
         self.onRadialWheelHoldingChanged = onRadialWheelHoldingChanged
         self.onSelectStyledExplain = onSelectStyledExplain
@@ -1903,6 +1969,7 @@ struct TriggerCapsuleView: View {
             // Single Unified Non-Activating AppKit Interactive Overlay (zIndex 10)
             RadialWheelInteractionOverlay(
                 sectors: sectors,
+                smartSectorIndices: Set(items.indices.filter { items[$0].isSmartSlot }),
                 innerRadius: innerRadius,
                 outerRadius: outerRadius,
                 centerHubRadius: centerHubRadius,
@@ -1954,9 +2021,21 @@ struct TriggerCapsuleView: View {
                         onSelectAction(.translate)
                     }
                 },
-                onRightSmartClick: {
+                onRightSmartShortClick: {
                     guard !isPreview else { return }
-                    if let onHubRightClick {
+                    if let onHubRightShortClick {
+                        onHubRightShortClick()
+                    } else if let onHubRightClick {
+                        onHubRightClick()
+                    } else {
+                        onToggleMoreMenu()
+                    }
+                },
+                onRightSmartLongPress: {
+                    guard !isPreview else { return }
+                    if let onHubRightLongPress {
+                        onHubRightLongPress()
+                    } else if let onHubRightClick {
                         onHubRightClick()
                     } else {
                         onToggleMoreMenu()

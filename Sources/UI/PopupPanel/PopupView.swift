@@ -9,6 +9,8 @@ struct PopupView: View {
     var onOpenSettings: (() -> Void)?
     var onOpenHistory: (() -> Void)?
     var onShowCopyToast: ((String) -> Void)?
+    var onShowQRCode: ((_ payload: String, _ subtitle: String) -> Void)?
+    var onSuppressSelection: (() -> Void)?
     @State private var editableText: String = ""
     @State private var expandedProviders: Set<String> = []
     @State private var autoPlayedGeneration: Int = -1
@@ -80,7 +82,9 @@ struct PopupView: View {
                 EmptyView()
 
             case .active:
-                if coordinator.isTempEditorMode {
+                if coordinator.isCodecWorkbenchMode {
+                    codecWorkbenchActiveContent
+                } else if coordinator.isTempEditorMode {
                     tempEditorActiveContent
                 } else if coordinator.isLookupMode {
                     lookupActiveContent
@@ -661,6 +665,58 @@ struct PopupView: View {
                 onShowCopyToast?(msg)
             }
         )
+    }
+
+    // MARK: - Lightweight Offline Codec Workbench Mode
+
+    private var codecWorkbenchInputBinding: Binding<String> {
+        Binding(
+            get: { coordinator.codecWorkbenchInput },
+            set: { coordinator.codecWorkbenchInput = $0 }
+        )
+    }
+
+    private var codecWorkbenchModeBinding: Binding<CodecWorkbenchMode> {
+        Binding(
+            get: { coordinator.codecWorkbenchMode },
+            set: { coordinator.codecWorkbenchMode = $0 }
+        )
+    }
+
+    private var codecWorkbenchActiveContent: some View {
+        CodecWorkbenchView(
+            inputText: codecWorkbenchInputBinding,
+            selectedMode: codecWorkbenchModeBinding,
+            isAutoDetected: coordinator.codecWorkbenchIsAutoDetected,
+            initialFeatureHint: coordinator.codecWorkbenchFeatureHint,
+            isPinned: coordinator.isPinned,
+            isCloudAITarget: coordinator.isCodecAITargetCloudLLM,
+            containerWidth: containerWidth,
+            onTogglePin: {
+                coordinator.isPinned.toggle()
+            },
+            onCopyResult: { outcome in
+                coordinator.copyCodecWorkbenchResult(outcome) != nil
+            },
+            onShowQRCode: { payload, subtitle in
+                onShowQRCode?(payload, subtitle)
+            },
+            onSendToAI: { text, mode, redactSensitive in
+                _ = coordinator.handoffCodecWorkbenchToAI(
+                    text: text,
+                    mode: mode,
+                    redactSensitive: redactSensitive
+                )
+            },
+            onSuppressSelection: {
+                onSuppressSelection?()
+            },
+            onExit: {
+                coordinator.exitCodecWorkbenchMode()
+                onDismiss?()
+            }
+        )
+        .id(coordinator.codecWorkbenchSessionID)
     }
 
     // MARK: - Active Content

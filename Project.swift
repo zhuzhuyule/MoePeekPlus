@@ -46,6 +46,7 @@ let project = Project(
                 .external(name: "KeyboardShortcuts"),
                 .external(name: "Defaults"),
                 .external(name: "Textual"),
+                .sdk(name: "z", type: .library),
             ],
             settings: .settings(
                 base: [

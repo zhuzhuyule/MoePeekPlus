@@ -2258,6 +2258,7 @@ enum SmartTrailingOperation: Equatable, Hashable, Sendable {
     case explainWithStyle(SmartPromptStyle)
     case runCustomPrompt(title: String, instruction: String)
     case openTempEditor
+    case openCodecWorkbench(initialMode: CodecWorkbenchMode?, isAutoDetected: Bool)
     case runSmartMode
 }
 
@@ -2491,7 +2492,7 @@ enum SmartTrailingResolver {
                             subtitle: decoded,
                             iconSystemName: "character.textbox",
                             section: .context,
-                            operation: .copyText(value: decoded, toastMessage: String(localized: "已复制中文 URL"))
+                            operation: .openCodecWorkbench(initialMode: .urlDecode, isAutoDetected: true)
                         ),
                         to: &contextBucket
                     )
@@ -2503,7 +2504,7 @@ enum SmartTrailingResolver {
                             subtitle: encoded,
                             iconSystemName: "percent",
                             section: .context,
-                            operation: .copyText(value: encoded, toastMessage: String(localized: "已复制编码 URL"))
+                            operation: .openCodecWorkbench(initialMode: .urlEncode, isAutoDetected: true)
                         ),
                         to: &contextBucket
                     )
@@ -2738,6 +2739,8 @@ enum SmartTrailingResolver {
         }
 
         // 7. P1 Dev tools: JWT / Cron / Unicode escape / Percent-encoded Chinese / JSON / Base64
+        // Decoding / formatting actions open the offline Codec Workbench (preview first, copy on demand)
+        // instead of silently overwriting the system clipboard.
         if primary == nil, config.enableDevTools,
            let jwt = LocalMicroDataDetector.decodeJWT(trimmed)
         {
@@ -2746,7 +2749,7 @@ enum SmartTrailingResolver {
                 title: String(localized: "解析 JWT"),
                 subtitle: jwt.summary,
                 iconSystemName: "key.viewfinder",
-                operation: .copyText(value: jwt.formattedJSON, toastMessage: String(localized: "已复制 JWT JSON"), isSensitive: true)
+                operation: .openCodecWorkbench(initialMode: .jwtDecode, isAutoDetected: true)
             )
         }
 
@@ -2770,7 +2773,7 @@ enum SmartTrailingResolver {
                 title: String(localized: "Unicode 解码"),
                 subtitle: decodedUnicode,
                 iconSystemName: "character.textbox",
-                operation: .copyText(value: decodedUnicode, toastMessage: String(localized: "已复制 Unicode 解码结果"))
+                operation: .openCodecWorkbench(initialMode: .unicodeDecode, isAutoDetected: true)
             )
         }
 
@@ -2782,19 +2785,19 @@ enum SmartTrailingResolver {
                 title: String(localized: "解码中文"),
                 subtitle: decoded,
                 iconSystemName: "character.textbox",
-                operation: .copyText(value: decoded, toastMessage: String(localized: "已复制解码文本"))
+                operation: .openCodecWorkbench(initialMode: .urlDecode, isAutoDetected: true)
             )
         }
 
         if primary == nil, config.enableJSONAndBase64,
-           let prettyJSON = LocalMicroDataDetector.formatPrettyJSON(trimmed)
+           LocalMicroDataDetector.formatPrettyJSON(trimmed) != nil
         {
             primary = SmartTrailingAction(
                 id: "format-json",
                 title: String(localized: "格式化 JSON"),
                 subtitle: String(localized: "2 空格缩进 · 键排序"),
                 iconSystemName: "curlybraces",
-                operation: .copyText(value: prettyJSON, toastMessage: String(localized: "已复制格式化 JSON"))
+                operation: .openCodecWorkbench(initialMode: .jsonPretty, isAutoDetected: true)
             )
         }
 
@@ -2806,7 +2809,7 @@ enum SmartTrailingResolver {
                 title: String(localized: "Base64 解码"),
                 subtitle: decodedB64,
                 iconSystemName: "lock.open",
-                operation: .copyText(value: decodedB64, toastMessage: String(localized: "已复制 Base64 解码结果"))
+                operation: .openCodecWorkbench(initialMode: .base64Decode, isAutoDetected: true)
             )
         }
 
@@ -2900,6 +2903,18 @@ enum SmartTrailingResolver {
                 to: &essentialUtilityBucket
             )
 
+            append(
+                SmartTrailingAction(
+                    id: "codec-workbench",
+                    title: String(localized: "信息编解码"),
+                    subtitle: String(localized: "URL · Base64 · JSON · JWT · GZIP"),
+                    iconSystemName: "arrow.left.arrow.right.square",
+                    section: .utilities,
+                    operation: .openCodecWorkbench(initialMode: nil, isAutoDetected: false)
+                ),
+                to: &essentialUtilityBucket
+            )
+
             if config.enableQRCode && trimmed.utf8.count <= 1_800 {
                 let qrAction = SmartTrailingAction(
                     id: "qr-code",
@@ -2959,7 +2974,7 @@ enum SmartTrailingResolver {
                         subtitle: String(decodedUnicode.prefix(36)),
                         iconSystemName: "character.textbox",
                         section: .utilities,
-                        operation: .copyText(value: decodedUnicode, toastMessage: String(localized: "已复制 Unicode 解码结果"))
+                        operation: .openCodecWorkbench(initialMode: .unicodeDecode, isAutoDetected: true)
                     ),
                     to: &extraUtilityBucket
                 )
@@ -2975,7 +2990,7 @@ enum SmartTrailingResolver {
                         subtitle: String(decoded.prefix(36)),
                         iconSystemName: "character.textbox",
                         section: .utilities,
-                        operation: .copyText(value: decoded, toastMessage: String(localized: "已复制解码文本"))
+                        operation: .openCodecWorkbench(initialMode: .urlDecode, isAutoDetected: true)
                     ),
                     to: &extraUtilityBucket
                 )
@@ -3009,7 +3024,7 @@ enum SmartTrailingResolver {
 
         take(contextBucket, maxTake: 4)
         take(customBucket, maxTake: SmartCapsuleConfig.maxCustomActions)
-        take(essentialUtilityBucket, maxTake: 2)
+        take(essentialUtilityBucket, maxTake: 3)
         take(presetBucket)
         take(extraUtilityBucket)
 

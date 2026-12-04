@@ -721,9 +721,10 @@ struct Phase25DynamicCapsuleTests {
             for: "今天天气真不错",
             config: .default
         )
-        // Default plain text menu: 3 adapted AI/translate presets + 2 utilities (临时编辑 + 生成二维码) = 5 items
-        #expect(resolution.moreItems.count == 5)
+        // Default plain text menu: 3 adapted AI/translate presets + 3 utilities (临时编辑 + 信息编解码 + 生成二维码) = 6 items (<= 8)
+        #expect(resolution.moreItems.count == 6)
         #expect(resolution.moreItems.contains(where: { $0.id == "open-temp-editor" }))
+        #expect(resolution.moreItems.contains(where: { $0.id == "codec-workbench" }))
 
         let hoverVM = SmartMoreMenuViewModel(
             resolution: resolution,

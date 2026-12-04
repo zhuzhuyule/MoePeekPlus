@@ -172,6 +172,13 @@ final class TranslationCoordinator {
     /// Lightweight plain-text temporary scratchpad mode (never persisted to disk or history).
     private(set) var isTempEditorMode: Bool = false
     var tempEditorText: String = ""
+    /// Lightweight offline Codec Workbench mode (never persisted to disk or history).
+    private(set) var isCodecWorkbenchMode: Bool = false
+    private(set) var codecWorkbenchSessionID = UUID()
+    var codecWorkbenchInput: String = ""
+    var codecWorkbenchMode: CodecWorkbenchMode = .urlEncode
+    private(set) var codecWorkbenchIsAutoDetected: Bool = false
+    private(set) var codecWorkbenchFeatureHint: String?
     private var translateFallbackNotice: String?
     private var explainFallbackNotice: String?
     private var askFallbackNotice: String?
@@ -1099,6 +1106,14 @@ final class TranslationCoordinator {
     private func resetTempEditorState() {
         isTempEditorMode = false
         tempEditorText = ""
+        resetCodecWorkbenchState()
+    }
+
+    private func resetCodecWorkbenchState() {
+        isCodecWorkbenchMode = false
+        codecWorkbenchInput = ""
+        codecWorkbenchIsAutoDetected = false
+        codecWorkbenchFeatureHint = nil
     }
 
     /// Opens the popup in lightweight plain-text temporary edit mode pre-filled with `initialText`.
@@ -1125,6 +1140,7 @@ final class TranslationCoordinator {
         activeAction = .translate
         isSourceCollapsed = false
         isLookupMode = false
+        resetCodecWorkbenchState()
         isTempEditorMode = true
         tempEditorText = initialText
         phase = .active
@@ -1155,6 +1171,113 @@ final class TranslationCoordinator {
         isLookupMode = false
         canReplaceSelection = false
         translate(draft)
+        return true
+    }
+
+    // MARK: - Lightweight Offline Codec Workbench Mode
+
+    /// Returns `true` when the active Explain/AI target routes to a non-local model (cloud LLM or gateway),
+    /// triggering the inline sensitive credential warning before sending secrets from the Codec Workbench.
+    var isCodecAITargetCloudLLM: Bool {
+        let resolution = resolveActionLLMResolution(tier: explainTier, allowAskOverride: false)
+        guard let provider = resolution.provider else { return true }
+        let badge = PrivacyBadgeKind.forProvider(provider, isVLMDirect: false)
+        if case .localModel = badge {
+            return false
+        }
+        return true
+    }
+
+    /// Opens the popup in lightweight offline Codec Workbench mode (preview first, never writes clipboard).
+    func prepareCodecWorkbenchMode(
+        initialText: String,
+        initialMode: CodecWorkbenchMode? = nil,
+        isAutoDetected: Bool = false
+    ) {
+        invalidatePendingAction()
+        cancelAll()
+        cancelActionTasks()
+        clearCopyFeedback()
+        releaseScreenshotContext()
+        canReplaceSelection = false
+        sessionCache.removeAll()
+        globalError = nil
+        sourceText = ""
+        microDataItems = []
+        detectedBarcodes = []
+        smartDecision = nil
+        sourceAttachments = [:]
+        detectedLanguage = nil
+        providerStates = [:]
+        detectionResult = nil
+        activeSlots = []
+        resetActionSlotStates()
+        activeAction = .translate
+        isSourceCollapsed = false
+        isLookupMode = false
+        isTempEditorMode = false
+        tempEditorText = ""
+
+        let detected = CodecWorkbenchEngine.detectMode(for: initialText)
+        codecWorkbenchInput = initialText
+        if let initialMode {
+            codecWorkbenchMode = initialMode
+            codecWorkbenchIsAutoDetected = isAutoDetected
+            codecWorkbenchFeatureHint = detected.featureHint
+        } else {
+            codecWorkbenchMode = detected.mode
+            codecWorkbenchIsAutoDetected = detected.isAutoDetected
+            codecWorkbenchFeatureHint = detected.featureHint
+        }
+        isCodecWorkbenchMode = true
+        codecWorkbenchSessionID = UUID()
+        phase = .active
+    }
+
+    func exitCodecWorkbenchMode() {
+        resetCodecWorkbenchState()
+    }
+
+    /// Writes the full transformed output of `outcome` to the pasteboard only when explicitly triggered by the user.
+    /// Sensitive outputs (JWT, HMAC, detected secrets) automatically carry `ConcealedType` + `TransientType`.
+    @discardableResult
+    func copyCodecWorkbenchResult(_ outcome: CodecTransformOutcome) -> String? {
+        guard outcome.hasValidOutput else { return nil }
+        let value = outcome.output
+        ClipboardWriteCoordinator.suppressNextChange(matching: value)
+        ocrPasteboard.clearContents()
+        if outcome.isSensitive {
+            let pbItem = NSPasteboardItem()
+            pbItem.setString(value, forType: .string)
+            pbItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+            pbItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+            ocrPasteboard.writeObjects([pbItem])
+        } else {
+            ocrPasteboard.setString(value, forType: .string)
+        }
+        return value
+    }
+
+    /// Hands off the workbench input (never any HMAC secret key) to the AI Explain pipeline.
+    @discardableResult
+    func handoffCodecWorkbenchToAI(
+        text: String,
+        mode: CodecWorkbenchMode,
+        redactSensitive: Bool
+    ) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        resetCodecWorkbenchState()
+        guard !trimmed.isEmpty else { return false }
+        let payload = redactSensitive ? SensitiveContentGuard.redactSensitiveSecrets(in: trimmed) : trimmed
+        let instruction = String(
+            localized: "请识别并解码/解析以下内容（用户在编解码工作台当前选择的模式为「\(mode.displayTitle)」），先给出清晰的解码或格式化结果，再简明说明结构与含义。"
+        )
+        triggerCustomPromptAction(
+            title: String(localized: "AI 辅助解码"),
+            instruction: instruction,
+            text: payload,
+            allowReplaceSelection: false
+        )
         return true
     }
 

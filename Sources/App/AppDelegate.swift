@@ -582,8 +582,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if let contentView = window.contentView {
-            let pointInContent = contentView.convert(locationInWindow, from: nil)
-            if let hitView = contentView.hitTest(pointInContent) {
+            // NSView.hitTest(_:) takes coordinates in the receiver's superview coordinate system.
+            // Using contentView.convert(_:from: nil) would double-flip Y when contentView.isFlipped == true.
+            let pointInSuperview = contentView.superview?.convert(locationInWindow, from: nil) ?? locationInWindow
+            if let hitView = contentView.hitTest(pointInSuperview) {
                 if SelectionMonitor.isSecureTextHierarchy(startingAt: hitView) {
                     return true
                 }
@@ -607,6 +609,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupSelectionMonitor() {
         panelController.isAuxiliaryWindowAllowed = { [weak self] window in
             self?.triggerIconController.ownsWindow(window) ?? false
+        }
+        panelController.onSelectionMonitorSuppress = { [weak self] in
+            self?.selectionMonitor.suppressBriefly()
         }
 
         selectionMonitor.shouldSkipClipboardAccess = { [weak self] in
@@ -735,6 +740,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await self.cancelSmartTranslationAndWait()
                 self.coordinator.prepareTempEditorMode(initialText: text)
                 self.panelController.showTempEditorAtCursor()
+            }
+        }
+
+        triggerIconController.onCodecWorkbenchRequested = { [weak self] text, initialMode, isAutoDetected in
+            guard let self else { return }
+            self.selectionMonitor.suppressBriefly()
+            Task { @MainActor in
+                await self.cancelSmartTranslationAndWait()
+                self.coordinator.prepareCodecWorkbenchMode(
+                    initialText: text,
+                    initialMode: initialMode,
+                    isAutoDetected: isAutoDetected
+                )
+                self.panelController.showCodecWorkbenchAtCursor()
             }
         }
 

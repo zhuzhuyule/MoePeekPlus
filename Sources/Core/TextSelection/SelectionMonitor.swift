@@ -1,6 +1,11 @@
 import AppKit
 import Defaults
 
+/// Marker protocol for sensitive views/controls (such as the Codec Workbench HMAC key field,
+/// even when toggled to plaintext visibility) that must never be captured by `SelectionMonitor`.
+@MainActor
+protocol SelectionMonitorSecureBarrier: AnyObject {}
+
 /// Pure, unit-testable per-app selection trigger policy:
 /// - Blocklisted apps (`excludedBundleIDs`) never auto-trigger on mouse selection.
 /// - Option-only apps (`optionOnlyBundleIDs`) auto-trigger ONLY when holding `⌥ Option` at selection release.
@@ -237,7 +242,10 @@ final class SelectionMonitor {
     /// SwiftUI `SecureField` backing view, or `AXSecureTextField` subrole).
     static func isSecureTextObject(_ object: AnyObject?) -> Bool {
         guard let object else { return false }
-        if object is NSSecureTextField || object is NSSecureTextFieldCell {
+        if object is SelectionMonitorSecureBarrier
+            || object is NSSecureTextField
+            || object is NSSecureTextFieldCell
+        {
             return true
         }
         if let secureTextViewClass,
@@ -327,10 +335,12 @@ final class SelectionMonitor {
     }
 
     /// Returns `true` if `locationInWindow` hits a secure text control or a descendant inside one.
+    /// `NSView.hitTest(_:)` expects a point in `contentView`'s *superview* coordinate space; converting
+    /// into `contentView` itself would double-flip Y on flipped `NSHostingView` content views.
     static func containsSecureTextHit(in window: NSWindow, locationInWindow: NSPoint) -> Bool {
         guard let contentView = window.contentView else { return false }
-        let pointInContent = contentView.convert(locationInWindow, from: nil)
-        guard let hitView = contentView.hitTest(pointInContent) else { return false }
+        let pointInSuperview = contentView.superview?.convert(locationInWindow, from: nil) ?? locationInWindow
+        guard let hitView = contentView.hitTest(pointInSuperview) else { return false }
         return isSecureTextHierarchy(startingAt: hitView)
     }
 
