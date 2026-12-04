@@ -536,20 +536,20 @@ struct TriggerRadialWheelThemeTests {
         vm.actionConfig = .default
         vm.smartResolution = SmartTrailingResolver.resolve(for: "$29.99", config: .default)
 
-        // 1. Idle outside wheel -> resting brand mark
-        #expect(vm.radialHubReadout(hoveredHit: .outside, pressState: .idle) == .brandGlyph)
+        // 1. Idle outside wheel -> defaults to direct "翻译" (character.bubble, subtitle: nil)
+        let defaultTranslate = RadialHubReadout.action(
+            title: "翻译",
+            subtitle: nil,
+            iconSystemName: "character.bubble",
+            swatch: nil,
+            isSmartAccent: false
+        )
+        #expect(vm.radialHubReadout(hoveredHit: .outside, pressState: .idle) == defaultTranslate)
+        #expect(vm.radialHubReadout(hoveredHit: .sector(99), pressState: .idle) == defaultTranslate)
 
         // 2. Hover center hub -> always displays "翻译" (character.bubble)
         let centerHover = vm.radialHubReadout(hoveredHit: .centerHub, pressState: .idle)
-        #expect(
-            centerHover == .action(
-                title: "翻译",
-                subtitle: nil,
-                iconSystemName: "character.bubble",
-                swatch: nil,
-                isSmartAccent: false
-            )
-        )
+        #expect(centerHover == defaultTranslate)
 
         // 3. Move to outer user sector (index 1 = KISS) -> displays sector's icon + title
         let sector1 = vm.radialItems[1]
@@ -998,6 +998,7 @@ struct TriggerRadialWheelThemeTests {
 
         var directActions: [(PopupActionSlot, String)] = []
         var smartPrimaryTexts: [String] = []
+        var smartModeTexts: [String] = []
         var openedSmartURLs: [URL] = []
         var smartToasts: [String] = []
         let controller = TriggerIconController(
@@ -1013,6 +1014,7 @@ struct TriggerRadialWheelThemeTests {
         defer { controller.dismissSilently() }
         controller.onActionRequested = { slot, text in directActions.append((slot, text)) }
         controller.onPrimaryClickRequested = { text in smartPrimaryTexts.append(text) }
+        controller.onSmartModeRequested = { text in smartModeTexts.append(text) }
         controller.onSmartURLOpened = { url in openedSmartURLs.append(url) }
         controller.onSmartToast = { toast in smartToasts.append(toast) }
 
@@ -1068,9 +1070,10 @@ struct TriggerRadialWheelThemeTests {
         #expect(smartPrimaryTexts.isEmpty)
         #expect(!controller.isVisible)
 
-        // Right-click on plain text (smartPrimary == nil) -> jumps to "更多" sector + opens click-locked SmartMoreMenuView
+        // Right-click on plain text (smartPrimary == nil) -> prepends SmartIntentAction (#1, .runSmartMode)
         controller.show(text: "Smart mode hub", near: NSPoint(x: 420, y: 420), context: .selection)
         #expect(controller.viewModel.smartResolution.primary == nil)
+        #expect(controller.viewModel.smartIntentAction?.operation == .runSmartMode)
         #expect(!controller.viewModel.smartResolution.moreItems.isEmpty)
         controller.triggerExpandForTesting()
         #expect(controller.viewModel.isExpanded)
@@ -1079,11 +1082,16 @@ struct TriggerRadialWheelThemeTests {
         #expect(controller.viewModel.isRadialSmartFocused == true)
         #expect(controller.testingMoreMenuVisible == true)
         #expect(controller.testingMoreMenuHighlightedIndex == 0)
-        #expect(controller.testingMoreMenuItems == controller.viewModel.smartResolution.moreItems)
+        #expect(controller.testingMoreMenuItems.first == controller.viewModel.smartIntentAction)
+        #expect(controller.testingMoreMenuItems.count <= SmartTrailingResolver.maxMoreItems)
         // Escape closes menu cleanly and clears Smart focus
         #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 53))
         #expect(!controller.testingMoreMenuVisible)
         #expect(!controller.viewModel.isRadialSmartFocused)
+        // Re-open and press Enter to trigger onSmartModeRequested
+        controller.triggerRadialHubRightClickForTesting()
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 36))
+        #expect(smartModeTexts == ["Smart mode hub"])
         #expect(directActions.count == 1)
     }
 
@@ -1959,5 +1967,644 @@ struct TriggerRadialWheelThemeTests {
         #expect(selectedURLs == [targetURL])
         #expect(openedAppURL == fakeFinderURL)
         #expect(openedActivatesFlag == true)
+    }
+}
+
+@Suite("Interactive Upgrade: Recursive Selection, Default Translate & Right-Hold Smart Mode", .serialized)
+@MainActor
+struct InteractiveUpgradeTests {
+    private static func makeMouseEvent(
+        type: NSEvent.EventType,
+        windowPoint: NSPoint,
+        window: NSWindow,
+        clickCount: Int = 1,
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.mouseEvent(
+                with: type,
+                location: windowPoint,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: clickCount,
+                pressure: 1
+            )
+        )
+    }
+
+    // MARK: - Capability 1: In-App Recursive Selection ("套娃使用")
+
+    @Test func localSelectionMonitorReadsNSTextViewDirectlyWithZeroClipboardPollutionAndGuards() async throws {
+        let savedAutoDetect = Defaults[.isAutoDetectEnabled]
+        let savedExcluded = Defaults[.excludedAppBundleIDs]
+        let savedOptionOnly = Defaults[.optionOnlyTriggerAppBundleIDs]
+        defer {
+            Defaults[.isAutoDetectEnabled] = savedAutoDetect
+            Defaults[.excludedAppBundleIDs] = savedExcluded
+            Defaults[.optionOnlyTriggerAppBundleIDs] = savedOptionOnly
+        }
+        Defaults[.isAutoDetectEnabled] = true
+        Defaults[.excludedAppBundleIDs] = []
+        Defaults[.optionOnlyTriggerAppBundleIDs] = []
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 420, height: 260),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let textView = NSTextView(frame: NSRect(x: 20, y: 20, width: 380, height: 220))
+        textView.string = "Hello recursive MoePeekPlus selection"
+        window.contentView?.addSubview(textView)
+        #expect(window.makeFirstResponder(textView))
+        textView.setSelectedRange(NSRange(location: 6, length: 9)) // "recursive"
+
+        let monitor = SelectionMonitor()
+        monitor.localSelectionSettleDelay = .milliseconds(5)
+
+        var received: [(String, CGPoint, Bool)] = []
+        var mouseDownCount = 0
+        monitor.onTextSelectedWithOrigin = { text, point, isLocal in
+            received.append((text, point, isLocal))
+        }
+        monitor.onMouseDown = { _ in
+            mouseDownCount += 1
+        }
+
+        let pbCountBefore = NSPasteboard.general.changeCount
+
+        // 1. Local drag (> 5pt) reads NSTextView directly without touching pasteboard
+        let downEvt = try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 40, y: 80), window: window)
+        let upEvt = try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: NSPoint(x: 120, y: 80), window: window)
+        monitor.handleLocalMouseDown(downEvt)
+        monitor.handleLocalMouseUp(upEvt)
+        try await Task.sleep(for: .milliseconds(35))
+
+        #expect(mouseDownCount == 1)
+        #expect(received.count == 1)
+        #expect(received.first?.0 == "recursive")
+        #expect(received.first?.2 == true)
+        #expect(NSPasteboard.general.changeCount == pbCountBefore)
+
+        // 2. Local double-click (clickCount >= 2) triggers even without drag distance
+        let dblDown = try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 60, y: 80), window: window, clickCount: 2)
+        let dblUp = try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: NSPoint(x: 61, y: 80), window: window, clickCount: 2)
+        monitor.handleLocalMouseDown(dblDown)
+        monitor.handleLocalMouseUp(dblUp)
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(received.count == 2)
+        #expect(received.last?.0 == "recursive")
+        #expect(received.last?.2 == true)
+
+        // 3. Plain single click (<= 5pt) does NOT trigger
+        let clickDown = try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 60, y: 80), window: window)
+        let clickUp = try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: NSPoint(x: 62, y: 81), window: window)
+        monitor.handleLocalMouseDown(clickDown)
+        monitor.handleLocalMouseUp(clickUp)
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(received.count == 2)
+
+        // 4. Window move / resize between down and up is ignored (anti-drag false trigger)
+        let dragDown = try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 40, y: 80), window: window)
+        monitor.handleLocalMouseDown(dragDown)
+        window.setFrameOrigin(NSPoint(x: 180, y: 120))
+        let dragUp = try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: NSPoint(x: 120, y: 80), window: window)
+        monitor.handleLocalMouseUp(dragUp)
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(received.count == 2)
+
+        // 5. shouldIgnoreLocalEvent returning true suppresses both onMouseDown and text grabbing
+        let countBeforeIgnore = mouseDownCount
+        monitor.shouldIgnoreLocalEvent = { _ in true }
+        monitor.handleLocalMouseDown(try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 40, y: 80), window: window))
+        monitor.handleLocalMouseUp(try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: NSPoint(x: 140, y: 80), window: window))
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(mouseDownCount == countBeforeIgnore)
+        #expect(received.count == 2)
+
+        // 6. App policy uses AppIdentity.bundleIdentifier (excluded blocks; optionOnly requires Option)
+        monitor.shouldIgnoreLocalEvent = nil
+        Defaults[.excludedAppBundleIDs] = [AppIdentity.bundleIdentifier]
+        monitor.handleLocalMouseDown(try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 40, y: 80), window: window))
+        monitor.handleLocalMouseUp(try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: NSPoint(x: 140, y: 80), window: window))
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(received.count == 2)
+
+        Defaults[.excludedAppBundleIDs] = []
+        Defaults[.optionOnlyTriggerAppBundleIDs] = [AppIdentity.bundleIdentifier]
+        monitor.handleLocalMouseDown(try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 40, y: 80), window: window))
+        monitor.handleLocalMouseUp(try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: NSPoint(x: 140, y: 80), window: window))
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(received.count == 2)
+
+        monitor.handleLocalMouseDown(try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 40, y: 80), window: window, modifiers: [.option]))
+        monitor.handleLocalMouseUp(try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: NSPoint(x: 140, y: 80), window: window, modifiers: [.option]))
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(received.count == 3)
+
+        // 7. Injected localTextGrabber fallback is respected
+        Defaults[.optionOnlyTriggerAppBundleIDs] = []
+        var grabberCalled = false
+        monitor.localTextGrabber = { _, _, _ in
+            grabberCalled = true
+            return "SwiftUI Textual selection"
+        }
+        monitor.handleLocalMouseDown(try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 40, y: 80), window: window))
+        monitor.handleLocalMouseUp(try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: NSPoint(x: 140, y: 80), window: window))
+        try await Task.sleep(for: .milliseconds(35))
+        #expect(grabberCalled)
+        #expect(received.last?.0 == "SwiftUI Textual selection")
+        #expect(received.last?.2 == true)
+    }
+
+    @Test func appDelegateLocalSelectionExclusionAndPopupDismissAllowlist() throws {
+        let triggerPanel = TriggerIconPanel()
+        #expect(triggerPanel.level == NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1))
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let triggerController = TriggerIconController(
+            pasteboard: pasteboard,
+            suppressWindowOrdering: true,
+            urlOpener: { _ in true },
+            onPasteboardWrite: { _ in }
+        )
+        defer { triggerController.dismissSilently() }
+        triggerController.show(text: "recursive", near: NSPoint(x: 300, y: 300), context: .selection, isLocalSelection: true)
+
+        let activeTriggerPanel = try #require(triggerController.testingPanel)
+        #expect(triggerController.ownsWindow(activeTriggerPanel))
+        #expect(triggerController.ownsWindow(triggerPanel))
+
+        // 1. Trigger panel & CopyToastPanel are ignored by local selection monitor
+        #expect(AppDelegate.shouldIgnoreLocalSelection(
+            in: activeTriggerPanel,
+            locationInWindow: NSPoint(x: 10, y: 10)
+        ) { triggerController.ownsWindow($0) })
+
+        let toastPanel = CopyToastPanel()
+        let toastEvent = try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 10, y: 10), window: toastPanel)
+        #expect(AppDelegate.shouldIgnoreLocalSelectionEvent(toastEvent) { triggerController.ownsWindow($0) })
+
+        // 2. PopupPanel: resize edge, isUserResizing, and non-text AppKit controls are ignored; NSTextView interior is allowed
+        let popupPanel = PopupPanel(contentRect: NSRect(x: 200, y: 200, width: 420, height: 320))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+        let textView = NSTextView(frame: NSRect(x: 40, y: 120, width: 320, height: 140))
+        let button = NSButton(frame: NSRect(x: 40, y: 40, width: 80, height: 28))
+        let slider = NSSlider(frame: NSRect(x: 140, y: 40, width: 100, height: 24))
+        let scroller = NSScroller(frame: NSRect(x: 370, y: 120, width: 15, height: 140))
+        root.addSubview(textView)
+        root.addSubview(button)
+        root.addSubview(slider)
+        root.addSubview(scroller)
+        popupPanel.contentView = root
+
+        // Edge hit (resize border) -> ignored
+        #expect(AppDelegate.shouldIgnoreLocalSelection(
+            in: popupPanel,
+            locationInWindow: NSPoint(x: 2, y: 160)
+        ) { triggerController.ownsWindow($0) })
+
+        // Button / Slider / Scroller -> ignored
+        #expect(AppDelegate.shouldIgnoreLocalSelection(
+            in: popupPanel,
+            locationInWindow: NSPoint(x: 60, y: 50)
+        ) { triggerController.ownsWindow($0) })
+        #expect(AppDelegate.shouldIgnoreLocalSelection(
+            in: popupPanel,
+            locationInWindow: NSPoint(x: 180, y: 50)
+        ) { triggerController.ownsWindow($0) })
+        #expect(AppDelegate.shouldIgnoreLocalSelection(
+            in: popupPanel,
+            locationInWindow: NSPoint(x: 376, y: 180)
+        ) { triggerController.ownsWindow($0) })
+
+        // NSTextView interior -> allowed
+        #expect(!AppDelegate.shouldIgnoreLocalSelection(
+            in: popupPanel,
+            locationInWindow: NSPoint(x: 120, y: 180)
+        ) { triggerController.ownsWindow($0) })
+
+        // Active user resize -> ignored even on interior
+        popupPanel.isUserResizing = true
+        #expect(AppDelegate.shouldIgnoreLocalSelection(
+            in: popupPanel,
+            locationInWindow: NSPoint(x: 120, y: 180)
+        ) { triggerController.ownsWindow($0) })
+        popupPanel.isUserResizing = false
+
+        // Live NSEvent path with non-deferred window confirms event wrapper delegates accurately
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 300, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let hostTextView = NSTextView(frame: NSRect(x: 20, y: 20, width: 260, height: 160))
+        hostWindow.contentView?.addSubview(hostTextView)
+        let hostTextEvent = try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 80, y: 80), window: hostWindow)
+        #expect(!AppDelegate.shouldIgnoreLocalSelectionEvent(hostTextEvent) { triggerController.ownsWindow($0) })
+
+        // 3. PopupDismissMonitor does NOT dismiss unpinned PopupPanel when clicking auxiliary trigger panel
+        var dismissed = false
+        let auxWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 80, height: 80),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let dismissMonitor = PopupDismissMonitor(
+            panel: popupPanel,
+            isPinned: { false },
+            isAllowedWindow: { window in
+                PopupDismissMonitor.isWindowOwnedByPanel(window, panel: popupPanel)
+                    || triggerController.ownsWindow(window)
+                    || window === auxWindow
+            },
+            onDismiss: { dismissed = true }
+        )
+        #expect(!dismissMonitor.shouldDismissForClick(in: activeTriggerPanel, locationInWindow: NSPoint(x: 12, y: 12)))
+        let auxClickEvent = try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: NSPoint(x: 20, y: 20), window: auxWindow)
+        _ = dismissMonitor.handleLocalMouseDown(auxClickEvent)
+        #expect(!dismissed)
+
+        // Clicking an unrelated window still dismisses unpinned PopupPanel
+        let externalWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        #expect(dismissMonitor.shouldDismissForClick(in: externalWindow, locationInWindow: NSPoint(x: 50, y: 50)))
+    }
+
+    @Test func popupPanelPreservesPositionWhenVisibleAndLocalSelectionSkipsRichClipboardCapture() async throws {
+        let savedRemember = Defaults[.popupRememberPosition]
+        let savedCaptureRich = Defaults[.captureRichText]
+        let savedSmartMode = Defaults[.smartModeEnabled]
+        defer {
+            Defaults[.popupRememberPosition] = savedRemember
+            Defaults[.captureRichText] = savedCaptureRich
+            Defaults[.smartModeEnabled] = savedSmartMode
+        }
+        Defaults[.popupRememberPosition] = false
+        Defaults[.captureRichText] = true
+        Defaults[.smartModeEnabled] = false
+
+        let registry = TranslationProviderRegistry(providers: [])
+        let coordinator = TranslationCoordinator(
+            permissionManager: PermissionManager(),
+            registry: registry
+        )
+        let panelController = PopupPanelController(
+            coordinator: coordinator,
+            suppressWindowOrdering: true
+        )
+        defer { panelController.dismiss() }
+
+        let triggerPanel = TriggerIconPanel()
+        panelController.isAuxiliaryWindowAllowed = { $0 === triggerPanel }
+
+        panelController.showAtCursor()
+        let panel = try #require(panelController.testingPanel)
+        #expect(panelController.isWindowAllowedByDismissMonitor(triggerPanel))
+
+        let customOrigin = NSPoint(x: 333, y: 277)
+        panel.setFrameOrigin(customOrigin)
+
+        // Refreshing via recursive selection with preservePositionIfVisible: true must NOT jump position
+        let pbCountBefore = NSPasteboard.general.changeCount
+        await coordinator.translateTriggeredSelection("recursive test", allowRichClipboardCapture: false)
+        panelController.showAtCursor(preservePositionIfVisible: true)
+
+        #expect(NSPasteboard.general.changeCount == pbCountBefore)
+        #expect(coordinator.canReplaceSelection == false)
+        #expect(coordinator.sourceText == "recursive test")
+        #expect(abs(panel.frame.origin.x - customOrigin.x) < 0.5)
+        #expect(abs(panel.frame.origin.y - customOrigin.y) < 0.5)
+
+        // Right-click Smart Mode with applySmartRouting: true & allowRichClipboardCapture: false
+        // still runs SmartIntentRouter even when Defaults[.smartModeEnabled] == false
+        await coordinator.triggerSmartSelection(
+            "TypeError: Cannot read properties of undefined (reading 'foo')",
+            applySmartRouting: true,
+            allowRichClipboardCapture: false
+        )
+        #expect(NSPasteboard.general.changeCount == pbCountBefore)
+        #expect(coordinator.canReplaceSelection == false)
+        #expect(coordinator.activeAction == .explain)
+        #expect(coordinator.smartDecision?.promptStyle == .explainError)
+    }
+
+    // MARK: - Capability 2 & 3: Smart Mode Action Mapping & Right-Click / Long-Press
+
+    @Test func smartTrailingResolverSmartModeActionCoversAllSixIntentScenarios() throws {
+        let disabledConfig = SmartIntentConfig(
+            isEnabled: false,
+            foreignLanguageThreshold: 0.80,
+            useFrontmostAppContext: true,
+            targetLanguage: "zh-Hans"
+        )
+
+        // 1. Error / stack trace -> 智能 · 解释报错 (ladybug)
+        let errorAction = try #require(
+            SmartTrailingResolver.smartModeAction(
+                for: "Traceback (most recent call last):\n  File \"main.py\", line 12, in <module>\nValueError: invalid literal",
+                config: disabledConfig
+            )
+        )
+        #expect(errorAction.title == "智能 · 解释报错")
+        #expect(errorAction.iconSystemName == "ladybug")
+        #expect(errorAction.operation == .runSmartMode)
+        #expect(errorAction.section == .context)
+        let errorSubtitle = try #require(errorAction.subtitle)
+        #expect(!errorSubtitle.isEmpty)
+
+        // 2. Code / JSON / YAML / developer identifier -> 智能 · 解释代码 (chevron.left.forwardslash.chevron.right)
+        let codeAction = SmartTrailingResolver.smartModeAction(
+            for: "func greet(name: String) -> String { return \"Hi, \\(name)\" }",
+            config: disabledConfig
+        )
+        #expect(codeAction?.title == "智能 · 解释代码")
+        #expect(codeAction?.iconSystemName == "chevron.left.forwardslash.chevron.right")
+        #expect(codeAction?.operation == .runSmartMode)
+
+        let devIdentifierAction = SmartTrailingResolver.smartModeAction(
+            for: "NSWorkspace.shared.frontmostApplication",
+            config: disabledConfig,
+            frontmostBundleID: "com.apple.dt.Xcode"
+        )
+        #expect(devIdentifierAction?.title == "智能 · 解释代码")
+        #expect(devIdentifierAction?.iconSystemName == "chevron.left.forwardslash.chevron.right")
+
+        // 3. Single English word -> 智能 · 词典释义 (character.book.closed)
+        let dictAction = SmartTrailingResolver.smartModeAction(
+            for: "serendipity",
+            config: disabledConfig
+        )
+        #expect(dictAction?.title == "智能 · 词典释义")
+        #expect(dictAction?.iconSystemName == "character.book.closed")
+        #expect(dictAction?.operation == .runSmartMode)
+
+        // 4. Long Chinese text (> 150 effective chars) -> 智能 · 要点总结 (list.bullet.rectangle)
+        let longChinese = String(repeating: "结构化并发让异步任务的生命周期和取消传播变得清晰可控，", count: 10)
+        let summaryAction = SmartTrailingResolver.smartModeAction(
+            for: longChinese,
+            config: disabledConfig
+        )
+        #expect(summaryAction?.title == "智能 · 要点总结")
+        #expect(summaryAction?.iconSystemName == "list.bullet.rectangle")
+        #expect(summaryAction?.operation == .runSmartMode)
+
+        // 5. Foreign sentence -> 智能 · 智能翻译 (character.bubble)
+        let foreignAction = SmartTrailingResolver.smartModeAction(
+            for: "Swift structured concurrency provides compile-time isolation checks for safer asynchronous code.",
+            config: disabledConfig
+        )
+        #expect(foreignAction?.title == "智能 · 智能翻译")
+        #expect(foreignAction?.iconSystemName == "character.bubble")
+        #expect(foreignAction?.operation == .runSmartMode)
+
+        // 6. Short Chinese phrase -> 智能 · 智能解释 (sparkles)
+        let explainAction = SmartTrailingResolver.smartModeAction(
+            for: "什么是零拷贝架构",
+            config: disabledConfig
+        )
+        #expect(explainAction?.title == "智能 · 智能解释")
+        #expect(explainAction?.iconSystemName == "sparkles")
+        #expect(explainAction?.operation == .runSmartMode)
+
+        // Empty / whitespace -> nil
+        #expect(SmartTrailingResolver.smartModeAction(for: "   \n  ", config: disabledConfig) == nil)
+    }
+
+    @Test func radialHubRightActionPrioritizesMicroDataThenSmartIntentThenFallback() {
+        let vm = TriggerCapsuleViewModel()
+        vm.visualTheme = .radialWheel
+
+        // Fallback when neither primary nor smartIntentAction exists
+        vm.smartResolution = .empty
+        vm.smartIntentAction = nil
+        #expect(vm.radialHubRightAction.title == "智能 · 更多")
+        #expect(vm.radialHubRightAction.isContextualSmart == false)
+
+        // SmartIntentAction shown when no micro-data primary exists
+        let intent = SmartTrailingResolver.smartModeAction(for: "serendipity")
+        vm.smartIntentAction = intent
+        #expect(vm.radialHubRightAction.title == "智能 · 词典释义")
+        #expect(vm.radialHubRightAction.iconSystemName == "character.book.closed")
+        #expect(vm.radialHubRightAction.isContextualSmart == true)
+
+        // Micro-data primary wins over smartIntentAction
+        vm.smartResolution = SmartTrailingResolver.resolve(for: "#2563EB", config: .default)
+        #expect(vm.radialHubRightAction.title == "#2563EB")
+        #expect(vm.radialHubRightAction.isContextualSmart == true)
+    }
+
+    @Test func radialWheelRightLongPressTriggersOnceWithoutDuplicateOnMouseUpAndCancelsOnDragOut() async throws {
+        #expect(RadialWheelInteractiveNSView.defaultRightLongPressThreshold == 0.28)
+
+        let visualSize = TriggerRadialWheelMetrics.visualSize(forItemCount: 8, showLabels: true)
+        let outerRadius = TriggerRadialWheelMetrics.outerRadius(forItemCount: 8, showLabels: true)
+        let sectors = RadialSectorGeometry.sectors(count: 8)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 320),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let wheelView = RadialWheelInteractiveNSView(frame: NSRect(origin: NSPoint(x: 40, y: 40), size: visualSize))
+        wheelView.sectors = sectors
+        wheelView.outerRadius = outerRadius
+        wheelView.rightLongPressThreshold = 0.05
+        window.contentView?.addSubview(wheelView)
+
+        var rightSmartTriggers = 0
+        wheelView.onRightSmartClick = { rightSmartTriggers += 1 }
+
+        let localCenter = CGPoint(x: visualSize.width / 2, y: visualSize.height / 2)
+        let hubPt = wheelView.convert(localCenter, to: nil)
+        let outsidePt = wheelView.convert(CGPoint(x: localCenter.x, y: localCenter.y + outerRadius + 24), to: nil)
+
+        // 1. Right-button long-press inside triggers at threshold; subsequent rightMouseUp does NOT double-fire
+        wheelView.rightMouseDown(with: try Self.makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt, window: window))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        #expect(rightSmartTriggers == 0)
+
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(rightSmartTriggers == 1)
+        #expect(wheelView.pressState == .idle)
+
+        // Releasing right mouse button after long-press already fired must NOT trigger again
+        wheelView.rightMouseUp(with: try Self.makeMouseEvent(type: .rightMouseUp, windowPoint: hubPt, window: window))
+        #expect(rightSmartTriggers == 1)
+        #expect(wheelView.pressState == .idle)
+
+        // 2. Drag outside before threshold cancels timer and shows .holdingRightSmart(inside: false); release outside = 0 calls
+        wheelView.rightMouseDown(with: try Self.makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt, window: window))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        wheelView.rightMouseDragged(with: try Self.makeMouseEvent(type: .rightMouseDragged, windowPoint: outsidePt, window: window))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: false))
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(rightSmartTriggers == 1) // Timer stayed cancelled while outside
+        wheelView.rightMouseUp(with: try Self.makeMouseEvent(type: .rightMouseUp, windowPoint: outsidePt, window: window))
+        #expect(rightSmartTriggers == 1)
+        #expect(wheelView.pressState == .idle)
+
+        // 3. Drag out then drag back in restarts timer and triggers at threshold without duplicate on mouseUp
+        wheelView.rightMouseDown(with: try Self.makeMouseEvent(type: .rightMouseDown, windowPoint: hubPt, window: window))
+        wheelView.rightMouseDragged(with: try Self.makeMouseEvent(type: .rightMouseDragged, windowPoint: outsidePt, window: window))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: false))
+        wheelView.rightMouseDragged(with: try Self.makeMouseEvent(type: .rightMouseDragged, windowPoint: hubPt, window: window))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(rightSmartTriggers == 2)
+        wheelView.rightMouseUp(with: try Self.makeMouseEvent(type: .rightMouseUp, windowPoint: hubPt, window: window))
+        #expect(rightSmartTriggers == 2)
+
+        // 4. Control+left long-press inside triggers once and ignores subsequent left mouseUp
+        wheelView.mouseDown(with: try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: hubPt, window: window, modifiers: [.control]))
+        #expect(wheelView.pressState == .holdingRightSmart(inside: true))
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(rightSmartTriggers == 3)
+        wheelView.mouseUp(with: try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: hubPt, window: window, modifiers: [.control]))
+        #expect(rightSmartTriggers == 3)
+    }
+
+    @Test func collapsedBallInteractiveViewAndCrossExpansionRightHoldLifecycle() async throws {
+        // 1. State machine .rightSmartHoldExpand expands immediately from .collapsed
+        var sm = TriggerCapsuleStateMachine(mode: .clickTranslateHoverExpand)
+        _ = sm.send(.show)
+        #expect(sm.state == .collapsed)
+        let expandEffects = sm.send(.rightSmartHoldExpand)
+        #expect(sm.state == .expanded)
+        #expect(expandEffects.contains(.expandWindow))
+        #expect(expandEffects.contains(.cancelAutoDismissTimer))
+
+        // 2. CollapsedBallInteractiveNSView hitTest, acceptsFirstMouse, menu(for:), left vs right/Control+left
+        let ballWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 80, height: 80),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let ballView = CollapsedBallInteractiveNSView(frame: NSRect(x: 10, y: 10, width: 30, height: 30))
+        ballWindow.contentView?.addSubview(ballView)
+
+        var leftClicks = 0
+        var rightStarts: [Bool] = []
+        ballView.onLeftClick = { leftClicks += 1 }
+        ballView.onRightSmartPressStart = { rightStarts.append($0) }
+
+        #expect(ballView.acceptsFirstMouse(for: nil) == true)
+        let centerPt = ballView.convert(NSPoint(x: 15, y: 15), to: nil)
+        #expect(ballView.menu(for: try Self.makeMouseEvent(type: .rightMouseDown, windowPoint: centerPt, window: ballWindow)) == nil)
+        // Superview coordinates: frame is (10,10,30,30), center (25,25), corner (10.5,10.5) is outside circle
+        #expect(ballView.hitTest(NSPoint(x: 25, y: 25)) === ballView)
+        #expect(ballView.hitTest(NSPoint(x: 10.5, y: 10.5)) == nil)
+
+        ballView.mouseDown(with: try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: centerPt, window: ballWindow))
+        ballView.mouseUp(with: try Self.makeMouseEvent(type: .leftMouseUp, windowPoint: centerPt, window: ballWindow))
+        #expect(leftClicks == 1)
+
+        ballView.rightMouseDown(with: try Self.makeMouseEvent(type: .rightMouseDown, windowPoint: centerPt, window: ballWindow))
+        ballView.mouseDown(with: try Self.makeMouseEvent(type: .leftMouseDown, windowPoint: centerPt, window: ballWindow, modifiers: [.control]))
+        #expect(rightStarts == [false, true])
+
+        // 3. TriggerIconController cross-expansion collapsed right-hold (0.28s timer + release guard + drag-out cancel)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        var smartModeTriggered: [String] = []
+        var primaryDirectTranslateTriggered: [String] = []
+        let controller = TriggerIconController(
+            pasteboard: pasteboard,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            smartCapsuleConfigProvider: { .default },
+            visualThemeProvider: { .radialWheel },
+            radialShowLabelsProvider: { true },
+            rightLongPressThreshold: 0.05,
+            urlOpener: { _ in true },
+            onPasteboardWrite: { _ in }
+        )
+        defer { controller.dismissSilently() }
+        controller.onPrimaryClickRequested = { primaryDirectTranslateTriggered.append($0) }
+        controller.onSmartModeRequested = { smartModeTriggered.append($0) }
+
+        // 3a. Long-press right button on collapsed ball expands immediately, shows Smart preview, opens menu at threshold,
+        //     and releasing afterward does NOT close the menu or double-fire
+        controller.show(text: "serendipity", near: NSPoint(x: 420, y: 420), context: .selection)
+        #expect(!controller.viewModel.isExpanded)
+        controller.triggerCollapsedRightSmartPressStartForTesting(isControlLeft: false)
+        #expect(controller.viewModel.isExpanded)
+        #expect(controller.testingIsTrackingCollapsedRightHold)
+        #expect(controller.viewModel.externalWheelPressState == .holdingRightSmart(inside: true))
+
+        let expandedFrame = try #require(controller.testingPanelFrame)
+        let insideScreenPt = NSPoint(x: expandedFrame.midX, y: expandedFrame.midY)
+        let outsideScreenPt = NSPoint(x: expandedFrame.maxX + 80, y: expandedFrame.maxY + 80)
+
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(controller.testingMoreMenuVisible == true)
+        #expect(controller.testingMoreMenuHighlightedIndex == 0)
+        #expect(controller.testingMoreMenuItems.first?.title == "智能 · 词典释义")
+        #expect(controller.viewModel.externalWheelPressState == nil)
+
+        // Release inside after threshold -> menu stays open, tracking ends cleanly
+        controller.triggerCollapsedRightSmartReleaseForTesting(at: insideScreenPt)
+        #expect(!controller.testingIsTrackingCollapsedRightHold)
+        #expect(controller.testingMoreMenuVisible == true)
+
+        // Pressing Enter executes #1 (.runSmartMode -> onSmartModeRequested)
+        #expect(controller.triggerMoreMenuKeyForTesting(keyCode: 36))
+        #expect(smartModeTriggered == ["serendipity"])
+        #expect(primaryDirectTranslateTriggered.isEmpty)
+
+        // 3b. Drag out during collapsed right-hold -> shows cancel state, cancels timer, release outside = 0 menu / 0 callback
+        controller.show(text: "serendipity", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerCollapsedRightSmartPressStartForTesting(isControlLeft: false)
+        controller.triggerCollapsedRightSmartDragForTesting(to: outsideScreenPt)
+        #expect(controller.viewModel.externalWheelPressState == .holdingRightSmart(inside: false))
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(!controller.testingMoreMenuVisible)
+        controller.triggerCollapsedRightSmartReleaseForTesting(at: outsideScreenPt)
+        #expect(!controller.testingIsTrackingCollapsedRightHold)
+        #expect(!controller.testingMoreMenuVisible)
+        #expect(smartModeTriggered.count == 1)
+
+        // 3c. Short right-click (released inside before threshold) opens Smart menu immediately
+        controller.show(text: "serendipity", near: NSPoint(x: 420, y: 420), context: .selection)
+        controller.triggerCollapsedRightSmartPressStartForTesting(isControlLeft: false)
+        let shortFrame = try #require(controller.testingPanelFrame)
+        controller.triggerCollapsedRightSmartReleaseForTesting(at: NSPoint(x: shortFrame.midX, y: shortFrame.midY))
+        #expect(!controller.testingIsTrackingCollapsedRightHold)
+        #expect(controller.testingMoreMenuVisible == true)
+
+        // 3d. Empty menu fallback calls onSmartModeRequested directly (never onPrimaryClickRequested)
+        var disabledSmartCapsule = SmartCapsuleConfig.default
+        disabledSmartCapsule.isEnabled = false
+        let fallbackController = TriggerIconController(
+            pasteboard: pasteboard,
+            suppressWindowOrdering: true,
+            capsuleConfigProvider: { .default },
+            smartCapsuleConfigProvider: { disabledSmartCapsule },
+            visualThemeProvider: { .radialWheel },
+            radialShowLabelsProvider: { true },
+            urlOpener: { _ in true },
+            onPasteboardWrite: { _ in }
+        )
+        defer { fallbackController.dismissSilently() }
+        var fallbackSmartTexts: [String] = []
+        fallbackController.onSmartModeRequested = { fallbackSmartTexts.append($0) }
+        // With empty smartResolution AND nil smartIntentAction (whitespace/empty text fallback test via direct empty menu)
+        fallbackController.show(text: "   ", near: NSPoint(x: 420, y: 420), context: .selection)
+        fallbackController.triggerExpandForTesting()
+        fallbackController.triggerRadialHubRightClickForTesting()
+        #expect(fallbackSmartTexts == ["   "])
     }
 }

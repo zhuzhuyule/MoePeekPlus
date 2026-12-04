@@ -64,8 +64,10 @@ private final class MoreMenuPanel: NSPanel {
 final class TriggerIconController: NSObject {
     /// Unified slot action callback. Takes precedence when set; falls back to `onTranslateRequested` for `.translate`.
     var onActionRequested: ((PopupActionSlot, String) -> Void)?
-    /// Invoked when the user clicks the collapsed trigger ball directly (Smart Mode entry).
+    /// Invoked when the user clicks the collapsed trigger ball directly (Direct Translate).
     var onPrimaryClickRequested: ((String) -> Void)?
+    /// Invoked when the user triggers Smart Mode via right-click / long-press right-click or Smart menu `#1`.
+    var onSmartModeRequested: ((String) -> Void)?
     /// Invoked after clicking「复制」in capsule: text has already been copied & capsule dismissed.
     var onCopyAndDismissed: ((String) -> Void)?
     /// Invoked after clicking「搜索」in capsule with a validated `http`/`https` URL.
@@ -92,9 +94,12 @@ final class TriggerIconController: NSObject {
     private let capsuleConfigProvider: @MainActor () -> CapsuleActionConfig
     private let searchConfigProvider: @MainActor () -> SearchEngineConfig
     private let smartCapsuleConfigProvider: @MainActor () -> SmartCapsuleConfig
+    private let smartIntentConfigProvider: @MainActor () -> SmartIntentConfig
+    private let frontmostBundleIDProvider: @MainActor () -> String?
     private let popupToolbarConfigProvider: @MainActor () -> PopupToolbarConfig
     private let visualThemeProvider: @MainActor () -> TriggerVisualTheme
     private let radialShowLabelsProvider: @MainActor () -> Bool
+    private let rightLongPressThreshold: TimeInterval
     private let urlOpener: @MainActor (URL) -> Bool
     private let fileRevealer: @MainActor (String) -> Bool
     private let onPasteboardWrite: @MainActor (String) -> Void
@@ -102,6 +107,16 @@ final class TriggerIconController: NSObject {
 
     private var isHeadlessVisible = false
     private var lastTriggerWasPrimaryBall = false
+    private(set) var isCurrentSelectionLocal = false
+    /// Preserves the local-origin flag across `cleanup()` so action callbacks invoked immediately
+    /// after dismissal know whether to skip rich `⌘C` capture and preserve popup position.
+    private(set) var lastTriggeredSelectionWasLocal = false
+
+    private var isTrackingCollapsedRightHold = false
+    private var collapsedRightHoldIsControlLeft = false
+    private var didTriggerCollapsedRightLongPress = false
+    nonisolated(unsafe) private var collapsedRightLongPressTimer: Timer?
+    nonisolated(unsafe) private var collapsedRightHoldEventMonitor: Any?
 
     private var panel: TriggerIconPanel?
     private var containerView: TriggerCapsuleContainerView?
@@ -142,9 +157,25 @@ final class TriggerIconController: NSObject {
         capsuleConfigProvider: @escaping @MainActor () -> CapsuleActionConfig = { Defaults[.capsuleActionConfig] },
         searchConfigProvider: @escaping @MainActor () -> SearchEngineConfig = { Defaults[.searchEngineConfig] },
         smartCapsuleConfigProvider: @escaping @MainActor () -> SmartCapsuleConfig = { Defaults[.smartCapsuleConfig] },
+        smartIntentConfigProvider: @escaping @MainActor () -> SmartIntentConfig = {
+            let resolvedTarget = SupportedLanguages.resolvedTarget(
+                Defaults[.targetLanguage],
+                favoriteCodes: Defaults[.favoriteTargetLanguages]
+            )
+            return SmartIntentConfig(
+                isEnabled: true,
+                foreignLanguageThreshold: Defaults[.smartModeForeignThreshold],
+                useFrontmostAppContext: Defaults[.smartModeUseAppContext],
+                targetLanguage: resolvedTarget
+            )
+        },
+        frontmostBundleIDProvider: @escaping @MainActor () -> String? = {
+            NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        },
         popupToolbarConfigProvider: @escaping @MainActor () -> PopupToolbarConfig = { Defaults[.popupToolbarConfig] },
         visualThemeProvider: @escaping @MainActor () -> TriggerVisualTheme = { Defaults[.triggerVisualTheme] },
         radialShowLabelsProvider: @escaping @MainActor () -> Bool = { Defaults[.radialWheelShowLabels] },
+        rightLongPressThreshold: TimeInterval = RadialWheelInteractiveNSView.defaultRightLongPressThreshold,
         urlOpener: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) },
         fileRevealer: @escaping @MainActor (String) -> Bool = { path in
             guard let target = LocalMicroDataDetector.safeFinderRevealURL(for: path) else {
@@ -160,9 +191,12 @@ final class TriggerIconController: NSObject {
         self.capsuleConfigProvider = capsuleConfigProvider
         self.searchConfigProvider = searchConfigProvider
         self.smartCapsuleConfigProvider = smartCapsuleConfigProvider
+        self.smartIntentConfigProvider = smartIntentConfigProvider
+        self.frontmostBundleIDProvider = frontmostBundleIDProvider
         self.popupToolbarConfigProvider = popupToolbarConfigProvider
         self.visualThemeProvider = visualThemeProvider
         self.radialShowLabelsProvider = radialShowLabelsProvider
+        self.rightLongPressThreshold = rightLongPressThreshold
         self.urlOpener = urlOpener
         self.fileRevealer = fileRevealer
         self.onPasteboardWrite = onPasteboardWrite
@@ -174,18 +208,36 @@ final class TriggerIconController: NSObject {
     }
 
     deinit {
+        collapsedRightLongPressTimer?.invalidate()
+        if let collapsedRightHoldEventMonitor { NSEvent.removeMonitor(collapsedRightHoldEventMonitor) }
         if let moreLocalKeyMonitor { NSEvent.removeMonitor(moreLocalKeyMonitor) }
         if let moreGlobalKeyMonitor { NSEvent.removeMonitor(moreGlobalKeyMonitor) }
         if let moreLocalClickMonitor { NSEvent.removeMonitor(moreLocalClickMonitor) }
         if let moreGlobalClickMonitor { NSEvent.removeMonitor(moreGlobalClickMonitor) }
     }
 
+    /// Returns `true` if `window` belongs to the trigger ball/wheel, Smart "More" menu, or QR preview panel.
+    func ownsWindow(_ window: NSWindow) -> Bool {
+        if let panel, window === panel { return true }
+        if let moreMenuPanel, window === moreMenuPanel { return true }
+        if qrCodeController.ownsWindow(window) { return true }
+        if window is TriggerIconPanel || window is MoreMenuPanel { return true }
+        return false
+    }
+
     /// Show the floating trigger near `point` with the captured selected text.
-    func show(text: String, near point: NSPoint, context: TriggerCapsuleContext = .selection) {
+    func show(
+        text: String,
+        near point: NSPoint,
+        context: TriggerCapsuleContext = .selection,
+        isLocalSelection: Bool = false
+    ) {
         dismissSilently()
         qrCodeController.dismiss()
 
         currentText = text
+        isCurrentSelectionLocal = isLocalSelection
+        lastTriggeredSelectionWasLocal = isLocalSelection
         lastAnchorPoint = point
         let mode = Defaults[.triggerActivationMode]
         stateMachine = TriggerCapsuleStateMachine(mode: mode)
@@ -204,6 +256,11 @@ final class TriggerIconController: NSObject {
             config: smartCapsuleConfigProvider(),
             visibleTriggerActions: visibleActions,
             defaultExplainLensID: popupToolbarConfigProvider().effectiveDefaultLensID
+        )
+        viewModel.smartIntentAction = SmartTrailingResolver.smartModeAction(
+            for: text,
+            config: smartIntentConfigProvider(),
+            frontmostBundleID: isLocalSelection ? AppIdentity.bundleIdentifier : frontmostBundleIDProvider()
         )
 
         let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main
@@ -230,6 +287,9 @@ final class TriggerIconController: NSObject {
             },
             onHubRightClick: { [weak self] in
                 self?.handleRadialHubRightClick()
+            },
+            onCollapsedRightSmartPressStart: { [weak self] isControlLeft in
+                self?.beginCollapsedRightSmartHold(isControlLeft: isControlLeft)
             },
             onSelectStyledExplain: { [weak self] style in
                 self?.lastTriggerWasPrimaryBall = false
@@ -301,6 +361,7 @@ final class TriggerIconController: NSObject {
 
     /// Dismiss the capsule with fade-out and notify via `onDismissed`.
     func dismiss() {
+        stopCollapsedRightSmartHoldTracking()
         closeMoreMenu(notifyExitIfOutside: false)
         guard panel != nil else { return }
         send(.dismiss)
@@ -308,6 +369,7 @@ final class TriggerIconController: NSObject {
 
     /// Dismiss silently — used when replacing with a new trigger or clicking elsewhere. Does NOT trigger `onDismissed`.
     func dismissSilently() {
+        stopCollapsedRightSmartHoldTracking()
         cancelAllTimers()
         closeMoreMenu(notifyExitIfOutside: false)
         if let panel {
@@ -319,6 +381,14 @@ final class TriggerIconController: NSObject {
 
     var isVisible: Bool {
         suppressWindowOrdering ? isHeadlessVisible : (panel?.isVisible ?? false)
+    }
+
+    var testingPanel: TriggerIconPanel? {
+        panel
+    }
+
+    var testingIsTrackingCollapsedRightHold: Bool {
+        isTrackingCollapsedRightHold
     }
 
     var testingPanelFrame: NSRect? {
@@ -377,34 +447,203 @@ final class TriggerIconController: NSObject {
         send(.actionClicked(.translate))
     }
 
-    /// Builds the merged menu resolution shown when right-clicking the radial wheel:
-    /// when a contextual `primary` exists, prepends `primary` as the top entry (`#1`, zero duplicates),
-    /// strictly capped at `SmartTrailingResolver.maxMoreItems` (8).
-    static func radialMoreMenuResolution(for resolution: SmartTrailingResolution) -> SmartTrailingResolution {
-        guard let primary = resolution.primary else {
+    /// Builds the merged menu resolution shown when right-clicking the radial wheel or collapsed ball:
+    /// - When a contextual micro-data `primary` exists, prepends `primary` as `#1`;
+    /// - Otherwise, when `smartIntentAction` exists, prepends `smartIntentAction` (`.runSmartMode`) as `#1`;
+    /// - Strictly zero duplicates (by `id` and `operation`) and capped at `SmartTrailingResolver.maxMoreItems` (8).
+    static func radialMoreMenuResolution(
+        for resolution: SmartTrailingResolution,
+        smartIntentAction: SmartTrailingAction? = nil
+    ) -> SmartTrailingResolution {
+        guard let topAction = resolution.primary ?? smartIntentAction else {
             return resolution
         }
         let filteredMore = resolution.moreItems.filter {
-            $0.id != primary.id && $0.operation != primary.operation
+            $0.id != topAction.id && $0.operation != topAction.operation
         }
-        var merged = [primary]
+        var merged = [topAction]
         merged.append(contentsOf: filteredMore)
         return SmartTrailingResolution(
-            primary: primary,
+            primary: resolution.primary,
             moreItems: Array(merged.prefix(SmartTrailingResolver.maxMoreItems))
         )
     }
 
     /// Testing hook to simulate right-clicking the expanded radial wheel (jumps focus to the
-    /// trailing Smart/More sector and opens click-locked `SmartMoreMenuView` with `primary` at top).
+    /// trailing Smart/More sector and opens click-locked `SmartMoreMenuView` with `primary` / `smartIntentAction` at top).
     func triggerRadialHubRightClickForTesting() {
         handleRadialHubRightClick()
+    }
+
+    /// Testing hooks for collapsed-ball right-click / long-press right-click cross-expansion tracking.
+    func triggerCollapsedRightSmartPressStartForTesting(isControlLeft: Bool = false) {
+        beginCollapsedRightSmartHold(isControlLeft: isControlLeft)
+    }
+
+    func triggerCollapsedRightSmartDragForTesting(to screenPoint: NSPoint) {
+        handleCollapsedRightHoldDragged(at: screenPoint)
+    }
+
+    func triggerCollapsedRightSmartReleaseForTesting(at screenPoint: NSPoint) {
+        handleCollapsedRightHoldEnded(at: screenPoint)
+    }
+
+    func triggerCollapsedRightLongPressFireForTesting() {
+        handleCollapsedRightLongPressTimerFired()
+    }
+
+    /// Begins a cross-expansion right-button / Control+left hold gesture directly on the collapsed ball:
+    /// expands immediately via `.rightSmartHoldExpand`, shows live Smart Mode preview in the center hub,
+    /// starts the `0.28s` long-press timer, and installs a temporary local `NSEvent` monitor so unmounting
+    /// the collapsed ball never drops drag/release events.
+    func beginCollapsedRightSmartHold(isControlLeft: Bool = false) {
+        guard panel != nil else { return }
+        stopCollapsedRightSmartHoldTracking()
+
+        isTrackingCollapsedRightHold = true
+        collapsedRightHoldIsControlLeft = isControlLeft
+        didTriggerCollapsedRightLongPress = false
+
+        send(.rightSmartHoldExpand)
+        viewModel.externalWheelPressState = .holdingRightSmart(inside: true)
+        startCollapsedRightLongPressTimer()
+        installCollapsedRightHoldEventMonitor()
+    }
+
+    private func isScreenPointInsideExpandedPanel(_ screenPoint: NSPoint) -> Bool {
+        guard let panel else { return false }
+        switch viewModel.visualTheme {
+        case .radialWheel:
+            let itemCount = max(1, viewModel.radialItems.count)
+            let outerRadius = TriggerRadialWheelMetrics.outerRadius(
+                forItemCount: itemCount,
+                showLabels: viewModel.showRadialLabels
+            )
+            let hitRadius = outerRadius + TriggerRadialWheelMetrics.hitOuterMargin
+            let dx = screenPoint.x - panel.frame.midX
+            let dy = screenPoint.y - panel.frame.midY
+            return hypot(dx, dy) <= hitRadius
+        case .capsule:
+            let visualRect = panel.frame.insetBy(
+                dx: TriggerCapsuleMetrics.shadowPadding,
+                dy: TriggerCapsuleMetrics.shadowPadding
+            )
+            return visualRect.insetBy(dx: -4, dy: -4).contains(screenPoint)
+        }
+    }
+
+    private func startCollapsedRightLongPressTimer() {
+        cancelCollapsedRightLongPressTimer()
+        let threshold = max(0, rightLongPressThreshold)
+        let timer = Timer(timeInterval: threshold, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleCollapsedRightLongPressTimerFired()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        collapsedRightLongPressTimer = timer
+    }
+
+    private func cancelCollapsedRightLongPressTimer() {
+        collapsedRightLongPressTimer?.invalidate()
+        collapsedRightLongPressTimer = nil
+    }
+
+    private func handleCollapsedRightLongPressTimerFired() {
+        collapsedRightLongPressTimer = nil
+        guard isTrackingCollapsedRightHold, !didTriggerCollapsedRightLongPress else { return }
+        guard viewModel.externalWheelPressState == .holdingRightSmart(inside: true) else { return }
+        didTriggerCollapsedRightLongPress = true
+        viewModel.externalWheelPressState = nil
+        handleRadialHubRightClick()
+    }
+
+    private func handleCollapsedRightHoldDragged(at screenPoint: NSPoint) {
+        guard isTrackingCollapsedRightHold else { return }
+        guard !didTriggerCollapsedRightLongPress else { return }
+        let isInside = isScreenPointInsideExpandedPanel(screenPoint)
+        let wasInside = (viewModel.externalWheelPressState == .holdingRightSmart(inside: true))
+        viewModel.externalWheelPressState = .holdingRightSmart(inside: isInside)
+        if !isInside {
+            cancelCollapsedRightLongPressTimer()
+        } else if !wasInside {
+            startCollapsedRightLongPressTimer()
+        }
+    }
+
+    private func handleCollapsedRightHoldEnded(at screenPoint: NSPoint) {
+        guard isTrackingCollapsedRightHold else { return }
+        let alreadyTriggered = didTriggerCollapsedRightLongPress
+        let isInside = isScreenPointInsideExpandedPanel(screenPoint)
+        stopCollapsedRightSmartHoldTracking()
+
+        if alreadyTriggered {
+            // Already triggered at 0.28s hold threshold: never double-fire or close the menu.
+            return
+        }
+        if isInside {
+            handleRadialHubRightClick()
+        } else if viewModel.isExpanded, !viewModel.isMoreMenuOpen {
+            send(.mouseExited)
+        }
+    }
+
+    private func installCollapsedRightHoldEventMonitor() {
+        removeCollapsedRightHoldEventMonitor()
+        collapsedRightHoldEventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.rightMouseDragged, .rightMouseUp, .leftMouseDragged, .leftMouseUp]
+        ) { [weak self] event in
+            guard let self, self.isTrackingCollapsedRightHold else { return event }
+            let isMatchingDrag: Bool
+            let isMatchingUp: Bool
+            if self.collapsedRightHoldIsControlLeft {
+                isMatchingDrag = (event.type == .leftMouseDragged)
+                isMatchingUp = (event.type == .leftMouseUp)
+            } else {
+                isMatchingDrag = (event.type == .rightMouseDragged)
+                isMatchingUp = (event.type == .rightMouseUp)
+            }
+            guard isMatchingDrag || isMatchingUp else { return event }
+
+            let screenPoint: NSPoint
+            if let window = event.window {
+                screenPoint = window.convertPoint(toScreen: event.locationInWindow)
+            } else {
+                screenPoint = NSEvent.mouseLocation
+            }
+
+            if isMatchingDrag {
+                self.handleCollapsedRightHoldDragged(at: screenPoint)
+            } else {
+                self.handleCollapsedRightHoldEnded(at: screenPoint)
+            }
+            return nil
+        }
+    }
+
+    private func removeCollapsedRightHoldEventMonitor() {
+        if let monitor = collapsedRightHoldEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            collapsedRightHoldEventMonitor = nil
+        }
+    }
+
+    private func stopCollapsedRightSmartHoldTracking() {
+        cancelCollapsedRightLongPressTimer()
+        removeCollapsedRightHoldEventMonitor()
+        isTrackingCollapsedRightHold = false
+        collapsedRightHoldIsControlLeft = false
+        didTriggerCollapsedRightLongPress = false
+        viewModel.externalWheelPressState = nil
     }
 
     private func handleRadialHubRightClick() {
         cancelMoreHoverOpenTimer()
         cancelMoreBridgeCloseTimer()
-        let menuResolution = Self.radialMoreMenuResolution(for: viewModel.smartResolution)
+        let menuResolution = Self.radialMoreMenuResolution(
+            for: viewModel.smartResolution,
+            smartIntentAction: viewModel.smartIntentAction
+        )
         if !menuResolution.moreItems.isEmpty {
             openMoreMenu(
                 clickLocked: true,
@@ -413,9 +652,26 @@ final class TriggerIconController: NSObject {
                 focusRadialSmart: true
             )
         } else {
-            lastTriggerWasPrimaryBall = true
-            send(.primaryCircleClicked)
+            triggerSmartModeDirectly()
         }
+    }
+
+    private func triggerSmartModeDirectly() {
+        let text = currentText
+        let wasLocal = isCurrentSelectionLocal
+        stopCollapsedRightSmartHoldTracking()
+        cancelAllTimers()
+        closeMoreMenu(notifyExitIfOutside: false)
+
+        if let panel {
+            panel.contentView = nil
+            panel.orderOut(nil)
+        }
+        cleanup()
+        lastTriggeredSelectionWasLocal = wasLocal
+
+        onSmartModeRequested?(text)
+        onDismissed?()
     }
 
     /// Testing hook to open the borderless "More ▾" menu headlessly.
@@ -544,7 +800,7 @@ final class TriggerIconController: NSObject {
         menuPanel.isOpaque = false
         menuPanel.backgroundColor = .clear
         menuPanel.hasShadow = false
-        menuPanel.level = .floating
+        menuPanel.level = TriggerIconPanel.floatingOverlayLevel
         menuPanel.hidesOnDeactivate = false
         menuPanel.isMovableByWindowBackground = false
         menuPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -766,7 +1022,9 @@ final class TriggerIconController: NSObject {
 
     private func executeSmartAction(_ action: SmartTrailingAction) {
         let text = currentText
+        let wasLocal = isCurrentSelectionLocal
         let anchor = panel.map { NSPoint(x: $0.frame.midX, y: $0.frame.minY) } ?? lastAnchorPoint
+        stopCollapsedRightSmartHoldTracking()
         cancelAllTimers()
         closeMoreMenu(notifyExitIfOutside: false)
 
@@ -775,6 +1033,7 @@ final class TriggerIconController: NSObject {
             panel.orderOut(nil)
         }
         cleanup()
+        lastTriggeredSelectionWasLocal = wasLocal
 
         switch action.operation {
         case let .openURL(url):
@@ -852,6 +1111,9 @@ final class TriggerIconController: NSObject {
 
         case .openTempEditor:
             onTempEditorRequested?(text)
+
+        case .runSmartMode:
+            onSmartModeRequested?(text)
         }
 
         onDismissed?()
@@ -924,6 +1186,7 @@ final class TriggerIconController: NSObject {
 
     private func fadeOutAndDismiss() {
         guard let panel else { return }
+        stopCollapsedRightSmartHoldTracking()
         cancelAllTimers()
         closeMoreMenu()
 
@@ -943,6 +1206,7 @@ final class TriggerIconController: NSObject {
 
     private func performCopyAndDismiss(optionPressed: Bool) {
         let rawText = currentText
+        stopCollapsedRightSmartHoldTracking()
         cancelAllTimers()
         closeMoreMenu(notifyExitIfOutside: false)
 
@@ -987,6 +1251,7 @@ final class TriggerIconController: NSObject {
 
     private func performSearchInBrowser(optionPressed: Bool) {
         let rawText = currentText
+        stopCollapsedRightSmartHoldTracking()
         cancelAllTimers()
         closeMoreMenu(notifyExitIfOutside: false)
 
@@ -1012,6 +1277,8 @@ final class TriggerIconController: NSObject {
     private func triggerAction(_ slot: PopupActionSlot) {
         let text = currentText
         let wasPrimaryBall = lastTriggerWasPrimaryBall
+        let wasLocal = isCurrentSelectionLocal
+        stopCollapsedRightSmartHoldTracking()
         cancelAllTimers()
         closeMoreMenu(notifyExitIfOutside: false)
 
@@ -1020,6 +1287,7 @@ final class TriggerIconController: NSObject {
             panel.orderOut(nil)
         }
         cleanup()
+        lastTriggeredSelectionWasLocal = wasLocal
 
         if wasPrimaryBall, slot == .translate, let onPrimaryClickRequested {
             onPrimaryClickRequested(text)
@@ -1032,6 +1300,8 @@ final class TriggerIconController: NSObject {
 
     private func triggerStyledExplain(_ style: SmartPromptStyle) {
         let text = currentText
+        let wasLocal = isCurrentSelectionLocal
+        stopCollapsedRightSmartHoldTracking()
         cancelAllTimers()
         closeMoreMenu(notifyExitIfOutside: false)
 
@@ -1040,6 +1310,7 @@ final class TriggerIconController: NSObject {
             panel.orderOut(nil)
         }
         cleanup()
+        lastTriggeredSelectionWasLocal = wasLocal
 
         onStyledExplainRequested?(style, text)
         onDismissed?()
@@ -1050,12 +1321,14 @@ final class TriggerIconController: NSObject {
         containerView = nil
         hostingView = nil
         currentText = ""
+        isCurrentSelectionLocal = false
         isHeadlessVisible = false
         lastTriggerWasPrimaryBall = false
         viewModel.isExpanded = false
         viewModel.isBallHovered = false
         viewModel.isMoreMenuOpen = false
         viewModel.isRadialSmartFocused = false
+        viewModel.externalWheelPressState = nil
     }
 
     // MARK: - Timers

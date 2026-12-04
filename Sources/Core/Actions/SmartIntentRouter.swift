@@ -528,6 +528,18 @@ enum SmartIntentRouter {
         options: [.anchorsMatchLines]
     )
 
+    /// Returns `true` when `text` matches high-confidence error, exception, or stack-trace signatures
+    /// (as opposed to plain source code / JSON / YAML).
+    static func looksLikeErrorOrStackTrace(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        for regex in errorPatterns where regex.firstMatch(in: trimmed, range: nsRange) != nil {
+            return true
+        }
+        return false
+    }
+
     static func detectCodeOrError(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -535,7 +547,7 @@ enum SmartIntentRouter {
         let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
 
         // 1. High-confidence error / stack trace patterns
-        for regex in errorPatterns where regex.firstMatch(in: trimmed, range: nsRange) != nil {
+        if looksLikeErrorOrStackTrace(trimmed) {
             return true
         }
 

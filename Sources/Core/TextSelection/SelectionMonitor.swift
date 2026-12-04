@@ -28,19 +28,34 @@ enum SelectionTriggerAppPolicy: Sendable {
     }
 }
 
-/// Monitors global mouse events and detects text selection via 3-tier fallback:
-/// AX API → AppleScript (Safari) → Clipboard (⌘C simulation).
-/// Tier 2-3 only trigger on drag or multi-click to avoid invasive clipboard access on plain clicks.
+/// Monitors global and local (in-app) mouse events and detects text selection:
+/// - External apps: 3-tier fallback (AX API → AppleScript (Safari) → Clipboard `⌘C` simulation).
+/// - Current process (recursive in-app selection): non-invasive direct `NSTextView` / AX read only;
+///   NEVER runs AppleScript or simulates `⌘C`.
 @MainActor
 final class SelectionMonitor {
     var onTextSelected: ((String, CGPoint) -> Void)?
+    /// Extended callback passing `isLocalSelection == true` for recursive in-app text selection.
+    var onTextSelectedWithOrigin: ((String, CGPoint, Bool) -> Void)?
     var onMouseDown: ((CGPoint) -> Void)?
     var shouldSkipClipboardAccess: (() -> Bool)?
+    /// Predicate invoked synchronously on local mouse down/up events; returning `true` ignores the event
+    /// (does not record start point, does not invoke `onMouseDown`, and does not grab text).
+    var shouldIgnoreLocalEvent: ((NSEvent) -> Bool)?
+    /// Optional testable hook overriding local text extraction (defaults to `NSTextView` -> local AX read).
+    var localTextGrabber: ((_ window: NSWindow?, _ screenPoint: CGPoint, _ downPoint: CGPoint?) -> String?)?
+    /// Settle delay before reading local selection so SwiftUI/AppKit finalizes selection state.
+    var localSelectionSettleDelay: Duration = .milliseconds(60)
 
     nonisolated(unsafe) private var globalMonitor: Any?
     nonisolated(unsafe) private var mouseDownMonitor: Any?
+    nonisolated(unsafe) private var localMouseMonitor: Any?
     private var mouseDownPoint: CGPoint?
     private var mouseDownHadOption = false
+    private var localMouseDownPoint: CGPoint?
+    private weak var localMouseDownWindow: NSWindow?
+    private var localMouseDownWindowFrame: NSRect?
+    private var localMouseDownHadOption = false
     private var isSuppressed = false
     nonisolated(unsafe) private var suppressTask: Task<Void, Never>?
     nonisolated(unsafe) private var grabTask: Task<Void, Never>?
@@ -48,6 +63,7 @@ final class SelectionMonitor {
     deinit {
         if let monitor = mouseDownMonitor { NSEvent.removeMonitor(monitor) }
         if let monitor = globalMonitor { NSEvent.removeMonitor(monitor) }
+        if let monitor = localMouseMonitor { NSEvent.removeMonitor(monitor) }
         suppressTask?.cancel()
         grabTask?.cancel()
     }
@@ -72,6 +88,18 @@ final class SelectionMonitor {
                 self?.handleMouseUp(at: screenPoint, clickCount: clickCount, modifierFlags: modifierFlags)
             }
         }
+
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+            switch event.type {
+            case .leftMouseDown:
+                self?.handleLocalMouseDown(event)
+            case .leftMouseUp:
+                self?.handleLocalMouseUp(event)
+            default:
+                break
+            }
+            return event
+        }
     }
 
     func stop() {
@@ -83,6 +111,11 @@ final class SelectionMonitor {
             NSEvent.removeMonitor(monitor)
             globalMonitor = nil
         }
+        if let monitor = localMouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            localMouseMonitor = nil
+        }
+        clearLocalMouseDownState()
         suppressTask?.cancel()
         suppressTask = nil
         grabTask?.cancel()
@@ -98,6 +131,148 @@ final class SelectionMonitor {
             guard !Task.isCancelled else { return }
             self?.isSuppressed = false
         }
+    }
+
+    /// Handles a local in-app `.leftMouseDown` event synchronously on `@MainActor`.
+    /// Exposed internally for deterministic unit testing without global monitors.
+    func handleLocalMouseDown(_ event: NSEvent) {
+        if shouldIgnoreLocalEvent?(event) == true {
+            clearLocalMouseDownState()
+            return
+        }
+        let screenPoint = Self.screenPoint(for: event)
+        localMouseDownPoint = screenPoint
+        localMouseDownWindow = event.window
+        localMouseDownWindowFrame = event.window?.frame
+        localMouseDownHadOption = event.modifierFlags.contains(.option)
+        onMouseDown?(screenPoint)
+    }
+
+    /// Handles a local in-app `.leftMouseUp` event synchronously on `@MainActor`.
+    /// Reads selected text directly from `NSTextView` or in-process AX APIs with zero clipboard / `⌘C` access.
+    func handleLocalMouseUp(_ event: NSEvent) {
+        let downPoint = localMouseDownPoint
+        let downWindow = localMouseDownWindow
+        let downFrame = localMouseDownWindowFrame
+        let hadOptionAtDown = localMouseDownHadOption
+        clearLocalMouseDownState()
+
+        if shouldIgnoreLocalEvent?(event) == true {
+            return
+        }
+        guard Defaults[.isAutoDetectEnabled], !isSuppressed else { return }
+
+        let targetWindow = event.window ?? downWindow
+        if let downWindow, let upWindow = event.window, downWindow !== upWindow {
+            return
+        }
+        if let initialFrame = downFrame,
+           let currentFrame = targetWindow?.frame,
+           !Self.framesApproximatelyEqual(initialFrame, currentFrame)
+        {
+            return
+        }
+
+        let upPoint = Self.screenPoint(for: event)
+        var wasDragOrMultiClick = event.clickCount >= 2
+        if !wasDragOrMultiClick, let downPoint {
+            let dx = upPoint.x - downPoint.x
+            let dy = upPoint.y - downPoint.y
+            wasDragOrMultiClick = hypot(dx, dy) > 5
+        }
+        guard wasDragOrMultiClick else { return }
+
+        var effectiveFlags = event.modifierFlags
+        if hadOptionAtDown {
+            effectiveFlags.insert(.option)
+        }
+
+        guard SelectionTriggerAppPolicy.shouldAllowAutoDetect(
+            bundleID: AppIdentity.bundleIdentifier,
+            excludedBundleIDs: Defaults[.excludedAppBundleIDs],
+            optionOnlyBundleIDs: Defaults[.optionOnlyTriggerAppBundleIDs],
+            modifierFlags: effectiveFlags
+        ) else { return }
+
+        let settleDelay = localSelectionSettleDelay
+        grabTask?.cancel()
+        grabTask = Task { @MainActor [weak self, weak targetWindow] in
+            if settleDelay > .zero {
+                try? await Task.sleep(for: settleDelay)
+            }
+            guard let self, !Task.isCancelled else { return }
+            guard Defaults[.isAutoDetectEnabled], !self.isSuppressed else { return }
+            if let initialFrame = downFrame,
+               let currentFrame = targetWindow?.frame,
+               !Self.framesApproximatelyEqual(initialFrame, currentFrame)
+            {
+                return
+            }
+
+            let text: String?
+            if let customGrabber = self.localTextGrabber {
+                text = customGrabber(targetWindow, upPoint, downPoint)
+            } else {
+                text = Self.grabLocalSelectedText(
+                    in: targetWindow,
+                    at: upPoint,
+                    fallbackPoint: downPoint
+                )
+            }
+            _ = self.deliver(text, at: upPoint, isLocalSelection: true)
+        }
+    }
+
+    static func selectedText(from textView: NSTextView) -> String? {
+        let range = textView.selectedRange()
+        guard range.location != NSNotFound, range.length > 0 else { return nil }
+        let fullString = textView.string as NSString
+        let totalLength = fullString.length
+        guard range.location >= 0,
+              range.location < totalLength,
+              range.length <= totalLength - range.location
+        else {
+            return nil
+        }
+        let selected = fullString.substring(with: range)
+        return selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : selected
+    }
+
+    private static func grabLocalSelectedText(
+        in window: NSWindow?,
+        at screenPoint: CGPoint,
+        fallbackPoint: CGPoint?
+    ) -> String? {
+        if let textView = window?.firstResponder as? NSTextView,
+           let directSelection = selectedText(from: textView)
+        {
+            return directSelection
+        }
+        return AccessibilityGrabber.grabSelectedTextFromCurrentProcess(
+            near: screenPoint,
+            fallbackPoint: fallbackPoint
+        )
+    }
+
+    private static func screenPoint(for event: NSEvent) -> CGPoint {
+        if let window = event.window {
+            return window.convertPoint(toScreen: event.locationInWindow)
+        }
+        return event.locationInWindow
+    }
+
+    private static func framesApproximatelyEqual(_ lhs: NSRect, _ rhs: NSRect) -> Bool {
+        abs(lhs.origin.x - rhs.origin.x) <= 0.5
+            && abs(lhs.origin.y - rhs.origin.y) <= 0.5
+            && abs(lhs.size.width - rhs.size.width) <= 0.5
+            && abs(lhs.size.height - rhs.size.height) <= 0.5
+    }
+
+    private func clearLocalMouseDownState() {
+        localMouseDownPoint = nil
+        localMouseDownWindow = nil
+        localMouseDownWindowFrame = nil
+        localMouseDownHadOption = false
     }
 
     private func handleMouseUp(at point: CGPoint, clickCount: Int, modifierFlags: NSEvent.ModifierFlags) {
@@ -184,11 +359,12 @@ final class SelectionMonitor {
         }
     }
 
-    /// Hands `text` to `onTextSelected` when it carries non-whitespace content, keeping the
-    /// acceptance rule every grab tier shares in one place. Returns true when delivered.
-    private func deliver(_ text: String?, at point: CGPoint) -> Bool {
+    /// Hands `text` to `onTextSelected` / `onTextSelectedWithOrigin` when it carries non-whitespace content,
+    /// keeping the acceptance rule every grab tier shares in one place. Returns true when delivered.
+    private func deliver(_ text: String?, at point: CGPoint, isLocalSelection: Bool = false) -> Bool {
         guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         onTextSelected?(text, point)
+        onTextSelectedWithOrigin?(text, point, isLocalSelection)
         return true
     }
 }

@@ -734,6 +734,7 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
         case hoverDelayFired
         case leaveGraceFired
         case autoDismissFired
+        case rightSmartHoldExpand
         case primaryCircleClicked
         case actionClicked(PopupActionSlot)
         case styledExplainClicked(SmartPromptStyle)
@@ -805,6 +806,23 @@ struct TriggerCapsuleStateMachine: Sendable, Equatable {
                 .cancelLeaveGraceTimer,
                 .collapseWindow,
                 .startAutoDismissTimer(TriggerCapsuleMetrics.collapsedAutoDismissDelay),
+            ]
+
+        case .rightSmartHoldExpand:
+            guard state != .hidden else { return [] }
+            if state == .expanded {
+                return [
+                    .cancelHoverExpandTimer,
+                    .cancelLeaveGraceTimer,
+                    .cancelAutoDismissTimer,
+                ]
+            }
+            state = .expanded
+            return [
+                .cancelHoverExpandTimer,
+                .cancelLeaveGraceTimer,
+                .cancelAutoDismissTimer,
+                .expandWindow,
             ]
 
         case .primaryCircleClicked:

@@ -418,6 +418,10 @@ final class TriggerCapsuleViewModel {
     var context: TriggerCapsuleContext = .selection
     var actionConfig: CapsuleActionConfig = .default
     var smartResolution: SmartTrailingResolution = .empty
+    /// Resolved `SmartIntentRouter` preview/action shown on right-click when no micro-data primary exists.
+    var smartIntentAction: SmartTrailingAction?
+    /// Controller-driven wheel press state used during cross-expansion collapsed-ball right-hold.
+    var externalWheelPressState: RadialWheelPressState?
     var visualTheme: TriggerVisualTheme = .capsule
     var showRadialLabels: Bool = true
 
@@ -463,8 +467,8 @@ final class TriggerCapsuleViewModel {
         )
     }
 
-    /// Right-Click / Control-Click preview action: jumps to the trailing Smart/More sector
-    /// and opens the click-locked `SmartMoreMenuView` (with `primary` as top entry when detected).
+    /// Right-Click / Control-Click preview action: prioritizes contextual micro-data `primary`,
+    /// otherwise previews the `SmartIntentRouter` action (`isContextualSmart: true`), and falls back to `"智能 · 更多"`.
     var radialHubRightAction: RadialHubActionInfo {
         if let primary = smartResolution.primary {
             return RadialHubActionInfo(
@@ -472,6 +476,15 @@ final class TriggerCapsuleViewModel {
                 subtitle: String(localized: "更多选项"),
                 iconSystemName: primary.iconSystemName,
                 swatch: primary.swatch,
+                isContextualSmart: true
+            )
+        }
+        if let smartIntentAction {
+            return RadialHubActionInfo(
+                title: smartIntentAction.title,
+                subtitle: smartIntentAction.subtitle ?? String(localized: "智能模式"),
+                iconSystemName: smartIntentAction.iconSystemName,
+                swatch: smartIntentAction.swatch,
                 isContextualSmart: true
             )
         }
@@ -487,11 +500,10 @@ final class TriggerCapsuleViewModel {
     /// Resolves the exact readout displayed inside the center orb for any `(hoveredHit, pressState)` pair:
     /// - Dragging outside while holding -> `.cancel`
     /// - Holding center left -> `"翻译"` + `"立即翻译"`
-    /// - Holding right/Control smart -> `"智能 · 更多"` (or `primary.title` + `"更多选项"`)
+    /// - Holding right/Control smart -> contextual `primary` or `smartIntentAction` or `"智能 · 更多"`
     /// - Holding outer sector `i` -> sector `i`'s full icon/swatch + title + subtitle
-    /// - Idle + hovering `.centerHub` (including returning from any outer sector) -> `"翻译"`
-    /// - Idle + hovering `.sector(i)` -> sector `i`'s icon/swatch + title
-    /// - Idle + `.outside` -> resting brand mark
+    /// - Idle + hovering valid `.sector(i)` -> sector `i`'s icon/swatch + title
+    /// - Idle + `.centerHub` / `.outside` (or invalid sector) -> default `"翻译"` (`character.bubble`, `subtitle: nil`)
     func radialHubReadout(
         hoveredHit: RadialHitResult,
         pressState: RadialWheelPressState
@@ -535,7 +547,13 @@ final class TriggerCapsuleViewModel {
                     isSmartAccent: item.isSmartSlot
                 )
             }
-            return .brandGlyph
+            return .action(
+                title: leftAction.title,
+                subtitle: nil,
+                iconSystemName: leftAction.iconSystemName,
+                swatch: nil,
+                isSmartAccent: false
+            )
 
         case .idle:
             switch hoveredHit {
@@ -548,7 +566,7 @@ final class TriggerCapsuleViewModel {
                     swatch: item.swatch,
                     isSmartAccent: item.isSmartSlot && item.hasContextualSmartPrimary
                 )
-            case .centerHub:
+            case .centerHub, .sector, .outside:
                 return .action(
                     title: leftAction.title,
                     subtitle: nil,
@@ -556,8 +574,6 @@ final class TriggerCapsuleViewModel {
                     swatch: nil,
                     isSmartAccent: false
                 )
-            case .sector, .outside:
-                return .brandGlyph
             }
         }
     }
@@ -600,10 +616,13 @@ final class TriggerCapsuleViewModel {
 /// hold-to-preview / release-to-commit / drag-away-to-cancel for Center Translate, Right-Click Smart,
 /// Control+Left Smart, and Left-Holding any outer sector.
 final class RadialWheelInteractiveNSView: NSView {
+    static let defaultRightLongPressThreshold: TimeInterval = 0.28
+
     var sectors: [RadialSectorGeometry] = []
     var innerRadius: CGFloat = TriggerRadialWheelMetrics.innerRadius
     var outerRadius: CGFloat = TriggerRadialWheelMetrics.outerRadius(forItemCount: 8, showLabels: true)
     var centerHubRadius: CGFloat = TriggerRadialWheelMetrics.centerHubRadius
+    var rightLongPressThreshold: TimeInterval = RadialWheelInteractiveNSView.defaultRightLongPressThreshold
 
     var tooltipProvider: ((RadialHitResult) -> String?)?
     var onHoverHitChanged: ((RadialHitResult) -> Void)?
@@ -624,6 +643,12 @@ final class RadialWheelInteractiveNSView: NSView {
 
     private var activeTrackKind: ActiveTrackKind?
     private var trackingArea: NSTrackingArea?
+    nonisolated(unsafe) private var rightLongPressTimer: Timer?
+    private var didTriggerRightLongPress = false
+
+    deinit {
+        rightLongPressTimer?.invalidate()
+    }
 
     override var isFlipped: Bool {
         true
@@ -679,6 +704,8 @@ final class RadialWheelInteractiveNSView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            cancelRightLongPressTimer()
+            didTriggerRightLongPress = false
             activeTrackKind = nil
             let hadPress = pressState != .idle
             let hadHover = hoveredHit != .outside
@@ -701,10 +728,43 @@ final class RadialWheelInteractiveNSView: NSView {
     }
 
     func cancelTracking() {
+        cancelRightLongPressTimer()
+        didTriggerRightLongPress = false
         activeTrackKind = nil
         updatePressState(.idle)
         updateHoveredHit(.outside)
         toolTip = nil
+    }
+
+    private func startRightLongPressTimer() {
+        cancelRightLongPressTimer()
+        let threshold = max(0, rightLongPressThreshold)
+        let timer = Timer(timeInterval: threshold, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleRightLongPressTimerFired()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        rightLongPressTimer = timer
+    }
+
+    private func cancelRightLongPressTimer() {
+        rightLongPressTimer?.invalidate()
+        rightLongPressTimer = nil
+    }
+
+    private func handleRightLongPressTimerFired() {
+        rightLongPressTimer = nil
+        guard !didTriggerRightLongPress else { return }
+        switch activeTrackKind {
+        case .rightSmart, .leftControlSmart:
+            guard pressState == .holdingRightSmart(inside: true) else { return }
+            didTriggerRightLongPress = true
+            updatePressState(.idle)
+            onRightSmartClick?()
+        default:
+            break
+        }
     }
 
     private func updatePressState(_ next: RadialWheelPressState) {
@@ -739,14 +799,16 @@ final class RadialWheelInteractiveNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard pressState == .idle else { return }
+        guard pressState == .idle, activeTrackKind == nil else { return }
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
         guard hit != .outside else { return }
 
         if event.modifierFlags.contains(.control) {
+            didTriggerRightLongPress = false
             activeTrackKind = .leftControlSmart
             updatePressState(.holdingRightSmart(inside: true))
+            startRightLongPressTimer()
             return
         }
 
@@ -772,7 +834,15 @@ final class RadialWheelInteractiveNSView: NSView {
         case let .leftSector(index):
             updatePressState(.holdingSector(index: index, inside: hit == .sector(index)))
         case .leftControlSmart:
-            updatePressState(.holdingRightSmart(inside: hit != .outside))
+            guard !didTriggerRightLongPress else { return }
+            let wasInside = (pressState == .holdingRightSmart(inside: true))
+            let isInside = (hit != .outside)
+            updatePressState(.holdingRightSmart(inside: isInside))
+            if !isInside {
+                cancelRightLongPressTimer()
+            } else if !wasInside {
+                startRightLongPressTimer()
+            }
         case .rightSmart:
             break
         }
@@ -786,6 +856,9 @@ final class RadialWheelInteractiveNSView: NSView {
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
 
+        let triggeredLongPress = didTriggerRightLongPress
+        cancelRightLongPressTimer()
+        didTriggerRightLongPress = false
         self.activeTrackKind = nil
         updatePressState(.idle)
         updateHoveredHit(hit)
@@ -800,7 +873,7 @@ final class RadialWheelInteractiveNSView: NSView {
                 onSectorClick?(index)
             }
         case .leftControlSmart:
-            if hit != .outside {
+            if !triggeredLongPress, hit != .outside {
                 onRightSmartClick?()
             }
         case .rightSmart:
@@ -809,20 +882,30 @@ final class RadialWheelInteractiveNSView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        guard pressState == .idle else { return }
+        guard pressState == .idle, activeTrackKind == nil else { return }
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
         guard hit != .outside else { return }
 
+        didTriggerRightLongPress = false
         activeTrackKind = .rightSmart
         updatePressState(.holdingRightSmart(inside: true))
+        startRightLongPressTimer()
     }
 
     override func rightMouseDragged(with event: NSEvent) {
         guard case .rightSmart = activeTrackKind else { return }
+        guard !didTriggerRightLongPress else { return }
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
-        updatePressState(.holdingRightSmart(inside: hit != .outside))
+        let wasInside = (pressState == .holdingRightSmart(inside: true))
+        let isInside = (hit != .outside)
+        updatePressState(.holdingRightSmart(inside: isInside))
+        if !isInside {
+            cancelRightLongPressTimer()
+        } else if !wasInside {
+            startRightLongPressTimer()
+        }
     }
 
     override func rightMouseUp(with event: NSEvent) {
@@ -830,13 +913,119 @@ final class RadialWheelInteractiveNSView: NSView {
         let local = convert(event.locationInWindow, from: nil)
         let hit = hitTestRadial(localPoint: local)
 
+        let triggeredLongPress = didTriggerRightLongPress
+        cancelRightLongPressTimer()
+        didTriggerRightLongPress = false
         activeTrackKind = nil
         updatePressState(.idle)
         updateHoveredHit(hit)
 
-        if hit != .outside {
+        if !triggeredLongPress, hit != .outside {
             onRightSmartClick?()
         }
+    }
+}
+
+/// Transparent AppKit overlay covering the collapsed floating ball (`30×30pt` circle):
+/// - Accepts first mouse inside a non-activating panel and suppresses system context menus.
+/// - Uses exact circular `hitTest(_:)` while preserving parent `TriggerCapsuleContainerView` hover expansion.
+/// - Left-click dispatches direct Translate (`onLeftClick`); right-click or Control+left-click immediately hands off
+///   to `TriggerIconController.beginCollapsedRightSmartHold` so expanding the panel never drops the hold gesture.
+final class CollapsedBallInteractiveNSView: NSView {
+    var onLeftClick: (() -> Void)?
+    var onRightSmartPressStart: ((_ isControlLeft: Bool) -> Void)?
+
+    private var isTrackingLeftClick = false
+
+    override var isFlipped: Bool {
+        true
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        nil
+    }
+
+    func isPointInsideBall(_ localPoint: NSPoint) -> Bool {
+        let radius = min(bounds.width, bounds.height) / 2.0
+        guard radius > 0 else { return false }
+        let dx = localPoint.x - bounds.midX
+        let dy = localPoint.y - bounds.midY
+        return hypot(dx, dy) <= radius
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return isPointInsideBall(local) ? self : nil
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            isTrackingLeftClick = false
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        guard isPointInsideBall(local) else { return }
+        if event.modifierFlags.contains(.control) {
+            isTrackingLeftClick = false
+            onRightSmartPressStart?(true)
+            return
+        }
+        isTrackingLeftClick = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isTrackingLeftClick else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        if !isPointInsideBall(local) {
+            isTrackingLeftClick = false
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isTrackingLeftClick else { return }
+        isTrackingLeftClick = false
+        let local = convert(event.locationInWindow, from: nil)
+        if isPointInsideBall(local) {
+            onLeftClick?()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        isTrackingLeftClick = false
+        let local = convert(event.locationInWindow, from: nil)
+        guard isPointInsideBall(local) else { return }
+        onRightSmartPressStart?(false)
+    }
+}
+
+private struct CollapsedBallInteractionOverlay: NSViewRepresentable {
+    let tooltip: String
+    let onLeftClick: () -> Void
+    let onRightSmartPressStart: (_ isControlLeft: Bool) -> Void
+
+    func makeNSView(context: Context) -> CollapsedBallInteractiveNSView {
+        let view = CollapsedBallInteractiveNSView()
+        apply(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: CollapsedBallInteractiveNSView, context: Context) {
+        apply(to: nsView)
+    }
+
+    private func apply(to view: CollapsedBallInteractiveNSView) {
+        if view.toolTip != tooltip {
+            view.toolTip = tooltip
+        }
+        view.onLeftClick = onLeftClick
+        view.onRightSmartPressStart = onRightSmartPressStart
     }
 }
 
@@ -949,6 +1138,7 @@ struct TriggerCapsuleView: View {
     let onSelectAction: (PopupActionSlot) -> Void
     var onHubLeftClick: (() -> Void)?
     var onHubRightClick: (() -> Void)?
+    var onCollapsedRightSmartPressStart: ((_ isControlLeft: Bool) -> Void)?
     var onSelectStyledExplain: (SmartPromptStyle) -> Void = { _ in }
     var onCopyAndDismiss: () -> Void = {}
     var onSearchInBrowser: () -> Void = {}
@@ -974,6 +1164,7 @@ struct TriggerCapsuleView: View {
         onSelectAction: @escaping (PopupActionSlot) -> Void = { _ in },
         onHubLeftClick: (() -> Void)? = nil,
         onHubRightClick: (() -> Void)? = nil,
+        onCollapsedRightSmartPressStart: ((_ isControlLeft: Bool) -> Void)? = nil,
         onSelectStyledExplain: @escaping (SmartPromptStyle) -> Void = { _ in },
         onCopyAndDismiss: @escaping () -> Void = {},
         onSearchInBrowser: @escaping () -> Void = {},
@@ -988,6 +1179,7 @@ struct TriggerCapsuleView: View {
         self.onSelectAction = onSelectAction
         self.onHubLeftClick = onHubLeftClick
         self.onHubRightClick = onHubRightClick
+        self.onCollapsedRightSmartPressStart = onCollapsedRightSmartPressStart
         self.onSelectStyledExplain = onSelectStyledExplain
         self.onCopyAndDismiss = onCopyAndDismiss
         self.onSearchInBrowser = onSearchInBrowser
@@ -1027,6 +1219,10 @@ struct TriggerCapsuleView: View {
 
     private var showsExpanded: Bool {
         isPreview || viewModel.isExpanded
+    }
+
+    private var effectiveWheelPressState: RadialWheelPressState {
+        viewModel.externalWheelPressState ?? wheelPressState
     }
 
     var body: some View {
@@ -1104,45 +1300,58 @@ struct TriggerCapsuleView: View {
         }
     }
 
-    private var collapsedBall: some View {
-        Button {
-            guard !isPreview else { return }
-            onPrimaryClick()
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                ZStack {
-                    Circle()
-                        .fill(LightThemeTokens.flatPatchFill)
-                    Circle()
-                        .inset(by: 1)
-                        .strokeBorder(LightThemeTokens.flatPatchOuterRing, lineWidth: 0.75)
-                    Circle()
-                        .strokeBorder(
-                            viewModel.isBallHovered ? LightThemeTokens.activePillBorder : LightThemeTokens.flatPatchBorder,
-                            lineWidth: 1
-                        )
-                    MoePeekPlusBrandGlyph(size: 16, tint: LightThemeTokens.pinnedAccent)
-                }
-                .frame(
-                    width: TriggerCapsuleMetrics.collapsedVisualSize.width,
-                    height: TriggerCapsuleMetrics.collapsedVisualSize.height
-                )
+    private var collapsedBallTooltip: String {
+        viewModel.smartResolution.primary.map {
+            String(localized: "左键单击：翻译 · 右键/长按右键：智能模式 · 悬停展开（已识别：\($0.title)）")
+        } ?? String(localized: "左键单击：翻译 · 右键/长按右键：智能模式 · 悬停展开")
+    }
 
-                if viewModel.smartResolution.hasContextualPrimary {
-                    Circle()
-                        .fill(LightThemeTokens.pinnedAccent)
-                        .frame(width: 7, height: 7)
-                        .overlay(Circle().stroke(LightThemeTokens.flatPatchFill, lineWidth: 1.2))
-                        .offset(x: 1, y: -1)
-                }
+    private var collapsedBall: some View {
+        ZStack(alignment: .topTrailing) {
+            ZStack {
+                Circle()
+                    .fill(LightThemeTokens.flatPatchFill)
+                Circle()
+                    .inset(by: 1)
+                    .strokeBorder(LightThemeTokens.flatPatchOuterRing, lineWidth: 0.75)
+                Circle()
+                    .strokeBorder(
+                        viewModel.isBallHovered ? LightThemeTokens.activePillBorder : LightThemeTokens.flatPatchBorder,
+                        lineWidth: 1
+                    )
+                MoePeekPlusBrandGlyph(size: 16, tint: LightThemeTokens.pinnedAccent)
+            }
+            .frame(
+                width: TriggerCapsuleMetrics.collapsedVisualSize.width,
+                height: TriggerCapsuleMetrics.collapsedVisualSize.height
+            )
+
+            if viewModel.smartResolution.hasContextualPrimary {
+                Circle()
+                    .fill(LightThemeTokens.pinnedAccent)
+                    .frame(width: 7, height: 7)
+                    .overlay(Circle().stroke(LightThemeTokens.flatPatchFill, lineWidth: 1.2))
+                    .offset(x: 1, y: -1)
             }
         }
-        .buttonStyle(.plain)
-        .help(
-            viewModel.smartResolution.primary.map {
-                String(localized: "单击智能处理 · 悬停展开（已识别：\($0.title)）")
-            } ?? String(localized: "单击智能处理 · 悬停展开")
+        .overlay {
+            if !isPreview {
+                CollapsedBallInteractionOverlay(
+                    tooltip: collapsedBallTooltip,
+                    onLeftClick: {
+                        onPrimaryClick()
+                    },
+                    onRightSmartPressStart: { isControlLeft in
+                        onCollapsedRightSmartPressStart?(isControlLeft)
+                    }
+                )
+            }
+        }
+        .frame(
+            width: TriggerCapsuleMetrics.collapsedVisualSize.width,
+            height: TriggerCapsuleMetrics.collapsedVisualSize.height
         )
+        .help(collapsedBallTooltip)
     }
 
     private var expandedCapsule: some View {
@@ -1345,8 +1554,9 @@ struct TriggerCapsuleView: View {
         let smartIndigoRim = Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.72)
         let rightAction = viewModel.radialHubRightAction
         let hubTooltip = String(
-            localized: "左键点击：翻译 · 右键跳转：\(rightAction.title)（长按预览，移开松手取消）"
+            localized: "左键点击：翻译 · 右键/长按右键：\(rightAction.title)（移开松手取消）"
         )
+        let activePressState = effectiveWheelPressState
 
         return ZStack {
             // Layer 1: Continuous live frosted-glass backdrop masked via NSVisualEffectView.maskImage
@@ -1407,10 +1617,10 @@ struct TriggerCapsuleView: View {
             // Layer 3: Per-Sector Stationary Glass Wedge with Intrinsic Diffusing Radial Bloom & Dual-Ring Icon + Label
             ForEach(sectors, id: \.index) { sector in
                 let item = items[sector.index]
-                let isSectorHeldInside = wheelPressState == .holdingSector(index: sector.index, inside: true)
-                let isRightSmartHeldInside = item.isSmartSlot && wheelPressState == .holdingRightSmart(inside: true)
+                let isSectorHeldInside = activePressState == .holdingSector(index: sector.index, inside: true)
+                let isRightSmartHeldInside = item.isSmartSlot && activePressState == .holdingRightSmart(inside: true)
                 let isPressedInside = isSectorHeldInside || isRightSmartHeldInside
-                let isHovered = !wheelPressState.isHolding && hoveredRadialHit == .sector(sector.index)
+                let isHovered = !activePressState.isHolding && hoveredRadialHit == .sector(sector.index)
                 let isSmartMenuActive = item.isSmartSlot && (viewModel.isMoreMenuOpen || viewModel.isRadialSmartFocused)
                 let isHighlighted = isPressedInside || isHovered || isSmartMenuActive
                 let isRevealed = reduceMotion || radialSectorsRevealed
@@ -1698,7 +1908,7 @@ struct TriggerCapsuleView: View {
                 onHoverHitChanged: { nextHit in
                     hoveredRadialHit = nextHit
                     let hoveringSmartMoreNow: Bool = {
-                        guard !wheelPressState.isHolding else { return false }
+                        guard !effectiveWheelPressState.isHolding else { return false }
                         if case let .sector(idx) = nextHit, items.indices.contains(idx) {
                             return items[idx].isSmartSlot && items[idx].smartMoreCount > 0
                         }
@@ -1818,16 +2028,17 @@ struct TriggerCapsuleView: View {
         backdropBlending: NSVisualEffectView.BlendingMode
     ) -> some View {
         let hubDiameter = centerHubRadius * 2
+        let activePressState = effectiveWheelPressState
         let readout = viewModel.radialHubReadout(
             hoveredHit: hoveredRadialHit,
-            pressState: wheelPressState
+            pressState: activePressState
         )
-        let isDirectHubHover = !wheelPressState.isHolding && hoveredRadialHit == .centerHub
-        let isAnyHover = !wheelPressState.isHolding && hoveredRadialHit != .outside
+        let isDirectHubHover = !activePressState.isHolding && hoveredRadialHit == .centerHub
+        let isAnyHover = !activePressState.isHolding && hoveredRadialHit != .outside
 
         let isCancelledHold: Bool = (readout == .cancel)
         let isSmartActiveHold: Bool = {
-            guard wheelPressState.isHolding else { return false }
+            guard activePressState.isHolding else { return false }
             if case let .action(_, _, _, _, isSmart) = readout {
                 return isSmart
             }
@@ -1839,7 +2050,7 @@ struct TriggerCapsuleView: View {
         let mutedInk = LightThemeTokens.textSecondaryToken.color()
         let pinnedCobalt = LightThemeTokens.pinnedAccentToken.color()
 
-        let hubScale: CGFloat = switch wheelPressState {
+        let hubScale: CGFloat = switch activePressState {
         case .holdingCenterLeft(inside: true), .holdingRightSmart(inside: true):
             0.95
         case .holdingSector(_, inside: true):
@@ -1855,7 +2066,7 @@ struct TriggerCapsuleView: View {
             if isSmartActiveHold {
                 return Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.85)
             }
-            if wheelPressState.isHolding {
+            if activePressState.isHolding {
                 return LightThemeTokens.activePillBorderToken.color(opacity: 0.95)
             }
             if isAnyHover {
@@ -1866,7 +2077,7 @@ struct TriggerCapsuleView: View {
 
         let hubOuterBorderWidth: CGFloat = {
             if isCancelledHold { return 1.0 }
-            if wheelPressState.isHolding { return 1.35 }
+            if activePressState.isHolding { return 1.35 }
             return isAnyHover ? 1.15 : 0.75
         }()
 
@@ -1920,7 +2131,7 @@ struct TriggerCapsuleView: View {
                                 endPoint: .bottomTrailing
                             )
                         )
-                } else if wheelPressState.isHolding {
+                } else if activePressState.isHolding {
                     Circle()
                         .fill(
                             LinearGradient(
@@ -1990,9 +2201,12 @@ struct TriggerCapsuleView: View {
             .scaleEffect(hubScale)
             .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 2)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isAnyHover)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: wheelPressState)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: activePressState)
 
-            if readout == .brandGlyph, viewModel.smartResolution.hasContextualPrimary {
+            if !activePressState.isHolding,
+               (hoveredRadialHit == .outside || hoveredRadialHit == .centerHub),
+               viewModel.smartResolution.hasContextualPrimary
+            {
                 Circle()
                     .fill(pinnedCobalt)
                     .frame(width: 7, height: 7)
@@ -2421,6 +2635,11 @@ struct QRCodePreviewView: View {
     }
 }
 
+private final class QRCodeFloatingPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 /// Lightweight floating Aqua panel displaying an offline-generated QR code near the cursor.
 @MainActor
 final class QRCodePanelController: NSObject, NSWindowDelegate {
@@ -2431,6 +2650,11 @@ final class QRCodePanelController: NSObject, NSWindowDelegate {
     nonisolated(unsafe) private var globalClickMonitor: Any?
     var onToast: ((String) -> Void)?
     var urlOpener: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+
+    func ownsWindow(_ window: NSWindow) -> Bool {
+        if let panel, window === panel { return true }
+        return window is QRCodeFloatingPanel
+    }
 
     deinit {
         if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
@@ -2468,7 +2692,7 @@ final class QRCodePanelController: NSObject, NSWindowDelegate {
         let fitting = hosting.fittingSize
         let size = NSSize(width: max(268, fitting.width), height: max(320, fitting.height))
 
-        let panel = NSPanel(
+        let panel = QRCodeFloatingPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -2477,7 +2701,7 @@ final class QRCodePanelController: NSObject, NSWindowDelegate {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.level = .floating
+        panel.level = TriggerIconPanel.floatingOverlayLevel
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         LightThemeTokens.applyLightAppearance(to: panel)
         panel.contentView = hosting

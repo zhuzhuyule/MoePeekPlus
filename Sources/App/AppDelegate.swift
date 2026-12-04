@@ -542,14 +542,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Selection Monitor
 
+    /// Pure exclusion predicate for local in-app mouse events so recursive selection never self-triggers
+    /// on trigger overlays, copy toasts, resize drags, or non-text AppKit controls.
+    static func shouldIgnoreLocalSelectionEvent(
+        _ event: NSEvent,
+        ownsTriggerWindow: (NSWindow) -> Bool
+    ) -> Bool {
+        shouldIgnoreLocalSelection(
+            in: event.window,
+            locationInWindow: event.locationInWindow,
+            ownsTriggerWindow: ownsTriggerWindow
+        )
+    }
+
+    static func shouldIgnoreLocalSelection(
+        in window: NSWindow?,
+        locationInWindow: NSPoint,
+        ownsTriggerWindow: (NSWindow) -> Bool
+    ) -> Bool {
+        guard let window else { return true }
+        if ownsTriggerWindow(window) || window is CopyToastPanel {
+            return true
+        }
+        if let popupPanel = window as? PopupPanel {
+            if popupPanel.isUserResizing {
+                return true
+            }
+            let bounds = NSRect(origin: .zero, size: popupPanel.frame.size)
+            if PopupPanelResizeGeometry.hitTest(
+                pointInWindow: locationInWindow,
+                bounds: bounds
+            ) != nil {
+                return true
+            }
+        }
+        if let contentView = window.contentView {
+            let pointInContent = contentView.convert(locationInWindow, from: nil)
+            if let hitView = contentView.hitTest(pointInContent) {
+                var current: NSView? = hitView
+                while let view = current {
+                    if view is NSButton
+                        || view is NSSegmentedControl
+                        || view is NSSlider
+                        || view is NSPopUpButton
+                        || view is NSScroller
+                    {
+                        return true
+                    }
+                    current = view.superview
+                }
+            }
+        }
+        return false
+    }
+
     private func setupSelectionMonitor() {
+        panelController.isAuxiliaryWindowAllowed = { [weak self] window in
+            self?.triggerIconController.ownsWindow(window) ?? false
+        }
+
         selectionMonitor.shouldSkipClipboardAccess = { [weak self] in
             self?.smartTranslationTask != nil
         }
 
-        selectionMonitor.onTextSelected = { [weak self] text, point in
-            guard let self, !self.panelController.isVisible else { return }
-            self.triggerIconController.show(text: text, near: point, context: .selection)
+        selectionMonitor.shouldIgnoreLocalEvent = { [weak self] event in
+            guard let self else { return true }
+            return Self.shouldIgnoreLocalSelectionEvent(event) { window in
+                self.triggerIconController.ownsWindow(window)
+            }
+        }
+
+        selectionMonitor.onTextSelectedWithOrigin = { [weak self] text, point, isLocal in
+            guard let self else { return }
+            self.triggerIconController.show(
+                text: text,
+                near: point,
+                context: .selection,
+                isLocalSelection: isLocal
+            )
         }
 
         selectionMonitor.onMouseDown = { [weak self] _ in
@@ -557,56 +627,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.triggerIconController.dismissSilently()
         }
 
+        // Left-clicking collapsed trigger ball always executes direct translation (never rerouted by SmartIntentRouter).
         triggerIconController.onPrimaryClickRequested = { [weak self] text in
             guard let self else { return }
+            let isLocal = self.triggerIconController.lastTriggeredSelectionWasLocal
+            self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
-                await self.coordinator.triggerSmartSelection(text)
+                await self.coordinator.translateTriggeredSelection(
+                    text,
+                    allowRichClipboardCapture: !isLocal
+                )
                 if case .idle = self.coordinator.phase { return }
-                self.panelController.showAtCursor()
+                self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
+            }
+        }
+
+        // Right-click / long-press right-click Smart Mode entry routes explicitly via SmartIntentRouter.
+        triggerIconController.onSmartModeRequested = { [weak self] text in
+            guard let self else { return }
+            let isLocal = self.triggerIconController.lastTriggeredSelectionWasLocal
+            self.selectionMonitor.suppressBriefly()
+            Task { @MainActor in
+                await self.cancelSmartTranslationAndWait()
+                await self.coordinator.triggerSmartSelection(
+                    text,
+                    applySmartRouting: true,
+                    allowRichClipboardCapture: !isLocal
+                )
+                if case .idle = self.coordinator.phase { return }
+                self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
             }
         }
 
         triggerIconController.onCopyAndDismissed = { [weak self] _ in
+            self?.selectionMonitor.suppressBriefly()
             self?.copyToastController.show(message: String(localized: "已复制"))
         }
 
         triggerIconController.onSmartToast = { [weak self] message in
+            self?.selectionMonitor.suppressBriefly()
             self?.copyToastController.show(message: message)
         }
 
         triggerIconController.onTargetedTranslationRequested = { [weak self] targetCode, text in
             guard let self else { return }
+            let isLocal = self.triggerIconController.lastTriggeredSelectionWasLocal
+            self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
                 self.coordinator.triggerTargetedTranslation(text: text, targetLanguageCode: targetCode)
                 if case .idle = self.coordinator.phase { return }
-                self.panelController.showAtCursor()
+                self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
             }
         }
 
         triggerIconController.onStyledExplainRequested = { [weak self] style, text in
             guard let self else { return }
+            let isLocal = self.triggerIconController.lastTriggeredSelectionWasLocal
+            self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
                 self.coordinator.triggerStyledExplain(text: text, style: style)
                 if case .idle = self.coordinator.phase { return }
-                self.panelController.showAtCursor()
+                self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
             }
         }
 
         triggerIconController.onCustomPromptRequested = { [weak self] title, instruction, text in
             guard let self else { return }
+            let isLocal = self.triggerIconController.lastTriggeredSelectionWasLocal
+            self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
                 self.coordinator.triggerCustomPromptAction(title: title, instruction: instruction, text: text)
                 if case .idle = self.coordinator.phase { return }
-                self.panelController.showAtCursor()
+                self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
             }
         }
 
         triggerIconController.onTempEditorRequested = { [weak self] text in
             guard let self else { return }
+            self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
                 self.coordinator.prepareTempEditorMode(initialText: text)
@@ -616,12 +718,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         triggerIconController.onActionRequested = { [weak self] slot, text in
             guard let self else { return }
+            let isLocal = self.triggerIconController.lastTriggeredSelectionWasLocal
+            self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
-                if let pureOutcome = await self.coordinator.triggerCapsuleAction(slot, text: text) {
+                if let pureOutcome = await self.coordinator.triggerCapsuleAction(
+                    slot,
+                    text: text,
+                    allowRichClipboardCapture: !isLocal
+                ) {
                     switch pureOutcome {
                     case .presentPopup, .presentEmptyImageGuide, .failed:
-                        self.panelController.showAtCursor()
+                        self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
                     case let .silentCopied(count):
                         self.copyToastController.show(message: String(localized: "已复制 \(count) 字"))
                     case .cancelled:
@@ -630,17 +738,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 if case .idle = self.coordinator.phase { return }
-                self.panelController.showAtCursor()
+                self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
             }
         }
 
         triggerIconController.onTranslateRequested = { [weak self] text in
             guard let self else { return }
+            let isLocal = self.triggerIconController.lastTriggeredSelectionWasLocal
+            self.selectionMonitor.suppressBriefly()
             Task { @MainActor in
                 await self.cancelSmartTranslationAndWait()
-                await self.coordinator.triggerSmartSelection(text)
+                await self.coordinator.translateTriggeredSelection(
+                    text,
+                    allowRichClipboardCapture: !isLocal
+                )
                 if case .idle = self.coordinator.phase { return }
-                self.panelController.showAtCursor()
+                self.panelController.showAtCursor(preservePositionIfVisible: isLocal)
             }
         }
 

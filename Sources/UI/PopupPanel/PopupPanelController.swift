@@ -6,6 +6,9 @@ import SwiftUI
 @MainActor
 final class PopupPanelController {
     var onDismiss: (() -> Void)?
+    /// Allows auxiliary floating windows (e.g. recursive trigger ball / radial wheel / Smart menu / QR preview)
+    /// to receive clicks without causing an unpinned popup panel to dismiss.
+    var isAuxiliaryWindowAllowed: ((NSWindow) -> Bool)?
 
     private var panel: PopupPanel?
     private var dismissMonitor: PopupDismissMonitor?
@@ -48,9 +51,21 @@ final class PopupPanelController {
         }
     }
 
-    func showAtCursor() {
+    func showAtCursor(preservePositionIfVisible: Bool = false) {
         let initialSize = setupPanel()
         guard let panel else { return }
+
+        if preservePositionIfVisible, isVisible {
+            if suppressWindowOrdering {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                scheduleResultResize()
+            } else {
+                panel.orderFront(nil)
+                scheduleResultResize()
+                startDismissMonitor()
+            }
+            return
+        }
 
         // Coordinator auto-unpins on non-nil globalError via didSet, so checking isPinned alone is safe.
         if coordinator.isPinned, isVisible {
@@ -551,22 +566,29 @@ final class PopupPanelController {
         }
     }
 
+    func isWindowAllowedByDismissMonitor(_ window: NSWindow) -> Bool {
+        guard let panel else { return false }
+        if PopupDismissMonitor.isWindowOwnedByPanel(window, panel: panel) {
+            return true
+        }
+        if let popoverWindow = panel.activePopover?.contentViewController?.view.window,
+           window === popoverWindow {
+            return true
+        }
+        if isAuxiliaryWindowAllowed?(window) == true {
+            return true
+        }
+        return false
+    }
+
     private func startDismissMonitor() {
         guard let panel else { return }
         dismissMonitor?.stop()
         dismissMonitor = PopupDismissMonitor(
             panel: panel,
             isPinned: { [weak self] in self?.coordinator.isPinned ?? false },
-            isAllowedWindow: { [weak panel] window in
-                guard let panel else { return false }
-                if PopupDismissMonitor.isWindowOwnedByPanel(window, panel: panel) {
-                    return true
-                }
-                if let popoverWindow = panel.activePopover?.contentViewController?.view.window,
-                   window === popoverWindow {
-                    return true
-                }
-                return false
+            isAllowedWindow: { [weak self] window in
+                self?.isWindowAllowedByDismissMonitor(window) ?? false
             },
             onEscape: { [weak panel] in
                 panel?.dismissActivePopoverIfOpen() ?? false

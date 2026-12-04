@@ -296,13 +296,20 @@ final class TranslationCoordinator {
         return result
     }
 
-    /// Floating-ball primary click entry: routes via `SmartIntentRouter` when Smart Mode is enabled,
-    /// otherwise preserves legacy translate behavior.
-    func triggerSmartSelection(_ text: String, applySmartRouting: Bool = Defaults[.smartModeEnabled]) async {
+    /// Smart Mode selection entry: routes via `SmartIntentRouter` when `applySmartRouting` is true,
+    /// otherwise preserves direct translate behavior.
+    /// Pass `allowRichClipboardCapture: false` for recursive in-app selections so `captureRichText`
+    /// never simulates `⌘C` against a background application.
+    func triggerSmartSelection(
+        _ text: String,
+        applySmartRouting: Bool = Defaults[.smartModeEnabled],
+        allowRichClipboardCapture: Bool = true
+    ) async {
         releaseScreenshotContext()
-        canReplaceSelection = true
+        canReplaceSelection = allowRichClipboardCapture
         let document: RichSourceDocument
-        if TextSelectionManager.isRichCaptureEnabled,
+        if allowRichClipboardCapture,
+           TextSelectionManager.isRichCaptureEnabled,
            let rich = await ClipboardGrabber.grabRichViaClipboard()
         {
             document = rich
@@ -311,7 +318,9 @@ final class TranslationCoordinator {
         }
 
         if applySmartRouting {
-            applySmartSelection(document: document)
+            var config = currentSmartConfig()
+            config.isEnabled = true
+            applySmartSelection(document: document, config: config)
         } else {
             translate(document: document)
         }
@@ -405,11 +414,14 @@ final class TranslationCoordinator {
     }
 
     /// Triggered by the floating trigger ball / capsule.
-    func translateTriggeredSelection(_ text: String) async {
+    /// Pass `allowRichClipboardCapture: false` for recursive in-app selections to avoid simulating `⌘C`.
+    func translateTriggeredSelection(_ text: String, allowRichClipboardCapture: Bool = true) async {
         releaseScreenshotContext()
-        canReplaceSelection = true
-        if TextSelectionManager.isRichCaptureEnabled,
-           let document = await ClipboardGrabber.grabRichViaClipboard() {
+        canReplaceSelection = allowRichClipboardCapture
+        if allowRichClipboardCapture,
+           TextSelectionManager.isRichCaptureEnabled,
+           let document = await ClipboardGrabber.grabRichViaClipboard()
+        {
             translate(document: document)
         } else {
             translate(text)
@@ -417,14 +429,18 @@ final class TranslationCoordinator {
     }
 
     /// Triggered by the 4-action floating capsule (`翻译` / `解释` / `询问` / `纯OCR`).
-    func triggerCapsuleAction(_ slot: PopupActionSlot, text: String) async -> PureOCROutcome? {
+    func triggerCapsuleAction(
+        _ slot: PopupActionSlot,
+        text: String,
+        allowRichClipboardCapture: Bool = true
+    ) async -> PureOCROutcome? {
         switch slot {
         case .translate:
-            await translateTriggeredSelection(text)
+            await translateTriggeredSelection(text, allowRichClipboardCapture: allowRichClipboardCapture)
             return nil
         case .explain:
             releaseScreenshotContext()
-            canReplaceSelection = true
+            canReplaceSelection = allowRichClipboardCapture
             isLookupMode = false
             prepareActionSession(with: text, slot: .explain)
             activeOCRAction = nil
@@ -435,7 +451,7 @@ final class TranslationCoordinator {
             return nil
         case .ask:
             releaseScreenshotContext()
-            canReplaceSelection = true
+            canReplaceSelection = allowRichClipboardCapture
             prepareActionSession(with: text, slot: .ask)
             startAskSummary()
             return nil

@@ -2258,6 +2258,7 @@ enum SmartTrailingOperation: Equatable, Hashable, Sendable {
     case explainWithStyle(SmartPromptStyle)
     case runCustomPrompt(title: String, instruction: String)
     case openTempEditor
+    case runSmartMode
 }
 
 struct SmartTrailingAction: Identifiable, Equatable, Hashable, Sendable {
@@ -2346,6 +2347,73 @@ enum SmartTrailingResolver {
             }
         }
         return excluded
+    }
+
+    /// Resolves a previewable & actionable Smart Mode entry for right-click / long-press right-click,
+    /// forcing `SmartIntentRouter` enabled so users always see what Smart Mode will execute for `text`.
+    static func smartModeAction(
+        for text: String,
+        config: SmartIntentConfig = SmartIntentConfig(),
+        frontmostBundleID: String? = nil
+    ) -> SmartTrailingAction? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        var forcedConfig = config
+        forcedConfig.isEnabled = true
+
+        let decision = SmartIntentRouter.route(
+            text: trimmed,
+            source: .selection,
+            config: forcedConfig,
+            frontmostBundleID: frontmostBundleID
+        )
+
+        let title: String
+        let subtitle: String
+        let iconSystemName: String
+
+        switch (decision.recommendedSlot, decision.promptStyle) {
+        case (.explain, .explainError):
+            if SmartIntentRouter.looksLikeErrorOrStackTrace(trimmed) {
+                title = String(localized: "智能 · 解释报错")
+                subtitle = String(localized: "定位异常堆栈与报错原因")
+                iconSystemName = "ladybug"
+            } else {
+                title = String(localized: "智能 · 解释代码")
+                subtitle = String(localized: "拆解代码逻辑与结构")
+                iconSystemName = "chevron.left.forwardslash.chevron.right"
+            }
+        case (.explain, .standard) where decision.reason == "selection_dev_identifier_explain":
+            title = String(localized: "智能 · 解释代码")
+            subtitle = String(localized: "解析开发符号与用法")
+            iconSystemName = "chevron.left.forwardslash.chevron.right"
+        case (.translate, .conciseDictionary):
+            title = String(localized: "智能 · 词典释义")
+            subtitle = String(localized: "音标词性与简明释义")
+            iconSystemName = "character.book.closed"
+        case (.explain, .keyPointsSummary):
+            title = String(localized: "智能 · 要点总结")
+            subtitle = String(localized: "提炼长文核心结论")
+            iconSystemName = "list.bullet.rectangle"
+        case (.translate, .standard):
+            title = String(localized: "智能 · 智能翻译")
+            subtitle = String(localized: "外语内容直接翻译")
+            iconSystemName = "character.bubble"
+        default:
+            title = String(localized: "智能 · 智能解释")
+            subtitle = String(localized: "按语境给出简明解读")
+            iconSystemName = "sparkles"
+        }
+
+        return SmartTrailingAction(
+            id: "smart-mode:\(decision.reason)",
+            title: title,
+            subtitle: subtitle,
+            iconSystemName: iconSystemName,
+            section: .context,
+            operation: .runSmartMode
+        )
     }
 
     static func resolve(

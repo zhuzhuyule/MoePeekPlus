@@ -65,6 +65,99 @@ enum AccessibilityGrabber {
         return text
     }
 
+    /// Reads the selected text from the current process (MoePeekPlus itself) using Accessibility APIs
+    /// without touching the clipboard or simulating `⌘C`.
+    /// 1) Checks the app's focused UI element for `kAXSelectedTextAttribute`.
+    /// 2) Falls back to `AXUIElementCopyElementAtPosition` at `clickPoint` (then `fallbackPoint`),
+    ///    walking up `kAXParentAttribute` up to 4 ancestor hops to support SwiftUI `.textSelection(.enabled)`
+    ///    and `Textual` views that do not become the focused AX element on drag selection.
+    @MainActor
+    static func grabSelectedTextFromCurrentProcess(
+        near clickPoint: CGPoint,
+        fallbackPoint: CGPoint? = nil
+    ) -> String? {
+        let appElement = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
+
+        if let focusedElement = copyFocusedUIElement(of: appElement),
+           let text = selectedText(of: focusedElement)
+        {
+            return text
+        }
+
+        if let hitText = selectedTextAtScreenPoint(clickPoint, in: appElement) {
+            return hitText
+        }
+
+        if let fallbackPoint,
+           abs(fallbackPoint.x - clickPoint.x) > 0.5 || abs(fallbackPoint.y - clickPoint.y) > 0.5,
+           let fallbackText = selectedTextAtScreenPoint(fallbackPoint, in: appElement)
+        {
+            return fallbackText
+        }
+
+        return nil
+    }
+
+    @MainActor
+    private static func selectedTextAtScreenPoint(_ screenPoint: CGPoint, in appElement: AXUIElement) -> String? {
+        let screenHeight = NSScreen.screens.first?.frame.height ?? 0
+        let axY = screenHeight - screenPoint.y
+
+        var hitElement: AXUIElement?
+        let hitResult = AXUIElementCopyElementAtPosition(
+            appElement,
+            Float(screenPoint.x),
+            Float(axY),
+            &hitElement
+        )
+        guard hitResult == .success, let hitElement else { return nil }
+        return selectedTextInHierarchy(startingAt: hitElement, maxParentHops: 4)
+    }
+
+    private static func selectedTextInHierarchy(startingAt element: AXUIElement, maxParentHops: Int) -> String? {
+        var current: AXUIElement? = element
+        for _ in 0...max(0, maxParentHops) {
+            guard let node = current else { break }
+            if let text = selectedText(of: node) {
+                return text
+            }
+            current = copyParentUIElement(of: node)
+        }
+        return nil
+    }
+
+    private static func selectedText(of element: AXUIElement) -> String? {
+        var selectedValue: CFTypeRef?
+        let selectResult = AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextAttribute as CFString,
+            &selectedValue
+        )
+        guard selectResult == .success,
+              let text = selectedValue as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return nil
+        }
+        return text
+    }
+
+    private static func copyParentUIElement(of element: AXUIElement) -> AXUIElement? {
+        var parentValue: CFTypeRef?
+        let parentResult = AXUIElementCopyAttributeValue(
+            element,
+            kAXParentAttribute as CFString,
+            &parentValue
+        )
+        guard parentResult == .success,
+              let parentRef = parentValue,
+              CFGetTypeID(parentRef) == AXUIElementGetTypeID()
+        else { return nil }
+
+        // Safe: CFGetTypeID verified above; as?/as! cannot express CF type casts cleanly.
+        return unsafeBitCast(parentRef, to: AXUIElement.self)
+    }
+
     /// Resolve the currently focused UI element. Tries the frontmost app's element first, then
     /// falls back to the system-wide element — some apps (and newer macOS releases) expose the
     /// focused element only via the system-wide accessibility object. See issue #75.
