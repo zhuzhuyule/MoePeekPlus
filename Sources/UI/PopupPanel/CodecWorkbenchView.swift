@@ -29,14 +29,11 @@ struct CodecWorkbenchView: View {
     @State private var copyFeedbackTask: Task<Void, Never>?
     @State private var showSensitiveAIWarning: Bool = false
     @State private var userSelectedModeManually: Bool = false
-
-    private var outcome: CodecTransformOutcome {
-        CodecWorkbenchEngine.transform(
-            inputText,
-            mode: selectedMode,
-            secretKey: selectedMode.requiresSecretKey ? hmacSecretKey : ""
-        )
-    }
+    @State private var cachedDetectedFeatureHint: String?
+    @State private var manualOutcome: CodecTransformOutcome?
+    @State private var manualOutcomeInputSnapshot: String = ""
+    @State private var manualOutcomeModeSnapshot: CodecWorkbenchMode?
+    @State private var manualOutcomeSecretSnapshot: String = ""
 
     private var hasNonEmptyInput: Bool {
         !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -46,12 +43,39 @@ struct CodecWorkbenchView: View {
         containerWidth < 405
     }
 
-    private var canShowQRCode: Bool {
-        outcome.hasValidOutput && outcome.output.utf8.count <= CodecWorkbenchEngine.maxQRCodeUTF8Bytes
+    private var displayedFeatureHint: String? {
+        if !userSelectedModeManually, let initialFeatureHint {
+            return initialFeatureHint
+        }
+        return cachedDetectedFeatureHint
     }
 
-    private var qrCodeDisabledReason: String {
-        if !outcome.hasValidOutput {
+    private func resolvedOutcome(isLargeInput: Bool) -> CodecTransformOutcome? {
+        if isLargeInput {
+            let currentSecret = selectedMode.requiresSecretKey ? hmacSecretKey : ""
+            if let manualOutcome,
+               manualOutcomeInputSnapshot == inputText,
+               manualOutcomeModeSnapshot == selectedMode,
+               manualOutcomeSecretSnapshot == currentSecret
+            {
+                return manualOutcome
+            }
+            return nil
+        }
+        return CodecWorkbenchEngine.transform(
+            inputText,
+            mode: selectedMode,
+            secretKey: selectedMode.requiresSecretKey ? hmacSecretKey : ""
+        )
+    }
+
+    private func canShowQRCode(for outcome: CodecTransformOutcome?) -> Bool {
+        guard let outcome, outcome.hasValidOutput else { return false }
+        return outcome.output.utf8.count <= CodecWorkbenchEngine.maxQRCodeUTF8Bytes
+    }
+
+    private func qrCodeDisabledReason(for outcome: CodecTransformOutcome?) -> String {
+        guard let outcome, outcome.hasValidOutput else {
             return String(localized: "当前无可生成二维码的合法结果")
         }
         if outcome.output.utf8.count > CodecWorkbenchEngine.maxQRCodeUTF8Bytes {
@@ -60,23 +84,49 @@ struct CodecWorkbenchView: View {
         return String(localized: "生成二维码")
     }
 
-    private var detectedFeatureHint: String? {
-        if !userSelectedModeManually, let initialFeatureHint {
-            return initialFeatureHint
-        }
-        return CodecWorkbenchEngine.detectMode(for: inputText).featureHint
-    }
-
-    private var requiresSensitiveAIWarning: Bool {
+    private func requiresSensitiveAIWarning(for outcome: CodecTransformOutcome?) -> Bool {
         guard isCloudAITarget else { return false }
         if selectedMode == .jwtDecode || selectedMode.requiresSecretKey {
             return true
         }
+        if let outcome, outcome.isSensitive {
+            return true
+        }
         return SensitiveContentGuard.containsSensitiveSecret(inputText)
-            || SensitiveContentGuard.containsSensitiveSecret(outcome.output)
+    }
+
+    private func runManualTransform() {
+        let currentSecret = selectedMode.requiresSecretKey ? hmacSecretKey : ""
+        let result = CodecWorkbenchEngine.transform(
+            inputText,
+            mode: selectedMode,
+            secretKey: currentSecret
+        )
+        manualOutcome = result
+        manualOutcomeInputSnapshot = inputText
+        manualOutcomeModeSnapshot = selectedMode
+        manualOutcomeSecretSnapshot = currentSecret
+    }
+
+    private func clearManualOutcome() {
+        manualOutcome = nil
+        manualOutcomeInputSnapshot = ""
+        manualOutcomeModeSnapshot = nil
+        manualOutcomeSecretSnapshot = ""
+    }
+
+    private func refreshDetectedFeatureHint(for text: String) {
+        if CodecWorkbenchEngine.exceedsRealtimeThreshold(text) {
+            cachedDetectedFeatureHint = nil
+        } else {
+            cachedDetectedFeatureHint = CodecWorkbenchEngine.detectMode(for: text).featureHint
+        }
     }
 
     var body: some View {
+        let isLargeInput = CodecWorkbenchEngine.exceedsRealtimeThreshold(inputText)
+        let currentOutcome = resolvedOutcome(isLargeInput: isLargeInput)
+
         VStack(alignment: .leading, spacing: 0) {
             headerBar
                 .padding(.top, isPinned ? LightThemeTokens.pinnedAccentHeight : 0)
@@ -84,14 +134,14 @@ struct CodecWorkbenchView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 10) {
-                inputSection
+                inputSection(isLargeInput: isLargeInput)
 
                 if selectedMode.requiresSecretKey {
                     hmacSecretSection
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                outputSection
+                outputSection(outcome: currentOutcome, isLargeInput: isLargeInput)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -106,11 +156,24 @@ struct CodecWorkbenchView: View {
 
             Divider()
 
-            footerActionBar
+            footerActionBar(outcome: currentOutcome)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.easeOut(duration: 0.16), value: selectedMode.requiresSecretKey)
         .animation(.easeOut(duration: 0.16), value: showSensitiveAIWarning)
+        .onAppear {
+            if initialFeatureHint == nil {
+                refreshDetectedFeatureHint(for: inputText)
+            } else {
+                cachedDetectedFeatureHint = initialFeatureHint
+            }
+        }
+        .onChange(of: inputText) { _, newValue in
+            if !CodecWorkbenchEngine.exceedsRealtimeThreshold(newValue) {
+                clearManualOutcome()
+            }
+            refreshDetectedFeatureHint(for: newValue)
+        }
         .onChange(of: selectedMode) { _, newMode in
             if !newMode.requiresSecretKey {
                 clearSecretKeyMemory()
@@ -121,6 +184,7 @@ struct CodecWorkbenchView: View {
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
             clearSecretKeyMemory()
+            clearManualOutcome()
             showSensitiveAIWarning = false
         }
     }
@@ -238,14 +302,14 @@ struct CodecWorkbenchView: View {
 
     // MARK: - Input Section (68pt ~ 140pt)
 
-    private var inputSection: some View {
+    private func inputSection(isLargeInput: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text(String(localized: "输入"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(LightThemeTokens.textSecondary)
 
-                if let hint = detectedFeatureHint {
+                if let hint = displayedFeatureHint {
                     Text(hint)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(LightThemeTokens.textTertiary)
@@ -254,10 +318,18 @@ struct CodecWorkbenchView: View {
 
                 Spacer(minLength: 4)
 
-                Text(String(localized: "\(inputText.count) 字 · \(inputText.utf8.count) 字节"))
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(LightThemeTokens.textTertiary)
-                    .fixedSize()
+                if isLargeInput {
+                    let mbText = String(format: "%.2f", Double(inputText.utf8.count) / 1_048_576.0)
+                    Text(String(localized: "\(mbText) MB · \(inputText.utf8.count) 字节"))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                        .fixedSize()
+                } else {
+                    Text(String(localized: "\(inputText.count) 字 · \(inputText.utf8.count) 字节"))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(LightThemeTokens.textTertiary)
+                        .fixedSize()
+                }
             }
 
             CodecMonospaceTextView(
@@ -314,9 +386,8 @@ struct CodecWorkbenchView: View {
 
     // MARK: - Output Section (Read-Only, Selectable for Recursive Translation)
 
-    private var outputSection: some View {
-        let current = outcome
-        return VStack(alignment: .leading, spacing: 5) {
+    private func outputSection(outcome current: CodecTransformOutcome?, isLargeInput: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text(String(localized: "结果"))
                     .font(.system(size: 11, weight: .semibold))
@@ -324,7 +395,7 @@ struct CodecWorkbenchView: View {
 
                 Spacer(minLength: 4)
 
-                if let formatLabel = current.outputFormatLabel {
+                if let formatLabel = current?.outputFormatLabel {
                     Text(formatLabel)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(LightThemeTokens.textTertiary)
@@ -332,7 +403,7 @@ struct CodecWorkbenchView: View {
                 }
             }
 
-            if current.isTruncated {
+            if current?.isTruncated == true {
                 HStack(spacing: 5) {
                     Image(systemName: "info.circle.fill")
                         .font(.system(size: 11))
@@ -352,7 +423,48 @@ struct CodecWorkbenchView: View {
             }
 
             Group {
-                if current.isEmptyInput {
+                if isLargeInput, current == nil {
+                    VStack(spacing: 8) {
+                        Spacer(minLength: 8)
+                        Image(systemName: "gauge.with.dots.needle.67percent")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.fallbackBannerText)
+                        let mbText = String(format: "%.2f", Double(inputText.utf8.count) / 1_048_576.0)
+                        Text(String(localized: "输入超过 1 MB（当前 \(mbText) MB），已暂停实时转换以保持界面流畅"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            onSuppressSelection()
+                            runManualTransform()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text(String(localized: "手动执行转换"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .foregroundStyle(LightThemeTokens.activePillText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(LightThemeTokens.activePillBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .background { InteractiveMarker() }
+                        Spacer(minLength: 8)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(10)
+                    .background(LightThemeTokens.subtleSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
+                    )
+                } else if let current, current.isEmptyInput {
                     VStack {
                         Spacer(minLength: 12)
                         Text(String(localized: "粘贴或输入待编解码内容，结果将实时展示"))
@@ -368,7 +480,7 @@ struct CodecWorkbenchView: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
                     )
-                } else if let errorMessage = current.errorMessage {
+                } else if let errorMessage = current?.errorMessage {
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 12))
@@ -387,7 +499,7 @@ struct CodecWorkbenchView: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(LightThemeTokens.errorText.opacity(0.45), lineWidth: 1)
                     )
-                } else {
+                } else if let current {
                     CodecMonospaceTextView(
                         text: .constant(current.previewOutput),
                         isEditable: false,
@@ -469,15 +581,17 @@ struct CodecWorkbenchView: View {
 
     // MARK: - Footer Action Bar (38pt)
 
-    private var footerActionBar: some View {
-        let current = outcome
+    private func footerActionBar(outcome current: CodecTransformOutcome?) -> some View {
+        let hasValidOutput = current?.hasValidOutput == true
+        let qrAllowed = canShowQRCode(for: current)
         return HStack(spacing: 6) {
             secondaryButton(
                 icon: "arrow.up.arrow.down",
                 title: String(localized: "互换"),
                 help: String(localized: "将结果回填至输入并切换反向模式"),
-                disabled: !current.hasValidOutput
+                disabled: !hasValidOutput
             ) {
+                guard let current, current.hasValidOutput else { return }
                 onSuppressSelection()
                 inputText = current.output
                 userSelectedModeManually = true
@@ -488,9 +602,10 @@ struct CodecWorkbenchView: View {
             secondaryButton(
                 icon: "qrcode",
                 title: String(localized: "二维码"),
-                help: qrCodeDisabledReason,
-                disabled: !canShowQRCode
+                help: qrCodeDisabledReason(for: current),
+                disabled: !qrAllowed
             ) {
+                guard let current, current.hasValidOutput else { return }
                 onSuppressSelection()
                 onShowQRCode(current.output, selectedMode.displayTitle)
             }
@@ -502,7 +617,7 @@ struct CodecWorkbenchView: View {
                 disabled: !hasNonEmptyInput
             ) {
                 onSuppressSelection()
-                if requiresSensitiveAIWarning {
+                if requiresSensitiveAIWarning(for: current) {
                     showSensitiveAIWarning = true
                 } else {
                     let payload = inputText
@@ -516,7 +631,7 @@ struct CodecWorkbenchView: View {
 
             Button {
                 onSuppressSelection()
-                guard current.hasValidOutput else { return }
+                guard let current, current.hasValidOutput else { return }
                 if onCopyResult(current) {
                     triggerCopyFeedback()
                 }
@@ -530,7 +645,7 @@ struct CodecWorkbenchView: View {
                 .foregroundStyle(
                     didCopyRecently
                         ? LightThemeTokens.localBadgeText
-                        : (current.hasValidOutput ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
+                        : (hasValidOutput ? LightThemeTokens.activePillText : LightThemeTokens.textTertiary)
                 )
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -539,7 +654,7 @@ struct CodecWorkbenchView: View {
                         .fill(
                             didCopyRecently
                                 ? LightThemeTokens.localBadgeBackground
-                                : (current.hasValidOutput ? LightThemeTokens.activePillBackground : LightThemeTokens.subtleSurface)
+                                : (hasValidOutput ? LightThemeTokens.activePillBackground : LightThemeTokens.subtleSurface)
                         )
                 )
                 .overlay(
@@ -547,14 +662,14 @@ struct CodecWorkbenchView: View {
                         .strokeBorder(
                             didCopyRecently
                                 ? LightThemeTokens.localBadgeText.opacity(0.35)
-                                : (current.hasValidOutput ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder),
+                                : (hasValidOutput ? LightThemeTokens.activePillBorder : LightThemeTokens.cardBorder),
                             lineWidth: 1
                         )
                 )
             }
             .buttonStyle(.plain)
-            .disabled(!current.hasValidOutput)
-            .opacity(current.hasValidOutput ? 1 : 0.6)
+            .disabled(!hasValidOutput)
+            .opacity(hasValidOutput ? 1 : 0.6)
             .fixedSize()
             .background { InteractiveMarker() }
         }
@@ -705,16 +820,70 @@ private struct CodecMonospaceTextView: NSViewRepresentable {
 
 // MARK: - Secure HMAC Secret Key Field (Blocked from SelectionMonitor Even When Plaintext)
 
+/// Plaintext-toggleable HMAC secret key field that preserves `AXSecureTextField` semantics
+/// and blocks `copy:` / `cut:` (`⌘C` / `⌘X`) while allowing typing, paste, select-all, and deletion.
+final class CodecSecurePlainTextField: NSTextField {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilitySubrole(.secureTextField)
+        cell?.setAccessibilitySubrole(.secureTextField)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            currentEditor()?.setAccessibilitySubrole(.secureTextField)
+        }
+        return accepted
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if Self.isCopyOrCutKeyEquivalent(event) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        // Intentionally blocked for plaintext-revealed HMAC secrets.
+    }
+
+    @objc func cut(_ sender: Any?) {
+        // Intentionally blocked for plaintext-revealed HMAC secrets.
+    }
+
+    static func isCopyOrCutKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.contains(.command),
+              let key = event.charactersIgnoringModifiers?.lowercased()
+        else {
+            return false
+        }
+        return key == "c" || key == "x"
+    }
+}
+
 /// Container view conforming to `SelectionMonitorSecureBarrier` so `SelectionMonitor` unconditionally
 /// refuses to capture text from any descendant field (both masked `NSSecureTextField` and revealed `NSTextField`).
 final class CodecSecretKeyContainerView: NSView, SelectionMonitorSecureBarrier {
     let secureField = NSSecureTextField()
-    let plainField = NSTextField()
+    let plainField = CodecSecurePlainTextField()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        setAccessibilitySubrole(.secureTextField)
         configureField(secureField)
         configureField(plainField)
+        secureField.setAccessibilitySubrole(.secureTextField)
+        secureField.cell?.setAccessibilitySubrole(.secureTextField)
+        plainField.setAccessibilitySubrole(.secureTextField)
+        plainField.cell?.setAccessibilitySubrole(.secureTextField)
         addSubview(secureField)
         addSubview(plainField)
         plainField.isHidden = true
@@ -734,6 +903,56 @@ final class CodecSecretKeyContainerView: NSView, SelectionMonitorSecureBarrier {
         field.lineBreakMode = .byTruncatingHead
         field.usesSingleLineMode = true
         field.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if CodecSecurePlainTextField.isCopyOrCutKeyEquivalent(event), isEditingSecretField {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private var isEditingSecretField: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if responder === plainField || responder === secureField {
+            return true
+        }
+        if let text = responder as? NSText,
+           let delegate = text.delegate as? NSTextField
+        {
+            return delegate === plainField || delegate === secureField
+        }
+        return false
+    }
+
+    /// Scrubs all in-memory HMAC secret remnants from both text fields, their undo managers,
+    /// and any active shared window field editor attached to either field.
+    func scrubSecretMemory() {
+        if let window,
+           let editor = window.firstResponder as? NSTextView,
+           let delegate = editor.delegate as? NSTextField,
+           delegate === secureField || delegate === plainField
+        {
+            editor.string = ""
+            editor.undoManager?.removeAllActions()
+            editor.setAccessibilitySubrole(nil)
+            window.endEditing(for: nil)
+        }
+
+        if let editor = plainField.currentEditor() {
+            editor.string = ""
+            editor.undoManager?.removeAllActions()
+            editor.setAccessibilitySubrole(nil)
+        }
+        if let editor = secureField.currentEditor() {
+            editor.string = ""
+            editor.undoManager?.removeAllActions()
+        }
+
+        secureField.stringValue = ""
+        plainField.stringValue = ""
+        secureField.undoManager?.removeAllActions()
+        plainField.undoManager?.removeAllActions()
     }
 
     override func layout() {
@@ -779,6 +998,12 @@ private struct CodecSecretKeyField: NSViewRepresentable {
         applyVisibility(container)
     }
 
+    static func dismantleNSView(_ nsView: CodecSecretKeyContainerView, coordinator: Coordinator) {
+        nsView.scrubSecretMemory()
+        nsView.secureField.delegate = nil
+        nsView.plainField.delegate = nil
+    }
+
     private func applyVisibility(_ container: CodecSecretKeyContainerView) {
         let wasPlainHidden = container.plainField.isHidden
         let shouldShowPlain = isRevealed
@@ -792,6 +1017,9 @@ private struct CodecSecretKeyField: NSViewRepresentable {
                responder.delegate as? NSTextField === inactiveField
             {
                 window.makeFirstResponder(activeField)
+                if shouldShowPlain {
+                    container.plainField.currentEditor()?.setAccessibilitySubrole(.secureTextField)
+                }
             }
         }
     }
@@ -801,6 +1029,18 @@ private struct CodecSecretKeyField: NSViewRepresentable {
 
         init(_ parent: CodecSecretKeyField) {
             self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            if let field = obj.object as? CodecSecurePlainTextField {
+                field.currentEditor()?.setAccessibilitySubrole(.secureTextField)
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            if let field = obj.object as? CodecSecurePlainTextField {
+                field.currentEditor()?.setAccessibilitySubrole(nil)
+            }
         }
 
         func controlTextDidChange(_ obj: Notification) {

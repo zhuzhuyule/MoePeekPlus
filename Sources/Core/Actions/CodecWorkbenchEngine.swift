@@ -170,12 +170,23 @@ struct CodecTransformOutcome: Equatable, Sendable {
     }
 }
 
+/// Result of preparing a redacted payload from the Codec Workbench for cloud AI handoff.
+struct CodecRedactedAIPayload: Equatable, Sendable {
+    let payload: String
+    let usedOfflineDecodedOutput: Bool
+}
+
 /// Pure Swift 6 offline (< 1ms) encoding, decoding, formatting, hashing, and RFC 1952 GZIP engine.
 /// Zero JavaScript runtime dependencies and zero network access.
 enum CodecWorkbenchEngine: Sendable {
     static let maxPreviewCharacterCount = 50_000
     static let maxQRCodeUTF8Bytes = 1_800
     static let maxGzipDecompressedBytes = 10 * 1024 * 1024
+    static let maxRealtimeInputUTF8Bytes = 1 * 1024 * 1024
+
+    static func exceedsRealtimeThreshold(_ input: String) -> Bool {
+        input.utf8.count > maxRealtimeInputUTF8Bytes
+    }
 
     // MARK: - Auto-Detection (Strict Priority Order)
 
@@ -272,6 +283,8 @@ enum CodecWorkbenchEngine: Sendable {
             let preview = isTruncated ? String(result.prefix(maxPreviewCharacterCount)) : result
             let sensitive = mode == .jwtDecode
                 || mode.requiresSecretKey
+                || looksLikeJWT(trimmed)
+                || looksLikeJWT(result.trimmingCharacters(in: .whitespacesAndNewlines))
                 || SensitiveContentGuard.containsSensitiveSecret(input)
                 || SensitiveContentGuard.containsSensitiveSecret(result)
             return CodecTransformOutcome(
@@ -287,6 +300,7 @@ enum CodecWorkbenchEngine: Sendable {
         } catch let err as CodecError {
             let sensitive = mode == .jwtDecode
                 || mode.requiresSecretKey
+                || looksLikeJWT(trimmed)
                 || SensitiveContentGuard.containsSensitiveSecret(input)
             return CodecTransformOutcome(
                 mode: mode,
@@ -310,6 +324,126 @@ enum CodecWorkbenchEngine: Sendable {
                 isEmptyInput: false
             )
         }
+    }
+
+    // MARK: - Redacted AI Handoff Payload Builder
+
+    /// Prepares a privacy-safe payload for AI handoff when the user chooses "脱敏后发送".
+    /// Never accepts or reads any HMAC secret key.
+    /// - For JWT inputs (or `.jwtDecode` mode), strips the `Signature:` value to `[REDACTED]` and redacts
+    ///   sensitive claims in Header/Payload; undecodable JWTs have their 3rd segment stripped or are replaced with `[REDACTED]`.
+    /// - For encoded-wrapped credentials (Base64 / Base64URL / Hex / GZIP / `\u` / `\x` / URL, etc.),
+    ///   never forwards the raw encoded ciphertext when the decoded output contains secrets or a JWT:
+    ///   instead redacts the locally decoded output and marks `usedOfflineDecodedOutput = true`.
+    /// - Fallback defense: never lets raw sensitive/encoded ciphertext pass through unchanged when plaintext regex has 0 hits.
+    static func prepareRedactedAIPayload(
+        input: String,
+        mode: CodecWorkbenchMode,
+        outcome: CodecTransformOutcome? = nil
+    ) -> CodecRedactedAIPayload {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return CodecRedactedAIPayload(payload: "", usedOfflineDecodedOutput: false)
+        }
+
+        let effectiveOutcome = outcome ?? transform(trimmed, mode: mode, secretKey: "")
+
+        // 1. Direct JWT mode or raw JWT input
+        if mode == .jwtDecode || looksLikeJWT(trimmed) {
+            let jwtOutcome: CodecTransformOutcome = (mode == .jwtDecode)
+                ? effectiveOutcome
+                : transform(trimmed, mode: .jwtDecode, secretKey: "")
+            if jwtOutcome.hasValidOutput {
+                let stripped = redactDecodedJWTOutput(jwtOutcome.output)
+                return CodecRedactedAIPayload(payload: stripped, usedOfflineDecodedOutput: true)
+            }
+            return CodecRedactedAIPayload(
+                payload: redactUndecodableJWT(trimmed),
+                usedOfflineDecodedOutput: false
+            )
+        }
+
+        // 2. Decoded output contains a JWT or sensitive secret (e.g. Base64 / Hex / GZIP / \u / \x / URL wrapped credential)
+        if effectiveOutcome.hasValidOutput,
+           let redactedDecoded = redactDecodedCandidateIfSensitive(effectiveOutcome.output)
+        {
+            return CodecRedactedAIPayload(payload: redactedDecoded, usedOfflineDecodedOutput: true)
+        }
+
+        // 3. Even if the user switched to a non-decoding mode (e.g. urlEncode/sha256) while holding an encoded secret,
+        //    check auto-detected decode output so encoded-wrapped secrets cannot slip through unchanged.
+        let detected = detectMode(for: trimmed)
+        if detected.isAutoDetected, detected.mode != mode {
+            let detectedOutcome = transform(trimmed, mode: detected.mode, secretKey: "")
+            if detectedOutcome.hasValidOutput,
+               let redactedDecoded = redactDecodedCandidateIfSensitive(detectedOutcome.output)
+            {
+                return CodecRedactedAIPayload(payload: redactedDecoded, usedOfflineDecodedOutput: true)
+            }
+        }
+
+        // 4. Plaintext secret directly in input
+        if SensitiveContentGuard.containsSensitiveSecret(trimmed) {
+            let redacted = SensitiveContentGuard.redactSensitiveSecrets(in: trimmed)
+            let safePayload = (redacted != trimmed) ? redacted : "[REDACTED]"
+            return CodecRedactedAIPayload(payload: safePayload, usedOfflineDecodedOutput: false)
+        }
+
+        // 5. Fallback defense: if outcome was flagged sensitive (excluding HMAC with non-sensitive message body),
+        //    never pass raw unredacted ciphertext through.
+        if effectiveOutcome.isSensitive && !mode.requiresSecretKey {
+            return CodecRedactedAIPayload(payload: "[REDACTED]", usedOfflineDecodedOutput: false)
+        }
+
+        return CodecRedactedAIPayload(payload: trimmed, usedOfflineDecodedOutput: false)
+    }
+
+    private static func redactDecodedCandidateIfSensitive(_ decoded: String) -> String? {
+        let trimmedDecoded = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDecoded.isEmpty else { return nil }
+
+        if looksLikeJWT(trimmedDecoded) {
+            let jwtOutcome = transform(trimmedDecoded, mode: .jwtDecode, secretKey: "")
+            if jwtOutcome.hasValidOutput {
+                return redactDecodedJWTOutput(jwtOutcome.output)
+            }
+            return redactUndecodableJWT(trimmedDecoded)
+        }
+
+        if SensitiveContentGuard.containsSensitiveSecret(decoded) {
+            let redacted = SensitiveContentGuard.redactSensitiveSecrets(in: decoded)
+            return (redacted != decoded) ? redacted : "[REDACTED]"
+        }
+
+        return nil
+    }
+
+    private static func redactDecodedJWTOutput(_ decodedOutput: String) -> String {
+        var result = decodedOutput
+        if let sigRange = result.range(of: "Signature:\n") {
+            let valueStart = sigRange.upperBound
+            let valueEnd = result[valueStart...].firstIndex(of: "\n") ?? result.endIndex
+            let sigValue = String(result[valueStart..<valueEnd]).trimmingCharacters(in: .whitespaces)
+            if sigValue != "(空签名)" {
+                result.replaceSubrange(valueStart..<valueEnd, with: "[REDACTED]")
+            }
+        }
+        return SensitiveContentGuard.redactSensitiveSecrets(in: result)
+    }
+
+    private static func redactUndecodableJWT(_ raw: String) -> String {
+        let redactedByGuard = SensitiveContentGuard.redactSensitiveSecrets(in: raw)
+        if redactedByGuard != raw {
+            return redactedByGuard
+        }
+        let hasBearer = raw.lowercased().hasPrefix("bearer ")
+        let token = hasBearer ? String(raw.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines) : raw
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 3, !parts[0].isEmpty, !parts[1].isEmpty {
+            let prefix = hasBearer ? "Bearer " : ""
+            return "\(prefix)\(parts[0]).\(parts[1]).[REDACTED]"
+        }
+        return "[REDACTED]"
     }
 
     // MARK: - Private Error Type
@@ -974,6 +1108,9 @@ enum CodecWorkbenchEngine: Sendable {
     // MARK: - 13. RFC 1952 GZIP Compress & Decompress (zlib)
 
     static func gzipCompressRFC1952(_ data: Data) throws -> Data {
+        guard data.count <= Int(uInt.max) else {
+            throw CodecError(localizedMessage: String(localized: "输入数据超过 zlib 单次压缩长度上限"))
+        }
         var stream = z_stream()
         let initStatus = deflateInit2_(
             &stream,
@@ -1022,6 +1159,9 @@ enum CodecWorkbenchEngine: Sendable {
     }
 
     static func gzipDecompressRFC1952(_ data: Data, maxOutputBytes: Int = maxGzipDecompressedBytes) throws -> Data {
+        guard data.count <= Int(uInt.max) else {
+            throw CodecError(localizedMessage: String(localized: "输入数据超过 zlib 单次解压长度上限"))
+        }
         guard data.count >= 2,
               data[data.startIndex] == 0x1F,
               data[data.index(after: data.startIndex)] == 0x8B

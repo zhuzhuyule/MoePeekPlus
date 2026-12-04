@@ -1,6 +1,8 @@
 import AppKit
+import Defaults
 import Foundation
 @testable import MoePeekPlus
+import SwiftUI
 import Testing
 
 @MainActor
@@ -358,5 +360,338 @@ struct CodecWorkbenchTests {
                 ownsTriggerWindow: { _ in false }
             ) == false
         )
+    }
+
+    // MARK: - 5. Gate 3 Security Audit Regressions (P0-1, P1-1, P2-1~P2-3)
+
+    private struct MockCloudLLMProvider: TranslationProvider {
+        let id: String
+        let displayName: String
+        let category: ProviderCategory = .llm
+        let iconSystemName: String = "sparkles"
+        let supportsStreaming: Bool = true
+        let isAvailable: Bool = true
+        @MainActor var isConfigured: Bool { true }
+
+        func translateStream(
+            _ text: String,
+            from sourceLang: String?,
+            to targetLang: String
+        ) -> AsyncThrowingStream<String, Error> {
+            AsyncThrowingStream { continuation in
+                continuation.yield("ok")
+                continuation.finish()
+            }
+        }
+
+        @MainActor func makeSettingsView() -> AnyView { AnyView(EmptyView()) }
+    }
+
+    @Test func p0_1_codecAITargetResolutionAlignsWithAskSlotAndOverride() {
+        let ollama = OllamaProvider()
+        let originalBaseURL = Defaults[ollama.baseURLKey]
+        let originalModel = Defaults[ollama.modelKey]
+        defer {
+            Defaults[ollama.baseURLKey] = originalBaseURL
+            Defaults[ollama.modelKey] = originalModel
+        }
+        Defaults[ollama.baseURLKey] = "http://127.0.0.1:11434"
+        Defaults[ollama.modelKey] = "qwen2.5:7b"
+
+        let cloud = MockCloudLLMProvider(id: "mock-cloud-ask", displayName: "Mock Cloud Ask")
+        let registry = TranslationProviderRegistry(
+            providers: [ollama, cloud],
+            enabledProviderIDs: { [ollama.id, cloud.id] },
+            providerOrder: { [ollama.id, cloud.id] },
+            onDemandProviderIDs: { [] }
+        )
+
+        let tierConfig = ModelTierConfig(
+            fast: ModelRouteTarget(providerID: ollama.id),
+            advanced: ModelRouteTarget(providerID: cloud.id)
+        )
+
+        let coordinator = TranslationCoordinator(
+            permissionManager: CodecTestPermissions(),
+            registry: registry,
+            modelTierConfigProvider: { tierConfig }
+        )
+
+        // 1. Both Explain (.fast) and Ask (.fast) are local -> isCodecAITargetCloudLLM == false
+        #expect(coordinator.explainTier == .fast)
+        #expect(coordinator.askTier == .fast)
+        #expect(coordinator.isCodecAITargetCloudLLM == false)
+
+        // 2. Explain stays local (.fast), Ask switches to cloud (.advanced) -> MUST be true
+        coordinator.switchAskTier(.advanced)
+        #expect(coordinator.explainTier == .fast)
+        #expect(coordinator.askTier == .advanced)
+        #expect(coordinator.resolveCodecAITargetResolution().provider?.id == cloud.id)
+        #expect(coordinator.isCodecAITargetCloudLLM == true)
+
+        // 3. Switch Ask back to local (.fast), then apply askProviderOverrideID -> MUST be true
+        coordinator.switchAskTier(.fast)
+        #expect(coordinator.isCodecAITargetCloudLLM == false)
+        coordinator.selectVisionProvider(id: cloud.id)
+        #expect(coordinator.resolveCodecAITargetResolution().provider?.id == cloud.id)
+        #expect(coordinator.isCodecAITargetCloudLLM == true)
+    }
+
+    @Test func p0_1_encodedWrappedCredentialsAndJWTRedactionNeverLeakRawSecrets() throws {
+        let realSecret = "sk-proj-abc1234567890XYZ9876"
+
+        // 1. Base64-wrapped sk-*
+        let b64Secret = Data(realSecret.utf8).base64EncodedString()
+        let b64Prepared = CodecWorkbenchEngine.prepareRedactedAIPayload(input: b64Secret, mode: .base64Decode)
+        #expect(b64Prepared.usedOfflineDecodedOutput == true)
+        #expect(b64Prepared.payload.contains("[REDACTED]"))
+        #expect(!b64Prepared.payload.contains(b64Secret))
+        #expect(!b64Prepared.payload.contains(realSecret))
+
+        // 2. Hex-wrapped sk-*
+        let hexSecret = Data(realSecret.utf8).map { String(format: "%02x", $0) }.joined()
+        let hexPrepared = CodecWorkbenchEngine.prepareRedactedAIPayload(input: hexSecret, mode: .hexDecode)
+        #expect(hexPrepared.usedOfflineDecodedOutput == true)
+        #expect(hexPrepared.payload.contains("[REDACTED]"))
+        #expect(!hexPrepared.payload.contains(hexSecret))
+        #expect(!hexPrepared.payload.contains(realSecret))
+
+        // 3. GZIP-Base64-wrapped sk-*
+        let gzipSecret = try CodecWorkbenchEngine.gzipCompressRFC1952(Data(realSecret.utf8)).base64EncodedString()
+        let gzipPrepared = CodecWorkbenchEngine.prepareRedactedAIPayload(input: gzipSecret, mode: .gzipDecompressBase64)
+        #expect(gzipPrepared.usedOfflineDecodedOutput == true)
+        #expect(gzipPrepared.payload.contains("[REDACTED]"))
+        #expect(!gzipPrepared.payload.contains(gzipSecret))
+        #expect(!gzipPrepared.payload.contains(realSecret))
+
+        // 4. Unicode \u-wrapped sk-*
+        let unicodeSecret = realSecret.unicodeScalars.map { String(format: "\\u%04x", $0.value) }.joined()
+        let unicodePrepared = CodecWorkbenchEngine.prepareRedactedAIPayload(input: unicodeSecret, mode: .unicodeDecode)
+        #expect(unicodePrepared.usedOfflineDecodedOutput == true)
+        #expect(unicodePrepared.payload.contains("[REDACTED]"))
+        #expect(!unicodePrepared.payload.contains(unicodeSecret))
+        #expect(!unicodePrepared.payload.contains(realSecret))
+
+        // 5. JWT decode mode redaction strips Signature and embedded secrets in Payload
+        let jwtHeader = Data(#"{"alg":"HS256","typ":"JWT"}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let jwtPayload = Data("{\"sub\":\"u_42\",\"apiKey\":\"\(realSecret)\"}".utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let realSignature = "VerySecretSignatureValue987654321"
+        let jwt = "\(jwtHeader).\(jwtPayload).\(realSignature)"
+
+        let jwtPrepared = CodecWorkbenchEngine.prepareRedactedAIPayload(input: jwt, mode: .jwtDecode)
+        #expect(jwtPrepared.usedOfflineDecodedOutput == true)
+        #expect(jwtPrepared.payload.contains("Signature:\n[REDACTED]"))
+        #expect(!jwtPrepared.payload.contains(realSignature))
+        #expect(!jwtPrepared.payload.contains(realSecret))
+        #expect(jwtPrepared.payload.contains("u_42"))
+
+        // 6. Base64-wrapped JWT also strips Signature and never leaks raw base64 or signature
+        let b64JWT = Data(jwt.utf8).base64EncodedString()
+        let b64JWTPrepared = CodecWorkbenchEngine.prepareRedactedAIPayload(input: b64JWT, mode: .base64Decode)
+        #expect(b64JWTPrepared.usedOfflineDecodedOutput == true)
+        #expect(b64JWTPrepared.payload.contains("Signature:\n[REDACTED]"))
+        #expect(!b64JWTPrepared.payload.contains(b64JWT))
+        #expect(!b64JWTPrepared.payload.contains(realSignature))
+        #expect(!b64JWTPrepared.payload.contains(realSecret))
+
+        // 7. End-to-end handoffCodecWorkbenchToAI(redactSensitive: true) puts redacted text into sourceText
+        let coordinator = TranslationCoordinator(
+            permissionManager: CodecTestPermissions(),
+            registry: TranslationProviderRegistry(providers: [])
+        )
+        let handedOff = coordinator.handoffCodecWorkbenchToAI(
+            text: b64Secret,
+            mode: .base64Decode,
+            redactSensitive: true
+        )
+        #expect(handedOff == true)
+        #expect(coordinator.sourceText.contains("[REDACTED]"))
+        #expect(!coordinator.sourceText.contains(b64Secret))
+        #expect(!coordinator.sourceText.contains(realSecret))
+    }
+
+    @Test func p1_1_plaintextHMACFieldExposesSecureSubroleBlocksCopyAndShortCircuitsTextSelectionManager() async {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let container = CodecSecretKeyContainerView(frame: NSRect(x: 16, y: 40, width: 240, height: 28))
+        window.contentView?.addSubview(container)
+        container.layoutSubtreeIfNeeded()
+
+        // Toggle to plaintext visibility
+        container.secureField.isHidden = true
+        container.plainField.isHidden = false
+        container.plainField.stringValue = "top-secret-hmac-key"
+
+        // 1. Container, plainField, and plainField.cell MUST expose AXSecureTextField subrole
+        #expect(container.accessibilitySubrole() == .secureTextField)
+        #expect(container.plainField.accessibilitySubrole() == .secureTextField)
+        #expect(container.plainField.cell?.accessibilitySubrole() == .secureTextField)
+
+        // 2. Activating field editor sets AXSecureTextField on currentEditor()
+        _ = window.makeFirstResponder(container.plainField)
+        if let editor = container.plainField.currentEditor() {
+            #expect(editor.accessibilitySubrole() == .secureTextField)
+        }
+
+        // 3. Copy (⌘C) and Cut (⌘X) are intercepted, while Paste (⌘V) is allowed
+        if let copyEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "c",
+            charactersIgnoringModifiers: "c",
+            isARepeat: false,
+            keyCode: 8
+        ) {
+            #expect(CodecSecurePlainTextField.isCopyOrCutKeyEquivalent(copyEvent) == true)
+            #expect(container.plainField.performKeyEquivalent(with: copyEvent) == true)
+        }
+        if let cutEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "x",
+            charactersIgnoringModifiers: "x",
+            isARepeat: false,
+            keyCode: 7
+        ) {
+            #expect(CodecSecurePlainTextField.isCopyOrCutKeyEquivalent(cutEvent) == true)
+            #expect(container.plainField.performKeyEquivalent(with: cutEvent) == true)
+        }
+        if let pasteEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "v",
+            charactersIgnoringModifiers: "v",
+            isARepeat: false,
+            keyCode: 9
+        ) {
+            #expect(CodecSecurePlainTextField.isCopyOrCutKeyEquivalent(pasteEvent) == false)
+        }
+
+        // 4. TextSelectionManager short-circuits to nil when current app is active and plainField / editor is firstResponder
+        let activeResponder = window.firstResponder ?? container.plainField
+        #expect(TextSelectionManager.isBlockedByLocalSecureResponder(
+            isCurrentAppActive: true,
+            firstResponder: container.plainField
+        ) == true)
+        #expect(TextSelectionManager.isBlockedByLocalSecureResponder(
+            isCurrentAppActive: true,
+            firstResponder: activeResponder
+        ) == true)
+        #expect(TextSelectionManager.isBlockedByLocalSecureResponder(
+            isCurrentAppActive: false,
+            firstResponder: container.plainField
+        ) == false)
+
+        let grabbedText = await TextSelectionManager.grabSelectedText(
+            isCurrentAppActive: true,
+            firstResponder: activeResponder
+        )
+        #expect(grabbedText == nil)
+
+        let grabbedDoc = await TextSelectionManager.grabSelectedDocument(
+            isCurrentAppActive: true,
+            firstResponder: activeResponder
+        )
+        #expect(grabbedDoc == nil)
+    }
+
+    @Test func p2_1_scrubSecretMemoryClearsFieldsUndoManagersAndFieldEditor() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let container = CodecSecretKeyContainerView(frame: NSRect(x: 16, y: 40, width: 240, height: 28))
+        window.contentView?.addSubview(container)
+        container.layoutSubtreeIfNeeded()
+
+        container.secureField.isHidden = true
+        container.plainField.isHidden = false
+        container.secureField.stringValue = "secret-hmac-key"
+        container.plainField.stringValue = "secret-hmac-key"
+        _ = window.makeFirstResponder(container.plainField)
+
+        let editor = container.plainField.currentEditor() as? NSTextView
+        editor?.string = "secret-hmac-key-edited"
+        editor?.undoManager?.registerUndo(withTarget: container) { _ in }
+
+        container.scrubSecretMemory()
+
+        #expect(container.secureField.stringValue.isEmpty)
+        #expect(container.plainField.stringValue.isEmpty)
+        #expect(container.plainField.currentEditor() == nil)
+        #expect(container.secureField.currentEditor() == nil)
+        if let editor {
+            #expect(editor.string.isEmpty)
+            #expect(editor.undoManager?.canUndo != true)
+        }
+        #expect(container.plainField.undoManager?.canUndo != true)
+        #expect(container.secureField.undoManager?.canUndo != true)
+    }
+
+    @Test func p2_2_realtimeLargeInputThresholdPausesAutoTransformWhileAllowingManualTransform() {
+        #expect(CodecWorkbenchEngine.maxRealtimeInputUTF8Bytes == 1 * 1024 * 1024)
+
+        let exactLimit = String(repeating: "a", count: CodecWorkbenchEngine.maxRealtimeInputUTF8Bytes)
+        #expect(CodecWorkbenchEngine.exceedsRealtimeThreshold(exactLimit) == false)
+
+        let overLimit = exactLimit + "b"
+        #expect(CodecWorkbenchEngine.exceedsRealtimeThreshold(overLimit) == true)
+
+        // Manual transform still succeeds on > 1 MB payloads
+        let manualDigest = CodecWorkbenchEngine.transform(overLimit, mode: .sha256)
+        #expect(manualDigest.hasValidOutput)
+        #expect(manualDigest.output.count == 64)
+    }
+
+    @Test func p2_3_translateSmartAndTranslateSelectionDisableReplaceWhenCurrentAppIsActive() async {
+        // 1. Current app active -> canReplaceSelection MUST be false
+        let activeCoordinator = TranslationCoordinator(
+            permissionManager: CodecTestPermissions(),
+            registry: TranslationProviderRegistry(providers: []),
+            grabSelection: { RichSourceDocument.plain("hello from local window") },
+            resolveSmart: { .selection(RichSourceDocument.plain("hello from local window")) },
+            isCurrentAppActiveProvider: { true }
+        )
+
+        _ = await activeCoordinator.translateSmart(applySmartRouting: false)
+        #expect(activeCoordinator.canReplaceSelection == false)
+
+        _ = await activeCoordinator.translateSelection()
+        #expect(activeCoordinator.canReplaceSelection == false)
+
+        // 2. External app active -> canReplaceSelection remains true
+        let externalCoordinator = TranslationCoordinator(
+            permissionManager: CodecTestPermissions(),
+            registry: TranslationProviderRegistry(providers: []),
+            grabSelection: { RichSourceDocument.plain("hello from external app") },
+            resolveSmart: { .selection(RichSourceDocument.plain("hello from external app")) },
+            isCurrentAppActiveProvider: { false }
+        )
+
+        _ = await externalCoordinator.translateSmart(applySmartRouting: false)
+        #expect(externalCoordinator.canReplaceSelection == true)
+
+        _ = await externalCoordinator.translateSelection()
+        #expect(externalCoordinator.canReplaceSelection == true)
     }
 }

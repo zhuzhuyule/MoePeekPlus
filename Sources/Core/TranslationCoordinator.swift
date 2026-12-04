@@ -216,6 +216,7 @@ final class TranslationCoordinator {
     private let ocrPasteboard: NSPasteboard
     private let metadataService: ModelMetadataService
     private let frontmostBundleIDProvider: @MainActor () -> String?
+    private let isCurrentAppActiveProvider: @MainActor () -> Bool
     private let historyStore: ActionHistoryStore?
     private let modelTierConfigProvider: @MainActor () -> ModelTierConfig
     private var currentSourceKind: HistorySourceKind = .selection
@@ -249,6 +250,9 @@ final class TranslationCoordinator {
         frontmostBundleIDProvider: @escaping @MainActor () -> String? = {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         },
+        isCurrentAppActiveProvider: @escaping @MainActor () -> Bool = {
+            NSRunningApplication.current.isActive
+        },
         historyStore: ActionHistoryStore? = nil,
         modelTierConfigProvider: @escaping @MainActor () -> ModelTierConfig = { ModelTierConfig.fromDefaults() }
     ) {
@@ -262,6 +266,7 @@ final class TranslationCoordinator {
         self.ocrPasteboard = ocrPasteboard
         self.metadataService = metadataService
         self.frontmostBundleIDProvider = frontmostBundleIDProvider
+        self.isCurrentAppActiveProvider = isCurrentAppActiveProvider
         self.historyStore = historyStore
         self.modelTierConfigProvider = modelTierConfigProvider
         let defaultLensID = Defaults[.popupToolbarConfig].effectiveDefaultLensID
@@ -281,7 +286,7 @@ final class TranslationCoordinator {
         releaseScreenshotContext()
         switch result {
         case let .selection(document):
-            canReplaceSelection = true
+            canReplaceSelection = !isCurrentAppActiveProvider()
             if applySmartRouting {
                 applySmartSelection(document: document)
             } else {
@@ -423,7 +428,7 @@ final class TranslationCoordinator {
         }
 
         releaseScreenshotContext()
-        canReplaceSelection = true
+        canReplaceSelection = !isCurrentAppActiveProvider()
         translate(document: document)
         return .present
     }
@@ -1176,10 +1181,16 @@ final class TranslationCoordinator {
 
     // MARK: - Lightweight Offline Codec Workbench Mode
 
-    /// Returns `true` when the active Explain/AI target routes to a non-local model (cloud LLM or gateway),
-    /// triggering the inline sensitive credential warning before sending secrets from the Codec Workbench.
+    /// Shared target model resolution for Codec Workbench AI handoff, matching the exact `.ask` slot
+    /// resolution used by `handoffCodecWorkbenchToAI` (`triggerCustomPromptAction` -> `submitAskFollowUp`).
+    func resolveCodecAITargetResolution() -> ModelTierResolution {
+        resolveActionLLMResolution(tier: askTier, allowAskOverride: true)
+    }
+
+    /// Returns `true` when the active Codec Workbench AI target (`.ask` slot, including `askProviderOverrideID`)
+    /// routes to a non-local model (cloud LLM or gateway), triggering the inline sensitive credential warning.
     var isCodecAITargetCloudLLM: Bool {
-        let resolution = resolveActionLLMResolution(tier: explainTier, allowAskOverride: false)
+        let resolution = resolveCodecAITargetResolution()
         guard let provider = resolution.provider else { return true }
         let badge = PrivacyBadgeKind.forProvider(provider, isVLMDirect: false)
         if case .localModel = badge {
@@ -1258,7 +1269,7 @@ final class TranslationCoordinator {
         return value
     }
 
-    /// Hands off the workbench input (never any HMAC secret key) to the AI Explain pipeline.
+    /// Hands off the workbench input (never any HMAC secret key) to the AI Ask pipeline.
     @discardableResult
     func handoffCodecWorkbenchToAI(
         text: String,
@@ -1268,10 +1279,32 @@ final class TranslationCoordinator {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         resetCodecWorkbenchState()
         guard !trimmed.isEmpty else { return false }
-        let payload = redactSensitive ? SensitiveContentGuard.redactSensitiveSecrets(in: trimmed) : trimmed
-        let instruction = String(
-            localized: "请识别并解码/解析以下内容（用户在编解码工作台当前选择的模式为「\(mode.displayTitle)」），先给出清晰的解码或格式化结果，再简明说明结构与含义。"
-        )
+        _ = resolveCodecAITargetResolution()
+        let payload: String
+        let instruction: String
+        if redactSensitive {
+            let outcome = CodecWorkbenchEngine.transform(trimmed, mode: mode, secretKey: "")
+            let prepared = CodecWorkbenchEngine.prepareRedactedAIPayload(
+                input: trimmed,
+                mode: mode,
+                outcome: outcome
+            )
+            payload = prepared.payload
+            if prepared.usedOfflineDecodedOutput {
+                instruction = String(
+                    localized: "以下内容已在本地完成离线解码与敏感凭据脱敏（模式为「\(mode.displayTitle)」），请基于脱敏后的结果简明说明其结构与含义。"
+                )
+            } else {
+                instruction = String(
+                    localized: "请识别并解码/解析以下已脱敏内容（用户在编解码工作台当前选择的模式为「\(mode.displayTitle)」），先给出清晰的解码或格式化结果，再简明说明结构与含义。"
+                )
+            }
+        } else {
+            payload = trimmed
+            instruction = String(
+                localized: "请识别并解码/解析以下内容（用户在编解码工作台当前选择的模式为「\(mode.displayTitle)」），先给出清晰的解码或格式化结果，再简明说明结构与含义。"
+            )
+        }
         triggerCustomPromptAction(
             title: String(localized: "AI 辅助解码"),
             instruction: instruction,
