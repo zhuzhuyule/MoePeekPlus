@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version number (e.g. 1.0.0)"
+        description: "Version number (e.g. 1.0.0; defaults to Project.swift MARKETING_VERSION)"
         required: false
-        default: "1.0.0-rc1"
+        default: ""
 
 concurrency:
   group: release-${{ github.ref }}
@@ -21,58 +21,107 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install create-dmg
-        run: brew install create-dmg
-
       - name: Install Tuist via mise
         uses: jdx/mise-action@v2
         with:
           install: true
 
-      - name: Check signing secrets
+      - name: Install create-dmg (best-effort)
+        run: brew install create-dmg || true
+
+      - name: Check signing & notarization secrets
         id: sign
         env:
-          HAS_P12: ${{ secrets.SIGNING_CERTIFICATE_P12 != '' }}
-          HAS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.DEVELOPMENT_TEAM != '' }}
+          HAS_P12: ${{ secrets.SIGNING_CERTIFICATE_P12 != '' && secrets.SIGNING_CERTIFICATE_PASSWORD != '' }}
+          HAS_NOTARY_API_KEY: ${{ secrets.APPLE_API_KEY_P8_BASE64 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
+          HAS_NOTARY_APPLE_ID: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && (secrets.APPLE_TEAM_ID != '' || secrets.DEVELOPMENT_TEAM != '') }}
         run: |
-          echo "has_p12=$HAS_P12" >> "$GITHUB_OUTPUT"
-          echo "has_notary=$HAS_NOTARY" >> "$GITHUB_OUTPUT"
-
-      - name: Import signing certificate
-        if: steps.sign.outputs.has_p12 == 'true'
-        uses: apple-actions/import-codesign-certs@v3
-        with:
-          p12-file-base64: ${{ secrets.SIGNING_CERTIFICATE_P12 }}
-          p12-password: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
-
-      - name: Write Signing.xcconfig
-        env:
-          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
-        run: |
-          if [ "${{ steps.sign.outputs.has_p12 }}" == "true" ]; then
-            SIGNING_IDENTITY_HASH=$(
-              security find-identity -v -p codesigning signing_temp.keychain |
-                awk '$1 ~ /^[0-9]+\)$/ { print $2 }' |
-                head -n 1
-            )
-            cat > Configurations/Signing.xcconfig << EOF
-          MOEPEEKPLUS_CODE_SIGN_STYLE = Manual
-          MOEPEEKPLUS_CODE_SIGN_IDENTITY = $SIGNING_IDENTITY_HASH
-          MOEPEEKPLUS_DEVELOPMENT_TEAM = $DEVELOPMENT_TEAM
-          EOF
-          else
-            cp Configurations/Signing.xcconfig.example Configurations/Signing.xcconfig
+          HAS_NOTARY="false"
+          if [[ "$HAS_NOTARY_API_KEY" == "true" || "$HAS_NOTARY_APPLE_ID" == "true" ]]; then
+            HAS_NOTARY="true"
           fi
 
-      - name: Resolve dependencies and generate project
-        run: tuist install && tuist generate --no-open
+          echo "has_p12=$HAS_P12" >> "$GITHUB_OUTPUT"
+          echo "has_notary=$HAS_NOTARY" >> "$GITHUB_OUTPUT"
+          echo "has_notary_api_key=$HAS_NOTARY_API_KEY" >> "$GITHUB_OUTPUT"
+          echo "has_notary_apple_id=$HAS_NOTARY_APPLE_ID" >> "$GITHUB_OUTPUT"
+
+          if [[ "$HAS_P12" != "true" ]]; then
+            echo "::warning::SIGNING_CERTIFICATE_P12 or SIGNING_CERTIFICATE_PASSWORD is missing. Degrading to ad-hoc signing (-) and skipping notarization & stapling."
+          elif [[ "$HAS_NOTARY" != "true" ]]; then
+            echo "::warning::Notarization secrets (APPLE_API_KEY_P8_BASE64/ID/ISSUER or APPLE_ID/APPLE_APP_SPECIFIC_PASSWORD/APPLE_TEAM_ID) are missing. Completing Developer ID codesign only and skipping notarization & stapling."
+          fi
+
+      - name: Create temporary CI keychain and import Developer ID certificate
+        id: keychain
+        if: steps.sign.outputs.has_p12 == 'true'
+        env:
+          SIGNING_CERTIFICATE_P12: ${{ secrets.SIGNING_CERTIFICATE_P12 }}
+          SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/moepeekplus-signing.keychain-db"
+          P12_PATH="$RUNNER_TEMP/developer-id.p12"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 32)"
+
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          # Prepend temporary keychain to user search list and set as default
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="${kc//\"/}"
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            [[ -n "$kc" ]] && EXISTING_KEYCHAINS+=("$kc")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+          security default-keychain -s "$KEYCHAIN_PATH"
+
+          umask 077
+          printf '%s' "$SIGNING_CERTIFICATE_P12" | base64 --decode > "$P12_PATH"
+          security import "$P12_PATH" \
+            -P "$SIGNING_CERTIFICATE_PASSWORD" \
+            -A \
+            -t cert \
+            -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          rm -f "$P12_PATH"
+
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s \
+            -k "$KEYCHAIN_PASSWORD" \
+            "$KEYCHAIN_PATH"
+
+          IDENTITY_LINE="$(
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+              | grep 'Developer ID Application:' \
+              | head -n 1 || true
+          )"
+          if [[ -z "$IDENTITY_LINE" ]]; then
+            IDENTITY_LINE="$(
+              security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+                | awk '$1 ~ /^[0-9]+\)$/ { print; exit }'
+            )"
+          fi
+          IDENTITY_HASH="$(printf '%s\n' "$IDENTITY_LINE" | awk '{ print $2 }')"
+          if [[ -z "$IDENTITY_HASH" ]]; then
+            echo "::error::Failed to locate a valid codesigning identity in temporary keychain."
+            exit 1
+          fi
+
+          echo "Imported signing identity: $IDENTITY_LINE"
+          echo "identity=$IDENTITY_HASH" >> "$GITHUB_OUTPUT"
 
       - name: Determine version
         id: version
@@ -80,10 +129,20 @@ jobs:
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             VERSION="${{ github.ref_name }}"
             VERSION="${VERSION#v}"
+          elif [[ -n "${{ github.event.inputs.version }}" ]]; then
+            VERSION="${{ github.event.inputs.version }}"
           else
-            VERSION="${{ github.event.inputs.version || '1.0.0-dev' }}"
+            VERSION="$(sed -nE 's/.*"MARKETING_VERSION":[[:space:]]*"([^"]+)".*/\1/p' Project.swift | head -n 1)"
+            VERSION="${VERSION:-1.0.0-dev}"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: $VERSION"
+
+      - name: Prepare Signing.xcconfig and generate Tuist project
+        run: |
+          cp Configurations/Signing.xcconfig.example Configurations/Signing.xcconfig
+          tuist install
+          tuist generate --no-open
 
       - name: Run full offline test suite
         timeout-minutes: 20
@@ -98,87 +157,63 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Build Release app
-        run: |
-          if [ "${{ steps.sign.outputs.has_p12 }}" == "true" ]; then
-            xcodebuild archive \
-              -workspace MoePeekPlus.xcworkspace \
-              -scheme MoePeekPlus \
-              -configuration Release \
-              -archivePath build/MoePeekPlus.xcarchive \
-              VALIDATE_STRINGS_FILES_WHILE_COPYING=NO \
-              MARKETING_VERSION=${{ steps.version.outputs.version }} \
-              CURRENT_PROJECT_VERSION=${{ github.run_number }}
-          else
-            xcodebuild archive \
-              -workspace MoePeekPlus.xcworkspace \
-              -scheme MoePeekPlus \
-              -configuration Release \
-              -archivePath build/MoePeekPlus.xcarchive \
-              VALIDATE_STRINGS_FILES_WHILE_COPYING=NO \
-              MARKETING_VERSION=${{ steps.version.outputs.version }} \
-              CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-              CODE_SIGN_IDENTITY="-" \
-              CODE_SIGNING_REQUIRED=NO
-          fi
-
-      - name: Verify app bundle & zero Sparkle
-        run: |
-          APP="build/MoePeekPlus.xcarchive/Products/Applications/MoePeekPlus.app"
-          codesign --verify --deep --strict "$APP"
-          test "$(find "$APP" -iname "*sparkle*" | wc -l | tr -d ' ')" -eq 0
-
-      - name: Prepare app bundle & ZIP
-        run: |
-          mkdir -p build/app
-          cp -R build/MoePeekPlus.xcarchive/Products/Applications/MoePeekPlus.app build/app/
-          ditto -c -k --sequesterRsrc --keepParent build/app/MoePeekPlus.app \
-            "MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.zip"
-
-      - name: Create DMG
-        run: |
-          create-dmg \
-            --volname "MoePeekPlus" \
-            --window-pos 200 120 \
-            --window-size 660 400 \
-            --icon-size 160 \
-            --icon "MoePeekPlus.app" 180 170 \
-            --app-drop-link 480 170 \
-            --hide-extension "MoePeekPlus.app" \
-            "MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.dmg" \
-            build/app/ \
-            || test $? -eq 1
-
-      - name: Notarize DMG (optional when Apple credentials are configured)
-        if: steps.sign.outputs.has_p12 == 'true' && steps.sign.outputs.has_notary == 'true'
+      - name: Build universal Release, codesign, package & notarize
         env:
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
         run: |
-          DMG="MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.dmg"
-          xcrun notarytool submit "$DMG" \
-            --apple-id "$APPLE_ID" \
-            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-            --team-id "$DEVELOPMENT_TEAM" \
-            --wait
-          xcrun stapler staple "$DMG"
+          set -euo pipefail
+          ARGS=(
+            --version "${{ steps.version.outputs.version }}"
+            --build-number "${{ github.run_number }}"
+            --arch universal
+            --skip-tests
+            --output-dir dist
+          )
 
-      - name: Generate SHA-256 checksums
-        run: |
-          shasum -a 256 \
-            "MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.dmg" \
-            "MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.zip" \
-            > "MoePeekPlus-v${{ steps.version.outputs.version }}-SHA256SUMS.txt"
+          if [[ "${{ steps.sign.outputs.has_p12 }}" == "true" ]]; then
+            ARGS+=(--identity "${{ steps.keychain.outputs.identity }}")
+            if [[ "${{ steps.sign.outputs.has_notary }}" != "true" ]]; then
+              ARGS+=(--no-notarize)
+            fi
+          else
+            ARGS+=(--ad-hoc --no-notarize)
+          fi
 
-      - name: Create GitHub Release
+          bash Scripts/release-sign.sh "${ARGS[@]}"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoePeekPlus-v${{ steps.version.outputs.version }}-macOS
+          path: |
+            dist/MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.dmg
+            dist/MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.zip
+            dist/MoePeekPlus-v${{ steps.version.outputs.version }}-SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Create GitHub Release draft
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
           name: MoePeekPlus v${{ steps.version.outputs.version }}
-          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          draft: true
           generate_release_notes: true
           files: |
-            MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.dmg
-            MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.zip
-            MoePeekPlus-v${{ steps.version.outputs.version }}-SHA256SUMS.txt
+            dist/MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.dmg
+            dist/MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.zip
+            dist/MoePeekPlus-v${{ steps.version.outputs.version }}-SHA256SUMS.txt
+
+      - name: Clean up temporary CI keychain and secret files
+        if: always()
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/moepeekplus-signing.keychain-db"
+          if [[ -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP"/AuthKey_*.p8 /tmp/AuthKey_*.p8 || true

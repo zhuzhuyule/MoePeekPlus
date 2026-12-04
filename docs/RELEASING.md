@@ -1,6 +1,6 @@
 # Releasing MoePeekPlus
 
-MoePeekPlus releases are built and published automatically via GitHub Actions (`.github/workflows/release.yml`) with **zero Sparkle dependency**.
+MoePeekPlus releases are built and published automatically via GitHub Actions (`.github/workflows/release.yml`) with **zero Sparkle dependency**. For full Developer ID signing, App Store Connect API Key notarization, Mac mini self-hosted usage (`Scripts/release-sign.sh`), and security rotation guidance, see [docs/release-signing.md](release-signing.md).
 
 ## Prerequisites (Optional Signing & Notarization Secrets)
 
