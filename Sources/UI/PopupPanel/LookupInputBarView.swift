@@ -142,6 +142,7 @@ private struct LookupNativeTextInput: NSViewRepresentable {
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.autohidesScrollers = true
+        ThinOverlayScroller.configure(scrollView)
 
         let textView = LookupSubmitAwareTextView()
         textView.identifier = NSUserInterfaceItemIdentifier(PopupPanelViewIdentifier.sourceInputTextView)

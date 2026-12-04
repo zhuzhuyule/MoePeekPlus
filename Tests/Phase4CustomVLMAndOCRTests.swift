@@ -1379,11 +1379,8 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
             let pureOCRBar = ActionSlotBarView(
                 activeSlot: .pureOCR,
                 isPinned: false,
-                canCopy: true,
-                copyButtonTitle: "复制",
                 containerWidth: width,
                 onSelectSlot: { _ in },
-                onQuickCopy: {},
                 onRecaptureOCR: {},
                 onOpenHistory: {},
                 onTogglePin: {},
@@ -1394,11 +1391,8 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
             let translateBar = ActionSlotBarView(
                 activeSlot: .translate,
                 isPinned: false,
-                canCopy: true,
-                copyButtonTitle: "复制",
                 containerWidth: width,
                 onSelectSlot: { _ in },
-                onQuickCopy: {},
                 onRecaptureOCR: {},
                 onOpenHistory: {},
                 onTogglePin: {},
@@ -1427,9 +1421,14 @@ final class Phase4CustomVLMAndOCRTests: XCTestCase {
                 "PureOCR ActionSlotBarView wrapped at width \(width)pt (fittingHeight=\(pureFitting.height))"
             )
             XCTAssertLessThanOrEqual(
-                pureFitting.width,
-                translateFitting.width + 2.0,
-                "PureOCR recapture icon must not inflate top bar width at \(width)pt"
+                translateFitting.width,
+                width + 0.5,
+                "Translate ActionSlotBarView overflowed at width \(width)pt (fittingWidth=\(translateFitting.width))"
+            )
+            XCTAssertLessThanOrEqual(
+                translateFitting.height,
+                32,
+                "Translate ActionSlotBarView wrapped at width \(width)pt (fittingHeight=\(translateFitting.height))"
             )
         }
     }

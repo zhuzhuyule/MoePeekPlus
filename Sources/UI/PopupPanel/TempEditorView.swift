@@ -384,6 +384,7 @@ struct TempEditorView: View {
             scrollView.autohidesScrollers = true
             scrollView.drawsBackground = false
             scrollView.contentView.drawsBackground = false
+            ThinOverlayScroller.configure(scrollView, bottomInset: 4)
 
             let contentSize = scrollView.contentSize
             let textView = ScratchpadNSTextView(frame: NSRect(origin: .zero, size: contentSize))

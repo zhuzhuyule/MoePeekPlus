@@ -141,6 +141,13 @@ enum LightThemeTokens: Sendable {
 
     static let errorTextToken = LightRGBToken(hex: "#DC2626", r: 0xDC, g: 0x26, b: 0x26)
 
+    // MARK: - Overlay Scrollbar Knob Tokens
+
+    static let scrollerKnobDefaultToken = LightRGBToken(hex: "#64748B", r: 0x64, g: 0x74, b: 0x8B)
+    static let darkScrollerKnobDefaultToken = LightRGBToken(hex: "#94A3B8", r: 0x94, g: 0xA3, b: 0xB8)
+    static let scrollerKnobHoverToken = LightRGBToken(hex: "#475569", r: 0x47, g: 0x55, b: 0x69)
+    static let darkScrollerKnobHoverToken = LightRGBToken(hex: "#CBD5E1", r: 0xCB, g: 0xD5, b: 0xE1)
+
     // MARK: - Dynamic System-Adaptive Color Resolution
 
     private static func dynamicNSColor(
@@ -166,6 +173,24 @@ enum LightThemeTokens: Sendable {
 
     static var textPrimaryNSColor: NSColor {
         dynamicNSColor(light: textPrimaryToken, dark: darkTextPrimaryToken)
+    }
+
+    static var scrollerKnobDefaultNSColor: NSColor {
+        dynamicNSColor(
+            light: scrollerKnobDefaultToken,
+            dark: darkScrollerKnobDefaultToken,
+            lightAlpha: 0.28,
+            darkAlpha: 0.28
+        )
+    }
+
+    static var scrollerKnobHoverNSColor: NSColor {
+        dynamicNSColor(
+            light: scrollerKnobHoverToken,
+            dark: darkScrollerKnobHoverToken,
+            lightAlpha: 0.55,
+            darkAlpha: 0.55
+        )
     }
 
     // MARK: - SwiftUI Adaptive Color Properties
@@ -237,6 +262,9 @@ enum LightThemeTokens: Sendable {
     static var toastText: Color { adaptive(light: textPrimaryToken, dark: darkTextPrimaryToken) }
 
     static var errorText: Color { adaptive(light: errorTextToken, dark: darkErrorTextToken) }
+
+    static var scrollerKnobDefault: Color { Color(nsColor: scrollerKnobDefaultNSColor) }
+    static var scrollerKnobHover: Color { Color(nsColor: scrollerKnobHoverNSColor) }
 
     // MARK: - AppKit Appearance Helpers
 

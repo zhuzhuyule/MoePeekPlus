@@ -502,18 +502,15 @@ final class GatewayOCRAndKeychainTests: XCTestCase {
         XCTAssertEqual(ActionSlotBarView.density(for: 380), .compact)
         XCTAssertEqual(ActionSlotBarView.density(for: 384), .compact)
         XCTAssertEqual(ActionSlotBarView.density(for: 388), .compact)
-        XCTAssertEqual(ActionSlotBarView.density(for: 420), .fullSlotsIconCopy)
+        XCTAssertEqual(ActionSlotBarView.density(for: 420), .full)
         XCTAssertEqual(ActionSlotBarView.density(for: 440), .full)
 
         for width in widths {
             let view = ActionSlotBarView(
                 activeSlot: .translate,
                 isPinned: false,
-                canCopy: true,
-                copyButtonTitle: "复制",
                 containerWidth: width,
                 onSelectSlot: { _ in },
-                onQuickCopy: {},
                 onOpenHistory: {},
                 onTogglePin: {},
                 onOpenSettings: {}

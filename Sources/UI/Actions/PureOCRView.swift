@@ -904,6 +904,7 @@ private struct PureOCRTextEditorView: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        ThinOverlayScroller.configure(scrollView, bottomInset: 4)
 
         let textView = PureOCRNSTextView()
         textView.identifier = NSUserInterfaceItemIdentifier(PopupPanelViewIdentifier.pureOCRTextView)

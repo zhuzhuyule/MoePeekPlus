@@ -3,14 +3,12 @@ import Defaults
 import SwiftUI
 
 /// Fixed 32pt single-row configurable action bar for the top of the main popup (including Pure OCR):
-/// `[🌐 翻译] [💡 解释 ▾] [💬 询问] [⬚ 纯OCR] | [✨] [📋 复制 / 📷] [🕒] [📌] [⚙]`
+/// `[🌐 翻译] [💡 解释 ▾] [💬 询问] [⬚ 纯OCR] | [✨] [📷(PureOCR)] [🕒] [📌] [⚙]`
 /// Supports user-configured slot visibility/order, split「解释 ▾」multi-lens popover (single-click or
 /// multi-select ≤3 perspectives), and OCR special post-processing actions popover.
 struct ActionSlotBarView: View {
     let activeSlot: PopupActionSlot
     let isPinned: Bool
-    let canCopy: Bool
-    let copyButtonTitle: String
     let containerWidth: CGFloat
     let toolbarConfig: PopupToolbarConfig
     let selectedExplainLensIDs: [String]
@@ -19,7 +17,6 @@ struct ActionSlotBarView: View {
     let onSelectSlot: (PopupActionSlot) -> Void
     let onApplyExplainLenses: (([String]) -> Void)?
     let onTriggerOCRAction: ((OCRSpecialAction) -> Void)?
-    let onQuickCopy: () -> Void
     let onRecaptureOCR: (() -> Void)?
     let onOpenHistory: () -> Void
     let onTogglePin: () -> Void
@@ -28,8 +25,6 @@ struct ActionSlotBarView: View {
     init(
         activeSlot: PopupActionSlot,
         isPinned: Bool,
-        canCopy: Bool,
-        copyButtonTitle: String,
         containerWidth: CGFloat,
         toolbarConfig: PopupToolbarConfig = .default,
         selectedExplainLensIDs: [String] = [BuiltInExplainLens.kiss.id],
@@ -38,7 +33,6 @@ struct ActionSlotBarView: View {
         onSelectSlot: @escaping (PopupActionSlot) -> Void,
         onApplyExplainLenses: (([String]) -> Void)? = nil,
         onTriggerOCRAction: ((OCRSpecialAction) -> Void)? = nil,
-        onQuickCopy: @escaping () -> Void,
         onRecaptureOCR: (() -> Void)? = nil,
         onOpenHistory: @escaping () -> Void = {},
         onTogglePin: @escaping () -> Void,
@@ -46,8 +40,6 @@ struct ActionSlotBarView: View {
     ) {
         self.activeSlot = activeSlot
         self.isPinned = isPinned
-        self.canCopy = canCopy
-        self.copyButtonTitle = copyButtonTitle
         self.containerWidth = containerWidth
         self.toolbarConfig = toolbarConfig
         self.selectedExplainLensIDs = selectedExplainLensIDs
@@ -56,7 +48,6 @@ struct ActionSlotBarView: View {
         self.onSelectSlot = onSelectSlot
         self.onApplyExplainLenses = onApplyExplainLenses
         self.onTriggerOCRAction = onTriggerOCRAction
-        self.onQuickCopy = onQuickCopy
         self.onRecaptureOCR = onRecaptureOCR
         self.onOpenHistory = onOpenHistory
         self.onTogglePin = onTogglePin
@@ -67,21 +58,18 @@ struct ActionSlotBarView: View {
     @State private var hoveredSlot: PopupActionSlot?
     @State private var isExplainChevronHovered = false
     @State private var isOCRToolsHovered = false
-    @State private var isCopyHovered = false
     @State private var isRecaptureHovered = false
     @State private var explainAnchorView: NSView?
     @State private var ocrToolsAnchorView: NSView?
 
     enum Density: Equatable {
-        case full              // >= 430pt: full slot titles + copy text
-        case fullSlotsIconCopy // 390..<430pt: full slot titles + icon-only copy
-        case compact           // 332..<390pt: compact titles + icon-only copy (fixes 380-388pt overflow)
-        case iconOnly          // < 332pt: icon-only pills (zero wrap at 280pt & 320pt)
+        case full     // >= 390pt: full slot titles
+        case compact  // 332..<390pt: compact titles (zero overflow at 360-388pt)
+        case iconOnly // < 332pt: icon-only pills (zero wrap at 280pt & 320pt)
     }
 
     static func density(for containerWidth: CGFloat) -> Density {
-        if containerWidth >= 430 { return .full }
-        if containerWidth >= 390 { return .fullSlotsIconCopy }
+        if containerWidth >= 390 { return .full }
         if containerWidth >= 332 { return .compact }
         return .iconOnly
     }
@@ -114,7 +102,7 @@ struct ActionSlotBarView: View {
 
     private var slotHorizontalPadding: CGFloat {
         switch density {
-        case .full, .fullSlotsIconCopy: 7
+        case .full: 7
         case .compact: 6
         case .iconOnly: isUltraCompactWithOCRTools ? 4.5 : 6
         }
@@ -146,11 +134,7 @@ struct ActionSlotBarView: View {
     }
 
     private var showsOCRQuickToolsTitle: Bool {
-        density == .full && (showsRecaptureButton || containerWidth >= 520)
-    }
-
-    private var showsQuickCopyTitle: Bool {
-        density == .full && (!showsOCRQuickToolsButton || containerWidth >= 510)
+        density == .full && containerWidth >= 460
     }
 
     private var visibleSlots: [PopupActionSlot] {
@@ -181,8 +165,6 @@ struct ActionSlotBarView: View {
 
             if showsRecaptureButton, let onRecaptureOCR {
                 recaptureOCRButton(action: onRecaptureOCR)
-            } else {
-                quickCopyButton
             }
 
             Button(action: onOpenHistory) {
@@ -224,11 +206,6 @@ struct ActionSlotBarView: View {
         .onChange(of: activeSlot) { _, _ in
             clearTransientHoverStates()
         }
-        .onChange(of: canCopy) { _, newValue in
-            if !newValue {
-                isCopyHovered = false
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
             guard let panel,
                   let resignedWindow = notification.object as? NSWindow,
@@ -245,7 +222,6 @@ struct ActionSlotBarView: View {
         hoveredSlot = nil
         isExplainChevronHovered = false
         isOCRToolsHovered = false
-        isCopyHovered = false
         isRecaptureHovered = false
     }
 
@@ -265,7 +241,7 @@ struct ActionSlotBarView: View {
                     Image(systemName: PopupActionSlot.explain.iconSystemName)
                         .font(.system(size: 12, weight: isActive ? .semibold : .medium))
                     switch density {
-                    case .full, .fullSlotsIconCopy:
+                    case .full:
                         Text(PopupActionSlot.explain.title)
                             .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
                             .lineLimit(1)
@@ -473,7 +449,7 @@ struct ActionSlotBarView: View {
                 Image(systemName: slot.iconSystemName)
                     .font(.system(size: 12, weight: isActive ? .semibold : .medium))
                 switch density {
-                case .full, .fullSlotsIconCopy:
+                case .full:
                     Text(slot.title)
                         .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
                         .lineLimit(1)
@@ -534,34 +510,6 @@ struct ActionSlotBarView: View {
         .buttonStyle(.plain)
         .onHover { isRecaptureHovered = $0 }
         .help(String(localized: "重新截图识别 (⌥S)"))
-        .background { InteractiveMarker() }
-    }
-
-    private var quickCopyButton: some View {
-        Button(action: onQuickCopy) {
-            HStack(spacing: 3.5) {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 11.5, weight: .medium))
-                if showsQuickCopyTitle {
-                    Text(copyButtonTitle)
-                        .font(.system(size: 12, weight: .medium))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            .foregroundStyle(canCopy ? LightThemeTokens.textPrimary : LightThemeTokens.textTertiary)
-            .padding(.horizontal, showsQuickCopyTitle ? 7 : (isUltraCompactWithOCRTools ? 3.5 : 5))
-            .frame(height: 24)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isCopyHovered && canCopy ? LightThemeTokens.cardBorder.opacity(0.45) : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(!canCopy)
-        .onHover { isCopyHovered = $0 }
-        .help(String(localized: "复制结果 (⌘C / ⌘⇧C)"))
         .background { InteractiveMarker() }
     }
 }

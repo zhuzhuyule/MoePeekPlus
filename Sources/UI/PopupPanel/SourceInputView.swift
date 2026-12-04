@@ -3,6 +3,10 @@ import Defaults
 import KeyboardShortcuts
 import SwiftUI
 
+enum SourceInputViewIdentifier {
+    static let copyButton = "SourceInputCopyButton"
+}
+
 /// Editable source text input with Enter to translate, Shift+Enter for newline.
 struct SourceInputView: View {
     @Binding var text: String
@@ -10,7 +14,10 @@ struct SourceInputView: View {
     let onSubmit: () -> Void
     let onCopyAndClose: () -> Void
     let onSwapLanguages: () -> Void
+    var onCopy: (() -> Void)? = nil
+    var onShowCopyToast: ((String) -> Void)? = nil
     var onContentHeightChange: ((CGFloat) -> Void)?
+    var containerWidth: CGFloat = CGFloat(Defaults[.popupDefaultWidth])
     var attachments: [String: SourceImageAttachment] = [:]
     @Default(.popupFontSize) private var fontSize
     @Default(.sourceViewMode) private var sourceViewMode
@@ -39,6 +46,7 @@ struct SourceInputView: View {
                         showsAttachments: true
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .refinedPopupScrollbar()
                 }
                 .frame(maxHeight: .infinity)
                 .background { InteractiveMarker() }
@@ -61,7 +69,7 @@ struct SourceInputView: View {
                 .background { InteractiveMarker() }
             }
 
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 if let ttsCoordinator {
                     let spokenText = MarkdownSupport.speakableText(text)
                     let speaking = ttsCoordinator.isPlaying(spokenText)
@@ -101,15 +109,35 @@ struct SourceInputView: View {
                     .background { InteractiveMarker() }
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
 
-                Text(shortcutHint)
-                    .font(.popup(name: fontName, size: CGFloat(fontSize - 4)))
-                    .foregroundStyle(.quaternary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .allowsTightening(true)
-                    .opacity(isWindowKey ? 1 : 0.4)
+                if containerWidth >= 340 {
+                    Text(shortcutHint)
+                        .font(.popup(name: fontName, size: CGFloat(fontSize - 4)))
+                        .foregroundStyle(.quaternary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.75)
+                        .allowsTightening(true)
+                        .layoutPriority(-1)
+                        .opacity(isWindowKey ? 1 : 0.4)
+                }
+
+                InlineCopyButton(
+                    variant: .borderedMini,
+                    helpText: String(localized: "复制原文"),
+                    isDisabled: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    identifier: SourceInputViewIdentifier.copyButton,
+                    toastMessage: String(localized: "已复制原文"),
+                    onShowCopyToast: onShowCopyToast,
+                    action: {
+                        if let onCopy {
+                            onCopy()
+                            return true
+                        }
+                        return InlineCopyPasteboard.copy(text) != nil
+                    }
+                )
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: SwapLanguagesShortcut.didChangeNotification)) { _ in
@@ -128,7 +156,8 @@ struct SourceInputView: View {
     private func sourceInputHeight(forEditorHeight editorHeight: CGFloat) -> CGFloat {
         let hintSize = max(CGFloat(fontSize - 4), 8)
         let hintHeight = NSFont.popup(name: fontName, size: hintSize).lineHeight
-        return ceil(editorHeight + hintHeight + 8)
+        let footerHeight = max(hintHeight, 18)
+        return ceil(editorHeight + footerHeight + 8)
     }
 }
 
@@ -159,6 +188,7 @@ private struct SourceTextEditor: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.contentView.drawsBackground = false
+        ThinOverlayScroller.configure(scrollView)
 
         let contentSize = scrollView.contentSize
         let textView = SubmitAwareTextView(frame: NSRect(origin: .zero, size: contentSize))

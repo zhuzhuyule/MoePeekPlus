@@ -1,6 +1,10 @@
 import Defaults
 import SwiftUI
 
+enum ExplainResultViewIdentifier {
+    static let copyButton = "ExplainResultCopyButton"
+}
+
 /// Single white streaming Markdown card for the `解释` (Explain) slot.
 /// Intentionally omits any follow-up input box (per PRD P1-2).
 struct ExplainResultView: View {
@@ -61,17 +65,6 @@ struct ExplainResultView: View {
                         .buttonStyle(.plain)
                         .help(String(localized: "重新生成解释"))
                         .background { InteractiveMarker() }
-
-                        if coordinator.explainState.copyableText != nil {
-                            Button(action: onCopy) {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(LightThemeTokens.textSecondary)
-                            }
-                            .buttonStyle(.plain)
-                            .help(String(localized: "复制解释 (⌘C)"))
-                            .background { InteractiveMarker() }
-                        }
                     }
                 }
                 .padding(.horizontal, 10)
@@ -113,12 +106,27 @@ struct ExplainResultView: View {
                         .padding(.vertical, 8)
 
                     case let .streaming(partial), let .completed(partial):
-                        MarkdownResultView(
-                            text: partial,
-                            font: .popup(name: fontName, size: CGFloat(fontSize))
-                        )
-                        .foregroundStyle(LightThemeTokens.textPrimary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 0) {
+                            MarkdownResultView(
+                                text: partial,
+                                font: .popup(name: fontName, size: CGFloat(fontSize))
+                            )
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if coordinator.explainState.copyableText != nil, !coordinator.explainState.isStreaming {
+                                HStack {
+                                    Spacer()
+                                    InlineCopyButton(
+                                        variant: .borderedMini,
+                                        helpText: String(localized: "复制解释 (⌘C)"),
+                                        identifier: ExplainResultViewIdentifier.copyButton,
+                                        action: onCopy
+                                    )
+                                }
+                                .padding(.top, 4)
+                            }
+                        }
 
                     case let .error(message):
                         VStack(alignment: .leading, spacing: 8) {
@@ -153,7 +161,9 @@ struct ExplainResultView: View {
             }
             .lightCardSurface(cornerRadius: 8)
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.top, 8)
+            .padding(.bottom, PopupPanelMetrics.resizeGripHitSize)
+            .refinedPopupScrollbar(bottomInset: PopupPanelMetrics.resizeGripHitSize)
             .background {
                 GeometryReader { geometry in
                     Color.clear

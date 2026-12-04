@@ -2,6 +2,13 @@ import AppKit
 import Defaults
 import SwiftUI
 
+enum AskResultViewIdentifier {
+    static let summaryCopyButton = "AskSummaryCopyButton"
+    static func turnCopyButton(id: UUID) -> String {
+        "AskTurnCopyButton-\(id.uuidString)"
+    }
+}
+
 /// Ephemeral Ask slot view:
 /// - Screenshot mode top segmented switcher: `[文本 · OCR→LLM | 👁 VLM 直识原图]` + `36×26pt` thumbnail
 /// - Non-vision 3-way fallback guard card (0 network calls)
@@ -11,6 +18,8 @@ struct AskResultView: View {
     let coordinator: TranslationCoordinator
     let onCopy: () -> Void
     let onOpenSettings: () -> Void
+    var onShowCopyToast: ((String) -> Void)? = nil
+    var onCopyText: ((String) -> Bool)? = nil
 
     @State private var followUpText: String = ""
     @Default(.popupFontSize) private var fontSize
@@ -46,6 +55,7 @@ struct AskResultView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
+                    .refinedPopupScrollbar(bottomInset: 4)
                     .background {
                         GeometryReader { geometry in
                             Color.clear
@@ -263,17 +273,6 @@ struct AskResultView: View {
                     .buttonStyle(.plain)
                     .help(String(localized: "重新生成摘要"))
                     .background { InteractiveMarker() }
-
-                    if coordinator.askSummaryState.copyableText != nil {
-                        Button(action: onCopy) {
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 11))
-                                .foregroundStyle(LightThemeTokens.textSecondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(String(localized: "复制回答 (⌘C)"))
-                        .background { InteractiveMarker() }
-                    }
                 }
             }
             .padding(.horizontal, 10)
@@ -311,12 +310,31 @@ struct AskResultView: View {
                     .padding(.vertical, 6)
 
                 case let .streaming(partial), let .completed(partial):
-                    MarkdownResultView(
-                        text: partial,
-                        font: .popup(name: fontName, size: CGFloat(fontSize))
-                    )
-                    .foregroundStyle(LightThemeTokens.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 0) {
+                        MarkdownResultView(
+                            text: partial,
+                            font: .popup(name: fontName, size: CGFloat(fontSize))
+                        )
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if let summaryText = coordinator.askSummaryState.copyableText,
+                           !coordinator.askSummaryState.isStreaming
+                        {
+                            HStack {
+                                Spacer()
+                                InlineCopyButton(
+                                    variant: .borderedMini,
+                                    helpText: String(localized: "复制摘要"),
+                                    identifier: AskResultViewIdentifier.summaryCopyButton,
+                                    toastMessage: String(localized: "已复制摘要"),
+                                    onShowCopyToast: onShowCopyToast,
+                                    action: { copyRegionText(summaryText) }
+                                )
+                            }
+                            .padding(.top, 4)
+                        }
+                    }
 
                 case let .error(message):
                     VStack(alignment: .leading, spacing: 6) {
@@ -438,12 +456,29 @@ struct AskResultView: View {
                 }
 
             case let .streaming(partial), let .completed(partial):
-                MarkdownResultView(
-                    text: partial,
-                    font: .popup(name: fontName, size: CGFloat(fontSize))
-                )
-                .foregroundStyle(LightThemeTokens.textPrimary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 0) {
+                    MarkdownResultView(
+                        text: partial,
+                        font: .popup(name: fontName, size: CGFloat(fontSize))
+                    )
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let answerText = turn.answer.copyableText, !turn.answer.isStreaming {
+                        HStack {
+                            Spacer()
+                            InlineCopyButton(
+                                variant: .borderedMini,
+                                helpText: String(localized: "复制回答"),
+                                identifier: AskResultViewIdentifier.turnCopyButton(id: turn.id),
+                                toastMessage: String(localized: "已复制回答"),
+                                onShowCopyToast: onShowCopyToast,
+                                action: { copyRegionText(answerText) }
+                            )
+                        }
+                        .padding(.top, 4)
+                    }
+                }
 
             case let .error(message):
                 Text(message)
@@ -524,6 +559,13 @@ struct AskResultView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 36)
+    }
+
+    private func copyRegionText(_ text: String) -> Bool {
+        if let onCopyText {
+            return onCopyText(text)
+        }
+        return InlineCopyPasteboard.copy(text) != nil
     }
 
     private func submitFollowUp() {

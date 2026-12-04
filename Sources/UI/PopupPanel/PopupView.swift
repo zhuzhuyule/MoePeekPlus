@@ -39,7 +39,8 @@ struct PopupView: View {
     private var inputSixLineHeight: CGFloat {
         let editorLineHeight = NSFont.popup(name: fontName, size: CGFloat(fontSize)).lineHeight
         let hintLineHeight = NSFont.popup(name: fontName, size: max(CGFloat(fontSize - 4), 8)).lineHeight
-        return ceil(editorLineHeight * 6 + hintLineHeight + 8)
+        let footerHeight = max(hintLineHeight, 18)
+        return ceil(editorLineHeight * 6 + footerHeight + 8)
     }
 
     private var maxInputHeight: CGFloat {
@@ -47,32 +48,6 @@ struct PopupView: View {
         let containerHeight = resultLayout.containerHeight ?? CGFloat(Defaults[.popupDefaultHeight])
         let availableHeight = max(containerHeight - 150, inputMinHeight)
         return max(inputMinHeight, min(inputSixLineHeight, availableHeight))
-    }
-
-    private var quickCopyTitle: String {
-        if coordinator.activeAction == .pureOCR,
-           !coordinator.pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return String(localized: "复制选区")
-        }
-        return String(localized: "复制")
-    }
-
-    private var canQuickCopy: Bool {
-        switch coordinator.activeAction {
-        case .translate:
-            return coordinator.activeSlots.contains { slot in
-                if case .completed = coordinator.providerStates[slot.id] { return true }
-                if case .streaming = coordinator.providerStates[slot.id] { return true }
-                return false
-            }
-        case .explain:
-            return coordinator.explainState.copyableText != nil
-        case .ask:
-            return coordinator.askTurns.contains(where: { $0.answer.copyableText != nil })
-                || coordinator.askSummaryState.copyableText != nil
-        case .pureOCR:
-            return !coordinator.pureOCRDisplayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
     }
 
     var body: some View {
@@ -551,7 +526,9 @@ struct PopupView: View {
                     }
                 }
                 .padding(.horizontal, contentHorizontalPadding)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, PopupPanelMetrics.resizeGripHitSize)
+                .refinedPopupScrollbar(bottomInset: PopupPanelMetrics.resizeGripHitSize)
                 .background(
                     GeometryReader { geo in
                         Color.clear.preference(
@@ -610,7 +587,9 @@ struct PopupView: View {
                     }
                 }
                 .padding(.horizontal, contentHorizontalPadding)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, PopupPanelMetrics.resizeGripHitSize)
+                .refinedPopupScrollbar(bottomInset: PopupPanelMetrics.resizeGripHitSize)
                 .background(
                     GeometryReader { geo in
                         Color.clear.preference(
@@ -728,8 +707,6 @@ struct PopupView: View {
             ActionSlotBarView(
                 activeSlot: coordinator.activeAction,
                 isPinned: coordinator.isPinned,
-                canCopy: canQuickCopy,
-                copyButtonTitle: quickCopyTitle,
                 containerWidth: containerWidth,
                 toolbarConfig: popupToolbarConfig,
                 selectedExplainLensIDs: coordinator.selectedExplainLensIDs,
@@ -743,11 +720,6 @@ struct PopupView: View {
                 },
                 onTriggerOCRAction: { ocrAction in
                     coordinator.triggerOCRSpecialAction(ocrAction)
-                },
-                onQuickCopy: {
-                    if coordinator.copyActiveResult(preferSelection: true, cleanLineBreaks: false) != nil {
-                        onShowCopyToast?(String(localized: "已复制"))
-                    }
                 },
                 onRecaptureOCR: {
                     performRecaptureOCR()
@@ -951,9 +923,11 @@ struct PopupView: View {
                 onSwapLanguages: {
                     swapLanguages()
                 },
+                onShowCopyToast: onShowCopyToast,
                 onContentHeightChange: { preferredHeight in
                     expandInputHeightIfNeeded(for: preferredHeight)
                 },
+                containerWidth: containerWidth,
                 attachments: coordinator.sourceAttachments
             )
             .frame(height: inputHeight)
@@ -1087,7 +1061,9 @@ struct PopupView: View {
                 }
             }
             .padding(.horizontal, contentHorizontalPadding)
-            .padding(.vertical, 6)
+            .padding(.top, 6)
+            .padding(.bottom, PopupPanelMetrics.resizeGripHitSize)
+            .refinedPopupScrollbar(bottomInset: PopupPanelMetrics.resizeGripHitSize)
             .background {
                 GeometryReader { geometry in
                     Color.clear
@@ -1153,7 +1129,8 @@ struct PopupView: View {
             },
             onOpenSettings: {
                 onOpenSettings?()
-            }
+            },
+            onShowCopyToast: onShowCopyToast
         )
     }
 
@@ -1181,26 +1158,10 @@ struct PopupView: View {
     }
 
     private var compactSourceStrip: some View {
-        HStack(spacing: 6) {
-            Text(coordinator.sourceText)
-                .font(.system(size: 11.5))
-                .foregroundStyle(LightThemeTokens.textSecondary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button {
-                coordinator.toggleSourceCollapsed()
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(LightThemeTokens.textTertiary)
-            }
-            .buttonStyle(.plain)
-            .help(String(localized: "折叠原文 (⌘E)"))
-            .background { InteractiveMarker() }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        PopupCompactSourceStrip(
+            coordinator: coordinator,
+            onShowCopyToast: onShowCopyToast
+        )
     }
 
     // MARK: - Helpers
@@ -1507,16 +1468,37 @@ private final class PopupLayoutBox {
     }
 }
 
-private struct PopupCompactSourceStrip: View {
+enum PopupCompactSourceStripIdentifier {
+    static let copyButton = "CompactSourceStripCopyButton"
+}
+
+struct PopupCompactSourceStrip: View {
     let coordinator: TranslationCoordinator
+    var onShowCopyToast: ((String) -> Void)? = nil
+    var onCopy: (() -> Bool)? = nil
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .bottom, spacing: 6) {
             Text(coordinator.sourceText)
                 .font(.system(size: 11.5))
                 .foregroundStyle(LightThemeTokens.textSecondary)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            InlineCopyButton(
+                variant: .compactIcon,
+                helpText: String(localized: "复制原文"),
+                isDisabled: coordinator.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                identifier: PopupCompactSourceStripIdentifier.copyButton,
+                toastMessage: String(localized: "已复制原文"),
+                onShowCopyToast: onShowCopyToast,
+                action: {
+                    if let onCopy {
+                        return onCopy()
+                    }
+                    return InlineCopyPasteboard.copy(coordinator.sourceText) != nil
+                }
+            )
 
             Button {
                 coordinator.toggleSourceCollapsed()
@@ -1524,6 +1506,8 @@ private struct PopupCompactSourceStrip: View {
                 Image(systemName: "chevron.up")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(LightThemeTokens.textTertiary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
@@ -1560,7 +1544,8 @@ private struct TranslateSlotHostView: View {
     private var inputSixLineHeight: CGFloat {
         let editorLineHeight = NSFont.popup(name: fontName, size: CGFloat(fontSize)).lineHeight
         let hintLineHeight = NSFont.popup(name: fontName, size: max(CGFloat(fontSize - 4), 8)).lineHeight
-        return ceil(editorLineHeight * 6 + hintLineHeight + 8)
+        let footerHeight = max(hintLineHeight, 18)
+        return ceil(editorLineHeight * 6 + footerHeight + 8)
     }
 
     private var maxInputHeight: CGFloat {
@@ -1584,9 +1569,11 @@ private struct TranslateSlotHostView: View {
                     onSwapLanguages: {
                         swapLanguages()
                     },
+                    onShowCopyToast: onShowCopyToast,
                     onContentHeightChange: { preferredHeight in
                         expandInputHeightIfNeeded(for: preferredHeight)
                     },
+                    containerWidth: layoutBox.containerWidth > 0 ? layoutBox.containerWidth : CGFloat(Defaults[.popupDefaultWidth]),
                     attachments: coordinator.sourceAttachments
                 )
                 .frame(height: inputHeight)
@@ -1718,7 +1705,9 @@ private struct TranslateSlotHostView: View {
                     }
                 }
                 .padding(.horizontal, contentHorizontalPadding)
-                .padding(.vertical, 6)
+                .padding(.top, 6)
+                .padding(.bottom, PopupPanelMetrics.resizeGripHitSize)
+                .refinedPopupScrollbar(bottomInset: PopupPanelMetrics.resizeGripHitSize)
                 .background {
                     GeometryReader { geometry in
                         Color.clear
@@ -1831,7 +1820,10 @@ private struct ExplainSlotHostView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !coordinator.isSourceCollapsed, !coordinator.sourceText.isEmpty {
-                PopupCompactSourceStrip(coordinator: coordinator)
+                PopupCompactSourceStrip(
+                    coordinator: coordinator,
+                    onShowCopyToast: onShowCopyToast
+                )
                 Divider()
                     .padding(.horizontal, 12)
             }
@@ -1876,7 +1868,10 @@ private struct AskSlotHostView: View {
                coordinator.askInputMode == .ocrToLLM,
                !coordinator.sourceText.isEmpty
             {
-                PopupCompactSourceStrip(coordinator: coordinator)
+                PopupCompactSourceStrip(
+                    coordinator: coordinator,
+                    onShowCopyToast: onShowCopyToast
+                )
                 Divider()
                     .padding(.horizontal, 12)
             }
@@ -1890,7 +1885,8 @@ private struct AskSlotHostView: View {
                 },
                 onOpenSettings: {
                     onOpenSettings?()
-                }
+                },
+                onShowCopyToast: onShowCopyToast
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
