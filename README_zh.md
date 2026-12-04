@@ -94,7 +94,7 @@ MoePeekPlus 基于开源项目 [cosZone/MoePeek](https://github.com/cosZone/MoeP
 
 MoePeekPlus 客户端永久开源免费，无功能付费墙。如果你愿意自愿赞助支持持续维护与新系统适配：
 
-- **GitHub Sponsors**：https://github.com/sponsors/zhuzhuyule
+- **赞助支持页**：https://support.ause.cc/?product=moepeekplus
 - **客户端内入口**：打开 App `设置 → 关于与支持 → 自愿打赏 / 赞助`
 
 感谢你的支持与陪伴！

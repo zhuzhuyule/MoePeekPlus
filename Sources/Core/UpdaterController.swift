@@ -29,7 +29,7 @@ enum GitHubReleaseUpdateChecker {
     static let releasesURL = URL(string: "https://github.com/zhuzhuyule/MoePeekPlus/releases")!
     static let issuesURL = URL(string: "https://github.com/zhuzhuyule/MoePeekPlus/issues")!
     static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/zhuzhuyule/MoePeekPlus/releases/latest")!
-    static let sponsorURL = URL(string: "https://github.com/sponsors/zhuzhuyule")!
+    static let sponsorURL = URL(string: "https://support.ause.cc/?product=moepeekplus")!
     static let upstreamRepositoryURL = URL(string: "https://github.com/cosZone/MoePeek")!
 
     enum CheckResult: Equatable, Sendable {

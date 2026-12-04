@@ -910,6 +910,9 @@ struct Phase25DynamicCapsuleTests {
     }
 
     @Test @MainActor func githubUpdateCheckerAndOfficialConfigProvisionerSecurityAndRollback() async throws {
+        // 0. Sponsor URL points to unified support hub
+        #expect(GitHubReleaseUpdateChecker.sponsorURL.absoluteString == "https://support.ause.cc/?product=moepeekplus")
+
         // 1. SemVer comparison in GitHubReleaseUpdateChecker
         #expect(GitHubReleaseUpdateChecker.isVersion("v1.0.1", newerThan: "1.0.0") == true)
         #expect(GitHubReleaseUpdateChecker.isVersion("v2.0.0", newerThan: "1.9.9") == true)

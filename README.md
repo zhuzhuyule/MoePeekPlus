@@ -94,7 +94,7 @@ If MoePeekPlus saves you time every day, giving this repository a **⭐ Star** o
 
 MoePeekPlus will always stay free and open-source with zero feature paywalls. If you'd like to voluntarily support ongoing maintenance and macOS compatibility updates:
 
-- **GitHub Sponsors**: https://github.com/sponsors/zhuzhuyule
+- **Support Page**: https://support.ause.cc/?product=moepeekplus
 - **In-App Support Entry**: `Settings → About → Voluntary Sponsorship`
 
 Thank you for using MoePeekPlus!
