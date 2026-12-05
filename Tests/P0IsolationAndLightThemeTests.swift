@@ -96,9 +96,17 @@ struct P0IsolationAndLightThemeTests {
         let updater = UpdaterController(startUpdater: false, userDefaults: defaults)
         #expect(updater.automaticallyChecksForUpdates == true)
         #expect(updater.updateCheckFrequency == .weekly)
-        #expect(AboutSettingsView.checkForUpdatesButtonTitle == "检查更新")
-        #expect(AboutSettingsView.automaticChecksToggleTitle == "自动检查更新")
-        #expect(AboutSettingsView.updateFrequencyLabelTitle == "检查频率")
+        // 区域设置无关断言：期望值与 UI 同源（同一 catalog key 经同一 String(localized:) 解析），
+        // 并保留 zh/en 双语语义标记约束，防止接线漂移（en_US CI 与 zh_CN 本机均稳定）。
+        #expect(AboutSettingsView.checkForUpdatesButtonTitle == String(localized: "检查更新"))
+        #expect(AboutSettingsView.checkForUpdatesButtonTitle.contains("更新")
+            || AboutSettingsView.checkForUpdatesButtonTitle.localizedCaseInsensitiveContains("update"))
+        #expect(AboutSettingsView.automaticChecksToggleTitle == String(localized: "自动检查更新"))
+        #expect(AboutSettingsView.automaticChecksToggleTitle.contains("自动")
+            || AboutSettingsView.automaticChecksToggleTitle.localizedCaseInsensitiveContains("automatically"))
+        #expect(AboutSettingsView.updateFrequencyLabelTitle == String(localized: "检查频率"))
+        #expect(AboutSettingsView.updateFrequencyLabelTitle.contains("频率")
+            || AboutSettingsView.updateFrequencyLabelTitle.localizedCaseInsensitiveContains("frequenc"))
         #expect(AboutSettingsView.secondaryReleaseNotesTitle.contains("Releases"))
         #expect(AboutSettingsView.releasesPageURL == GitHubReleaseUpdateChecker.releasesURL)
 
@@ -110,10 +118,13 @@ struct P0IsolationAndLightThemeTests {
         updater.automaticallyChecksForUpdates = true
         #expect(AboutSettingsView.isFrequencyPickerDisabled(updaterController: updater) == false)
 
-        // Dynamic description reflects selected cadence
-        #expect(AboutSettingsView.automaticUpdateDescription(for: .hourly).contains("每小时"))
-        #expect(AboutSettingsView.automaticUpdateDescription(for: .daily).contains("每天"))
-        #expect(AboutSettingsView.automaticUpdateDescription(for: .weekly).contains("每周"))
+        // Dynamic description reflects selected cadence (zh/en marker, locale-independent)
+        let hourlyDescription = AboutSettingsView.automaticUpdateDescription(for: .hourly)
+        let dailyDescription = AboutSettingsView.automaticUpdateDescription(for: .daily)
+        let weeklyDescription = AboutSettingsView.automaticUpdateDescription(for: .weekly)
+        #expect(hourlyDescription.contains("每小时") || hourlyDescription.localizedCaseInsensitiveContains("hourly"))
+        #expect(dailyDescription.contains("每天") || dailyDescription.localizedCaseInsensitiveContains("daily"))
+        #expect(weeklyDescription.contains("每周") || weeklyDescription.localizedCaseInsensitiveContains("weekly"))
 
         for state in [true, false] {
             updater.automaticallyChecksForUpdates = state
