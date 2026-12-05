@@ -263,7 +263,7 @@ struct ACPClientIdentity: Codable, Equatable, Sendable {
     static var moePeekPlus: ACPClientIdentity {
         let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
             .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-            ?? "0.21.0"
+            ?? "0.21.1"
         return ACPClientIdentity(
             name: AppIdentity.displayName,
             version: version,
