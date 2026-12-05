@@ -206,6 +206,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onOpenHistory: { [weak self] in
                     self?.historyController.showWindow()
                 },
+                onOpenAbout: { [weak self] in
+                    self?.settingsController.showWindow(selecting: .about)
+                },
                 onOpenSettings: { [weak self] in
                     self?.settingsController.showWindow()
                 },
@@ -230,9 +233,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 
-        // App menu (⌘, Settings, ⌘Q Quit)
+        // App menu (About, ⌘, Settings, ⌘Q Quit)
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: AppIdentity.displayName)
+        let aboutItem = NSMenuItem(
+            title: String(localized: "关于 MoePeekPlus"),
+            action: #selector(openAboutFromMainMenu),
+            keyEquivalent: ""
+        )
+        aboutItem.target = self
+        appMenu.addItem(aboutItem)
+        appMenu.addItem(.separator())
+
         let settingsItem = NSMenuItem(
             title: String(localized: "偏好设置…"),
             action: #selector(openSettingsFromMainMenu),
@@ -265,6 +277,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(editMenuItem)
 
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func openAboutFromMainMenu() {
+        settingsController.showWindow(selecting: .about)
     }
 
     @objc private func openSettingsFromMainMenu() {

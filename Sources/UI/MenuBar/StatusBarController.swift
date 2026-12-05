@@ -3,7 +3,7 @@ import Defaults
 import KeyboardShortcuts
 
 /// Pure, testable descriptor for the native `NSStatusItem` left-click menu structure
-/// (strictly 3 groups, ≤ 8 top-level clickable items, shortcut hints, and 6pt clipboard status dot).
+/// (strictly 3 groups, 9 top-level clickable items, shortcut hints, and 6pt clipboard status dot).
 enum StatusBarMenuSpec {
     static let dotDiameter: CGFloat = 6
     static let dotOffHex = "#94A3B8"
@@ -97,7 +97,7 @@ enum StatusBarMenuSpec {
 }
 
 /// Native macOS `NSStatusItem` controller replacing SwiftUI `MenuBarExtra`.
-/// - Left-click opens a strictly 3-group, 8-item (≤ 8) Aqua light menu with shortcut hints and
+/// - Left-click opens a strictly 3-group, 9-item Aqua light menu with shortcut hints and
 ///   a 6pt clipboard-monitor status dot (`#94A3B8` off / `#059669` on).
 /// - Right-click dispatches immediately with zero menu flash to `openSettings` (default) or `openLookup`.
 /// - Automatically syncs custom menu bar icon preferences (`menuBarIconStyle` / `menuBarCustomIcon*`).
@@ -110,6 +110,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         var onTranslateClipboardOnce: @MainActor () -> Void
         var onToggleClipboardMonitor: @MainActor () -> Void
         var onOpenHistory: @MainActor () -> Void
+        var onOpenAbout: @MainActor () -> Void = {}
         var onOpenSettings: @MainActor () -> Void
         var onQuit: @MainActor () -> Void
     }
@@ -349,7 +350,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    // MARK: - Left-Click Menu Construction (3 Groups, 8 Top-Level Items ≤ 8)
+    // MARK: - Left-Click Menu Construction (3 Groups, 9 Top-Level Items)
 
     func buildMenu() -> NSMenu {
         let menu = NSMenu(title: AppIdentity.displayName)
@@ -414,7 +415,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // Divider 2
         menu.addItem(.separator())
 
-        // Group 3: 系统区 (2 items)
+        // Group 3: 系统区 (3 items)
+        let aboutItem = NSMenuItem(
+            title: String(localized: "关于 MoePeekPlus"),
+            action: #selector(triggerOpenAbout),
+            keyEquivalent: ""
+        )
+        aboutItem.target = self
+        aboutItem.isEnabled = true
+        menu.addItem(aboutItem)
+
         let settingsItem = NSMenuItem(
             title: String(localized: "偏好设置…"),
             action: #selector(triggerOpenSettings),
@@ -465,6 +475,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func triggerTranslateClipboardOnce() { actions.onTranslateClipboardOnce() }
     @objc private func triggerToggleClipboardMonitor() { actions.onToggleClipboardMonitor() }
     @objc private func triggerOpenHistory() { actions.onOpenHistory() }
+    @objc private func triggerOpenAbout() { actions.onOpenAbout() }
     @objc private func triggerOpenSettings() { actions.onOpenSettings() }
     @objc private func triggerQuit() { actions.onQuit() }
 }

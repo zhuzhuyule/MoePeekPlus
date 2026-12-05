@@ -3,6 +3,17 @@ import Defaults
 import SwiftUI
 
 struct AboutSettingsView: View {
+    enum SectionID: String, CaseIterable, Equatable, Sendable {
+        case brandAndUpdate
+        case officialConfig
+        case openSourceCommunity
+        case voluntarySponsor
+        case originAndLicense
+    }
+
+    static let sectionOrder: [SectionID] = SectionID.allCases
+    static let sponsorURL: URL = GitHubReleaseUpdateChecker.sponsorURL
+
     let updaterController: UpdaterController?
     let registry: TranslationProviderRegistry?
 
@@ -41,7 +52,8 @@ struct AboutSettingsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 brandAndUpdateCard
                 officialConfigCard
-                openSourceSupportCard
+                openSourceCommunityCard
+                voluntarySponsorCard
                 originAndLicenseCard
             }
             .padding(20)
@@ -306,15 +318,15 @@ struct AboutSettingsView: View {
         }
     }
 
-    // MARK: - 3. Open Source & Voluntary Sponsorship
+    // MARK: - 3. Open Source Community
 
-    private var openSourceSupportCard: some View {
+    private var openSourceCommunityCard: some View {
         SettingsLightCard(spacing: 10, padding: 16, cornerRadius: 10) {
-            Text(String(localized: "开源社区与自愿支持"))
+            Text(String(localized: "开源社区"))
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(LightThemeTokens.textPrimary)
 
-            Text(String(localized: "MoePeekPlus 客户端永久开源免费、无功能付费墙、无弹窗打扰。如果你喜欢这款工具，欢迎点个 Star、反馈建议或自愿赞助支持持续维护。"))
+            Text(String(localized: "MoePeekPlus 客户端永久开源免费、无功能付费墙、无弹窗打扰。如果你喜欢这款工具，欢迎前往 GitHub 点个 Star 或反馈使用建议。"))
                 .font(.system(size: 12))
                 .foregroundStyle(LightThemeTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -337,9 +349,32 @@ struct AboutSettingsView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+            }
+        }
+    }
 
+    // MARK: - 4. Voluntary Sponsorship (Standalone Section)
+
+    private var voluntarySponsorCard: some View {
+        SettingsLightCard(spacing: 10, padding: 16, cornerRadius: 10) {
+            HStack {
+                Text(String(localized: "支持开发 / 自愿打赏"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+                Spacer()
+                Text(String(localized: "完全自愿"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textTertiary)
+            }
+
+            Text(String(localized: "如果 MoePeekPlus 提升了你的日常效率，欢迎自愿请作者喝杯咖啡支持持续维护；不打赏也可完整使用全部功能。"))
+                .font(.system(size: 12))
+                .foregroundStyle(LightThemeTokens.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
                 Button {
-                    NSWorkspace.shared.open(GitHubReleaseUpdateChecker.sponsorURL)
+                    NSWorkspace.shared.open(Self.sponsorURL)
                 } label: {
                     Label(String(localized: "自愿打赏 / 赞助"), systemImage: "heart")
                         .font(.system(size: 12, weight: .medium))
@@ -350,7 +385,7 @@ struct AboutSettingsView: View {
         }
     }
 
-    // MARK: - 4. Origin & AGPL-3.0 Compliance
+    // MARK: - 5. Origin & AGPL-3.0 Compliance
 
     private var originAndLicenseCard: some View {
         SettingsLightCard(spacing: 6, padding: 16, cornerRadius: 10) {

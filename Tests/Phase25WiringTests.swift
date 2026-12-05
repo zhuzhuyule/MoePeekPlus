@@ -1161,9 +1161,10 @@ struct Phase25LookupTests {
 @Suite("Phase 2.5 StatusBarController & AppDelegate URL Routing", .serialized)
 @MainActor
 struct Phase25StatusBarAndURLRoutingTests {
-    @Test func statusBarMenuHasStrictly3GroupsAndAtMost8TopLevelItemsWithLightAppearanceAndStatusDot() {
+    @Test func statusBarMenuHasStrictly3GroupsWithAboutItemLightAppearanceAndStatusDot() {
         var monitorEnabled = false
         var silentOCRTriggered = 0
+        var aboutTriggered = 0
         let controller = StatusBarController(
             installStatusItem: false,
             isClipboardMonitorEnabled: { monitorEnabled },
@@ -1175,6 +1176,7 @@ struct Phase25StatusBarAndURLRoutingTests {
                 onTranslateClipboardOnce: {},
                 onToggleClipboardMonitor: { monitorEnabled.toggle() },
                 onOpenHistory: {},
+                onOpenAbout: { aboutTriggered += 1 },
                 onOpenSettings: {},
                 onQuit: {}
             )
@@ -1185,10 +1187,9 @@ struct Phase25StatusBarAndURLRoutingTests {
 
         let separators = offMenu.items.filter(\.isSeparatorItem)
         let clickable = offMenu.items.filter { !$0.isSeparatorItem }
-        // 2 separators => strictly 3 groups; 8 top-level items <= 8 (AC-2.1)
+        // 2 separators => strictly 3 groups; 9 top-level items (including "关于 MoePeekPlus")
         #expect(separators.count == 2)
-        #expect(clickable.count == 8)
-        #expect(clickable.count <= 8)
+        #expect(clickable.count == 9)
 
         // Group 1 item 2 is "静默 OCR" wired to onSilentOCR()
         let silentOCRItem = clickable[1]
@@ -1199,9 +1200,9 @@ struct Phase25StatusBarAndURLRoutingTests {
         }
         #expect(silentOCRTriggered == 1)
 
-        // Ensure "引导设置" and "检查更新" remain excluded from the menu bar
+        // Ensure "引导设置", "检查更新", and any sponsorship/donation item remain excluded from the menu bar
         let allTitles = clickable.map(\.title)
-        #expect(!allTitles.contains(where: { $0.contains("引导设置") || $0.contains("检查更新") }))
+        #expect(!allTitles.contains(where: { $0.contains("引导设置") || $0.contains("检查更新") || $0.contains("打赏") || $0.contains("赞助") }))
 
         // Verify dot color metadata & state when OFF (#94A3B8)
         let monitorItemOff = clickable[4]
@@ -1209,11 +1210,19 @@ struct Phase25StatusBarAndURLRoutingTests {
         #expect(monitorItemOff.state == .off)
         #expect(monitorItemOff.image != nil)
 
-        // Verify Preferences (⌘,) and Quit (⌘Q)
-        #expect(clickable[6].keyEquivalent == ",")
-        #expect(clickable[6].keyEquivalentModifierMask.contains(.command))
-        #expect(clickable[7].keyEquivalent == "q")
+        // Group 3: "关于 MoePeekPlus", "偏好设置…" (⌘,), "退出 MoePeekPlus" (⌘Q)
+        let aboutItem = clickable[6]
+        #expect(aboutItem.title == String(localized: "关于 MoePeekPlus"))
+        #expect(aboutItem.action != nil)
+        if let action = aboutItem.action, let target = aboutItem.target as? NSObject {
+            target.perform(action)
+        }
+        #expect(aboutTriggered == 1)
+
+        #expect(clickable[7].keyEquivalent == ",")
         #expect(clickable[7].keyEquivalentModifierMask.contains(.command))
+        #expect(clickable[8].keyEquivalent == "q")
+        #expect(clickable[8].keyEquivalentModifierMask.contains(.command))
 
         // Toggle ON -> dot switches to #059669
         monitorEnabled = true
@@ -1221,6 +1230,41 @@ struct Phase25StatusBarAndURLRoutingTests {
         let monitorItemOn = onMenu.items.filter { !$0.isSeparatorItem }[4]
         #expect(monitorItemOn.representedObject as? String == "#059669")
         #expect(monitorItemOn.state == .on)
+    }
+
+    @Test func settingsWindowControllerShowWindowSelectingAboutUpdatesTabOffscreen() {
+        let savedTab = Defaults[.selectedSettingsTab]
+        defer { Defaults[.selectedSettingsTab] = savedTab }
+
+        Defaults[.selectedSettingsTab] = .general
+        let ttsRegistry = TTSProviderRegistry.builtIn()
+        let controller = SettingsWindowController(
+            registry: TranslationProviderRegistry(providers: []),
+            ttsRegistry: ttsRegistry,
+            ttsCoordinator: TTSCoordinator(registry: ttsRegistry),
+            updaterController: nil,
+            suppressWindowOrdering: true
+        )
+        controller.showWindow(selecting: .about)
+        #expect(Defaults[.selectedSettingsTab] == .about)
+    }
+
+    @Test func aboutSettingsViewSeparatesOpenSourceAndSponsorSectionsAndRendersOffscreen() {
+        #expect(AboutSettingsView.sectionOrder == [
+            .brandAndUpdate,
+            .officialConfig,
+            .openSourceCommunity,
+            .voluntarySponsor,
+            .originAndLicense,
+        ])
+        #expect(AboutSettingsView.sponsorURL == GitHubReleaseUpdateChecker.sponsorURL)
+        #expect(AboutSettingsView.sponsorURL.absoluteString == "https://support.ause.cc/?product=moepeekplus")
+
+        let hosting = NSHostingView(rootView: AboutSettingsView(updaterController: nil, registry: nil))
+        hosting.frame = NSRect(x: 0, y: 0, width: 720, height: 640)
+        hosting.layoutSubtreeIfNeeded()
+        #expect(hosting.fittingSize.width > 0)
+        #expect(hosting.fittingSize.height > 0)
     }
 
     @Test func statusBarRightClickDispatchesImmediatelyAccordingToPreference() {

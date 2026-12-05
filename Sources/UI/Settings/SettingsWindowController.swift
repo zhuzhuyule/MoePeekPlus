@@ -12,17 +12,25 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let ttsRegistry: TTSProviderRegistry
     private let ttsCoordinator: TTSCoordinator
     private let updaterController: UpdaterController?
+    private let suppressWindowOrdering: Bool
 
     init(
         registry: TranslationProviderRegistry,
         ttsRegistry: TTSProviderRegistry,
         ttsCoordinator: TTSCoordinator,
-        updaterController: UpdaterController?
+        updaterController: UpdaterController?,
+        suppressWindowOrdering: Bool = false
     ) {
         self.registry = registry
         self.ttsRegistry = ttsRegistry
         self.ttsCoordinator = ttsCoordinator
         self.updaterController = updaterController
+        self.suppressWindowOrdering = suppressWindowOrdering
+    }
+
+    func showWindow(selecting tab: SettingsTab) {
+        Defaults[.selectedSettingsTab] = tab
+        showWindow()
     }
 
     func showWindow() {
@@ -31,8 +39,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 window.deminiaturize(nil)
             }
             if window.isVisible {
-                NSApp.activate(ignoringOtherApps: true)
-                window.makeKeyAndOrderFront(nil)
+                if !suppressWindowOrdering {
+                    NSApp.activate(ignoringOtherApps: true)
+                    window.makeKeyAndOrderFront(nil)
+                }
                 return
             }
         }
@@ -89,8 +99,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.delegate = self
         self.window = window
 
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        if !suppressWindowOrdering {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     // MARK: - Helpers
