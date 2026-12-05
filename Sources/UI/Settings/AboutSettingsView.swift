@@ -81,10 +81,6 @@ struct AboutSettingsView: View {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
     }
 
-    private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -148,7 +144,7 @@ struct AboutSettingsView: View {
                             .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(LightThemeTokens.textPrimary)
 
-                        Text("v\(appVersion) (\(buildNumber))")
+                        Text("v\(appVersion)")
                             .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(LightThemeTokens.textSecondary)
                             .padding(.horizontal, 7)
