@@ -21,6 +21,10 @@
 
 **MoePeekPlus** is a lightweight, native Swift 6 macOS menu-bar workbench built for instant text selection, screenshot OCR, multi-perspective AI explanation, and offline developer micro-tools — with zero Electron bloat, automatic macOS Light/Dark adaptation, and 100% open-source BYOK (Bring Your Own Key) freedom.
 
+<div align="center">
+  <img src="docs/images/popup-panel@2x.png" width="720" alt="MoePeekPlus popup panel — KISS lens explaining selected text via a local Ollama model">
+</div>
+
 ## Key Highlights
 
 - **4-Slot Concurrent Workbench (`Translate` / `Explain` / `Ask` / `Pure OCR`)**: Switch tabs freely without cancelling in-flight streams; each tab caches and completes independently in the background.
@@ -60,6 +64,10 @@ MoePeekPlus is a deeply refactored evolution of the open-source [cosZone/MoePeek
 3. Grant **Accessibility** (for text selection) and **Screen Recording** (for screenshot OCR) on first launch.
 4. *(Optional CLI)* Link `Scripts/peek` to `/opt/homebrew/bin/peek` for instant terminal lookup (`peek ephemeral`).
 
+<div align="center">
+  <img src="docs/images/drag-token@2x.png" width="560" alt="Grant Accessibility by dragging the MoePeekPlus token into System Settings">
+</div>
+
 > If a release build is ad-hoc signed rather than notarized, run `xattr -cr /Applications/MoePeekPlus.app` once before opening.
 
 ## Configuration & Pricing Model
@@ -68,6 +76,10 @@ MoePeekPlus is **100% free and open-source (AGPL-3.0)** with **zero feature payw
 
 1. **BYOK / Local Free (Default)**: Use Apple Vision OCR, Apple Translation, Ollama/LM Studio, local ACP CLI tools, or your own OpenAI/Anthropic/DeepSeek API keys directly — everything is stored locally in macOS Keychain.
 2. **Optional Official One-Click Config**: For users who prefer not to manage API keys, OCR servers, or TTS gateways themselves, **Settings → About → One-Click Official Config** supports pasting a redemption code, `moepeekplus://configure?...` link, or config JSON (with explicit preview confirmation and **1-click rollback to BYOK**).
+
+<div align="center">
+  <img src="docs/images/about-settings@2x.png" width="620" alt="About &amp; settings — Sparkle auto-update with hourly / daily / weekly check frequency">
+</div>
 
 ## Build from Source
 
@@ -88,6 +100,10 @@ The MoePeekPlus desktop client source code is released under the **GNU Affero Ge
 ## Support the Project
 
 If MoePeekPlus saves you time every day, giving this repository a **⭐ Star** or opening an issue with feedback already means a lot!
+
+<div align="center">
+  <img src="docs/images/sponsor-card@2x.png" width="520" alt="Voluntary sponsorship — WeChat / Alipay QR codes and Ko-fi badge">
+</div>
 
 <details>
 <summary>☕ Want to buy the author a coffee? (100% voluntary)</summary>

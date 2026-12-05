@@ -19,6 +19,10 @@
 
 **MoePeekPlus** 是一款纯原生 Swift 6 打造的 macOS 菜单栏效率工作台：零 Electron 内存负担，自动跟随 macOS 深浅色外观，把「划词翻译、多视角 AI 解释、截图纯 OCR、离线二维码与开发者微工具」收敛进一套流畅不抢焦点的极简交互里。客户端本体永久开源免费（AGPL-3.0），全功能支持自带 Key / 本地零成本使用。
 
+<div align="center">
+  <img src="docs/images/popup-panel@2x.png" width="720" alt="MoePeekPlus 菜单栏弹层 — KISS 透镜解释选中文本（本地 Ollama 模型）">
+</div>
+
 ## 核心亮点
 
 - **四槽位并发工作台（`翻译 / 解释 / 询问 / 纯 OCR`）**：切换 Tab 不中断后台流式请求，各槽位独立并发完成并自动缓存，切回即看结果。
@@ -58,6 +62,10 @@ MoePeekPlus 基于开源项目 [cosZone/MoePeek](https://github.com/cosZone/MoeP
 3. 首次启动按引导授予 **辅助功能**（用于划词取字）与 **屏幕录制**（用于截图 OCR）权限。
 4. *(可选命令行查词)*：`ln -sf /path/to/Scripts/peek /opt/homebrew/bin/peek`，即可在终端直接 `peek ephemeral`。
 
+<div align="center">
+  <img src="docs/images/drag-token@2x.png" width="560" alt="将 MoePeekPlus 应用图标拖入系统设置完成辅助功能授权">
+</div>
+
 > 若下载的为未公证构建，首次打开前可在终端执行一次 `xattr -cr /Applications/MoePeekPlus.app`。
 
 ## 开源与配置模式说明
@@ -66,6 +74,10 @@ MoePeekPlus 客户端本体**永久免费开源（AGPL-3.0），没有任何功�
 
 1. **自带 Key / 本地白嫖（默认）**：内置 Apple Vision OCR、本地 Ollama / LM Studio、已登录 ACP CLI 工具及任意自带 API Key，所有密钥严格保存在本机 macOS Keychain。
 2. **可选「⚡ 一键官方配置」**：不想折腾 API Key、OCR 网关与 TTS 服务的用户，可在 **设置 → 关于与支持** 粘贴兑换码、一键配置链接（`moepeekplus://configure?...`）或配置 JSON，预览确认后 1 秒配齐；原有自带配置自动备份，随时可一键无损还原。
+
+<div align="center">
+  <img src="docs/images/about-settings@2x.png" width="620" alt="关于与设置页 — Sparkle 自动更新与每小时 / 每天 / 每周三档检查频率">
+</div>
 
 ## 从源码编译
 
@@ -86,6 +98,10 @@ MoePeekPlus 基于开源项目 [cosZone/MoePeek](https://github.com/cosZone/MoeP
 ## 支持项目
 
 如果 MoePeekPlus 每天帮你省下了一点时间，顺手点一颗 **⭐ Star**、分享给身边的 macOS 用户，或在 Issues 里提一条建议，就已经是非常大的支持！
+
+<div align="center">
+  <img src="docs/images/sponsor-card@2x.png" width="520" alt="自愿打赏 — 微信 / 支付宝赞赏码与 Ko-fi 徽章">
+</div>
 
 <details>
 <summary>☕ 想请作者喝杯咖啡？点击展开自愿打赏方式（100% 自愿，非必需）</summary>
