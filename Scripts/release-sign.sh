@@ -222,6 +222,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
   fi
   log "[DRY-RUN] Would archive Release with ARCHS=\"$XCODE_ARCHS\" ONLY_ACTIVE_ARCH=NO"
   log "[DRY-RUN] Would assert zero Sparkle artifacts inside MoePeekPlus.app"
+  log "[DRY-RUN] Would prune unused fonts from mathFonts.bundle (keeping latinmodern-math only)"
   log "[DRY-RUN] Would verify lipo architectures for $ARCH"
   if [[ "$SIGN_MODE" == "developer-id" ]]; then
     log "[DRY-RUN] Would inside-out codesign with --force --options runtime --timestamp --sign \"$EFFECTIVE_IDENTITY\" and Release entitlements"
@@ -235,7 +236,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
   else
     log "[DRY-RUN] Would skip ZIP notarization (mode=$NOTARY_MODE)"
   fi
-  log "[DRY-RUN] Would package $OUTPUT_DIR/$DMG_NAME (headless hdiutil fallback when create-dmg unavailable or non-CI)"
+  log "[DRY-RUN] Would package $OUTPUT_DIR/$DMG_NAME in ULMO (lzfse) format (headless hdiutil fallback when create-dmg unavailable or non-CI)"
   if [[ "$SIGN_MODE" == "developer-id" ]]; then
     log "[DRY-RUN] Would codesign $DMG_NAME with Developer ID"
   fi
@@ -323,6 +324,53 @@ if [[ "$SPARKLE_COUNT" -ne 0 ]]; then
   err "Unexpected Sparkle artifacts found in $APP_PATH:"
   find "$APP_PATH" -iname "*sparkle*" >&2
   exit 1
+fi
+
+# 5b. Prune unused math fonts from SwiftUIMath's mathFonts.bundle (before codesign)
+# Textual/SwiftUIMath defaults to latinmodern-math and MoePeekPlus never switches math fonts.
+MATH_FONTS_BUNDLE=""
+for candidate in \
+  "$APP_PATH/Contents/Resources/swiftui-math_SwiftUIMath.bundle/Contents/Resources/mathFonts.bundle" \
+  "$APP_PATH/Contents/Resources/swiftui-math_SwiftUIMath.bundle/mathFonts.bundle"
+do
+  if [[ -d "$candidate" ]]; then
+    MATH_FONTS_BUNDLE="$candidate"
+    break
+  fi
+done
+
+if [[ -n "$MATH_FONTS_BUNDLE" ]]; then
+  if [[ ! -f "$MATH_FONTS_BUNDLE/latinmodern-math.otf" || ! -f "$MATH_FONTS_BUNDLE/latinmodern-math.plist" ]]; then
+    err "Required default math font (latinmodern-math.otf / .plist) missing in $MATH_FONTS_BUNDLE"
+    exit 1
+  fi
+
+  MATH_BEFORE_BYTES="$(find "$MATH_FONTS_BUNDLE" -type f -exec stat -f '%z' {} + | awk '{s+=$1} END {print s+0}')"
+  MATH_BEFORE_KB="$(du -sk "$MATH_FONTS_BUNDLE" | awk '{print $1}')"
+
+  while IFS= read -r -d '' entry; do
+    base="$(basename "$entry")"
+    case "$base" in
+      latinmodern-math.otf|latinmodern-math.plist|GUST-FONT-LICENSE.txt|LICENSE)
+        ;;
+      *)
+        rm -rf "$entry"
+        ;;
+    esac
+  done < <(find "$MATH_FONTS_BUNDLE" -mindepth 1 -maxdepth 1 -print0)
+
+  if [[ ! -f "$MATH_FONTS_BUNDLE/latinmodern-math.otf" || ! -f "$MATH_FONTS_BUNDLE/latinmodern-math.plist" ]]; then
+    err "Post-prune check failed: latinmodern-math.otf or .plist missing in $MATH_FONTS_BUNDLE"
+    exit 1
+  fi
+
+  MATH_AFTER_BYTES="$(find "$MATH_FONTS_BUNDLE" -type f -exec stat -f '%z' {} + | awk '{s+=$1} END {print s+0}')"
+  MATH_AFTER_KB="$(du -sk "$MATH_FONTS_BUNDLE" | awk '{print $1}')"
+  MATH_SAVED_BYTES=$((MATH_BEFORE_BYTES - MATH_AFTER_BYTES))
+  MATH_SAVED_KB=$((MATH_BEFORE_KB - MATH_AFTER_KB))
+  log "Pruned mathFonts.bundle: ${MATH_BEFORE_BYTES} B (${MATH_BEFORE_KB} KB) -> ${MATH_AFTER_BYTES} B (${MATH_AFTER_KB} KB), saved ${MATH_SAVED_BYTES} B (${MATH_SAVED_KB} KB)"
+else
+  warn "mathFonts.bundle not found under $APP_PATH; skipping math font pruning."
 fi
 
 # 6. Verify Mach-O architectures
@@ -461,7 +509,9 @@ mkdir -p "$DMG_SRC"
 ditto "$APP_PATH" "$DMG_SRC/MoePeekPlus.app"
 
 if [[ "${GITHUB_ACTIONS:-}" == "true" ]] && command -v create-dmg >/dev/null 2>&1; then
-  log "Creating DMG via create-dmg (CI runner)..."
+  log "Creating DMG via create-dmg (CI runner), then converting to ULMO (lzfse)..."
+  RAW_DMG_PATH="$TEMP_STAGING_DIR/MoePeekPlus-raw.dmg"
+  rm -f "$RAW_DMG_PATH"
   create-dmg \
     --volname "MoePeekPlus" \
     --window-pos 200 120 \
@@ -471,22 +521,35 @@ if [[ "${GITHUB_ACTIONS:-}" == "true" ]] && command -v create-dmg >/dev/null 2>&
     --app-drop-link 480 170 \
     --hide-extension "MoePeekPlus.app" \
     --no-internet-enable \
-    "$DMG_PATH" \
+    "$RAW_DMG_PATH" \
     "$DMG_SRC" \
     || { rc=$?; [[ "$rc" -eq 1 ]] || exit "$rc"; }
+  if [[ ! -f "$RAW_DMG_PATH" ]]; then
+    err "create-dmg failed: $RAW_DMG_PATH not found"
+    exit 1
+  fi
+  hdiutil convert "$RAW_DMG_PATH" -format ULMO -o "$DMG_PATH"
+  rm -f "$RAW_DMG_PATH"
 else
-  log "Creating DMG via headless hdiutil (zero GUI / Finder interference)..."
+  log "Creating ULMO (lzfse) DMG via headless hdiutil (zero GUI / Finder interference)..."
   ln -s /Applications "$DMG_SRC/Applications"
   hdiutil create \
     -volname "MoePeekPlus" \
     -srcfolder "$DMG_SRC" \
     -ov \
-    -format UDZO \
+    -format ULMO \
     "$DMG_PATH"
 fi
 
 if [[ ! -f "$DMG_PATH" ]]; then
   err "DMG creation failed: $DMG_PATH not found"
+  exit 1
+fi
+
+DMG_FORMAT="$(hdiutil imageinfo "$DMG_PATH" 2>/dev/null | sed -nE 's/^[[:space:]]*Format:[[:space:]]*(.+)$/\1/p' | head -n 1)"
+log "DMG format verified: ${DMG_FORMAT:-unknown}"
+if [[ "$DMG_FORMAT" != "ULMO" ]]; then
+  err "Expected DMG format ULMO, got: ${DMG_FORMAT:-unknown}"
   exit 1
 fi
 

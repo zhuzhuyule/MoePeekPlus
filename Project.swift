@@ -58,7 +58,20 @@ let project = Project(
                 ],
                 configurations: [
                     .debug(name: "Debug", xcconfig: "Configurations/Signing.xcconfig"),
-                    .release(name: "Release", xcconfig: "Configurations/Signing.xcconfig"),
+                    .release(
+                        name: "Release",
+                        settings: [
+                            "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym",
+                            "DEAD_CODE_STRIPPING": "YES",
+                            "DEPLOYMENT_POSTPROCESSING": "YES",
+                            "STRIP_INSTALLED_PRODUCT": "YES",
+                            "STRIP_STYLE": "all",
+                            "STRIP_SWIFT_SYMBOLS": "YES",
+                            "SWIFT_COMPILATION_MODE": "wholemodule",
+                            "SWIFT_OPTIMIZATION_LEVEL": "-Osize",
+                        ],
+                        xcconfig: "Configurations/Signing.xcconfig"
+                    ),
                 ]
             )
         ),
