@@ -89,6 +89,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Non-blocking once-per-day background exchange rate refresh (never blocks startup or detection).
         ExchangeRateStore.shared.triggerBackgroundRefreshIfNeeded()
 
+        // Anonymous install-scale ping (random per-install UUID, no hardware identifiers):
+        // at most once per 20h, independent of the update-check toggle, silent on failure.
+        TelemetryController.shared.pingIfDue()
+
         ClipboardWriteCoordinator.register(clipboardMonitorService)
         setupMainMenu()
         setupStatusBar()

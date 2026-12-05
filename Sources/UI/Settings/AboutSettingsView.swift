@@ -26,6 +26,7 @@ struct AboutSettingsView: View {
     static let updateFrequencyLabelTitle = String(localized: "检查频率")
     static let secondaryReleaseNotesTitle = String(localized: "查看发布记录 / Releases")
     static let agplSummaryText = String(localized: "基于 cosZone/MoePeek（AGPL-3.0）演进，本客户端源码依 AGPL-3.0 继续开放。")
+    static let telemetryPrivacyNoteTitle = String(localized: "为统计安装规模，每日发送一次匿名随机标识，不含任何硬件信息。")
 
     @MainActor
     static func isFrequencyPickerDisabled(updaterController: UpdaterController?) -> Bool {
@@ -222,6 +223,11 @@ struct AboutSettingsView: View {
                 }
 
                 Text(Self.automaticUpdateDescription(for: updaterController?.updateCheckFrequency ?? .defaultFrequency))
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(Self.telemetryPrivacyNoteTitle)
                     .font(.system(size: 11))
                     .foregroundStyle(LightThemeTokens.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)

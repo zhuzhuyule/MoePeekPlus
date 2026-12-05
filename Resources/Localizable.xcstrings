@@ -3674,6 +3674,22 @@
           }
         }
       }
+    },
+    "为统计安装规模，每日发送一次匿名随机标识，不含任何硬件信息。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To measure install scale, one anonymous random identifier is sent each day. It contains no hardware information."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为统计安装规模，每日发送一次匿名随机标识，不含任何硬件信息。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
