@@ -10,10 +10,47 @@ private final class SparkleUpdaterDelegateProxy: NSObject, SPUUpdaterDelegate, @
     }
 }
 
+/// User-configurable Sparkle 2 automatic update check cadence (`SUScheduledCheckInterval` in seconds).
+enum UpdateCheckFrequency: TimeInterval, CaseIterable, Identifiable, Sendable {
+    case hourly = 3_600
+    case daily = 86_400
+    case weekly = 604_800
+
+    static let defaultFrequency: UpdateCheckFrequency = .weekly
+
+    var id: TimeInterval { rawValue }
+
+    var localizedTitle: String {
+        switch self {
+        case .hourly:
+            return String(localized: "每小时")
+        case .daily:
+            return String(localized: "每天")
+        case .weekly:
+            return String(localized: "每周")
+        }
+    }
+
+    /// Maps an arbitrary persisted interval (in seconds) onto the closest supported cadence.
+    static func matching(interval: TimeInterval) -> UpdateCheckFrequency {
+        if let exact = UpdateCheckFrequency(rawValue: interval) {
+            return exact
+        }
+        guard interval > 0 else { return defaultFrequency }
+        if interval <= hourly.rawValue {
+            return .hourly
+        }
+        if interval <= daily.rawValue {
+            return .daily
+        }
+        return .weekly
+    }
+}
+
 /// In-place macOS auto-update controller backed by Sparkle 2 (`SPUStandardUpdaterController`).
 ///
 /// Defaults:
-/// - Automatic weekly background checks (`SUScheduledCheckInterval = 604800`)
+/// - Automatic weekly background checks (`SUScheduledCheckInterval = 604800`, configurable to hourly/daily/weekly)
 /// - Automatic download of verified updates (`automaticallyDownloadsUpdates = true`)
 /// - Standard Sparkle confirmation before replacing the app bundle and relaunching
 /// - Automatically disabled during unit test runs (`XCTestConfigurationFilePath`) or when `startUpdater == false`
@@ -22,7 +59,8 @@ private final class SparkleUpdaterDelegateProxy: NSObject, SPUUpdaterDelegate, @
 final class UpdaterController {
     static let allowedFeedURLString = "https://github.com/zhuzhuyule/MoePeekPlus/releases/latest/download/appcast.xml"
     static let allowedFeedURL = URL(string: allowedFeedURLString)!
-    static let defaultScheduledCheckInterval: TimeInterval = 604_800
+    static let defaultScheduledCheckInterval: TimeInterval = UpdateCheckFrequency.defaultFrequency.rawValue
+    static let scheduledCheckIntervalDefaultsKey = "SUScheduledCheckInterval"
 
     static var isRunningUnitTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -68,10 +106,18 @@ final class UpdaterController {
         }
     }
 
+    var updateCheckFrequency: UpdateCheckFrequency {
+        didSet {
+            userDefaults.set(updateCheckFrequency.rawValue, forKey: Self.scheduledCheckIntervalDefaultsKey)
+            sparkleController?.updater.updateCheckInterval = updateCheckFrequency.rawValue
+        }
+    }
+
     var feedURLString: String {
         Self.sanitizedFeedURLString(from: sparkleController?.updater.feedURL?.absoluteString)
     }
 
+    @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let delegateProxy = SparkleUpdaterDelegateProxy()
     @ObservationIgnored private let sparkleController: SPUStandardUpdaterController?
     @ObservationIgnored private var canCheckObservation: NSKeyValueObservation?
@@ -79,11 +125,17 @@ final class UpdaterController {
 
     init(
         startUpdater: Bool? = nil,
+        userDefaults: UserDefaults = .standard,
         onCheckForUpdatesForTesting: (@MainActor () -> Void)? = nil
     ) {
         let shouldStart = startUpdater ?? !Self.isRunningUnitTests
+        self.userDefaults = userDefaults
         self.onCheckForUpdatesForTesting = onCheckForUpdatesForTesting
         self.isUpdatesEnabled = true
+
+        let storedInterval = userDefaults.object(forKey: Self.scheduledCheckIntervalDefaultsKey) != nil
+            ? userDefaults.double(forKey: Self.scheduledCheckIntervalDefaultsKey)
+            : nil
 
         if shouldStart {
             let controller = SPUStandardUpdaterController(
@@ -91,12 +143,17 @@ final class UpdaterController {
                 updaterDelegate: delegateProxy,
                 userDriverDelegate: nil
             )
+            let resolvedFrequency = UpdateCheckFrequency.matching(
+                interval: storedInterval ?? controller.updater.updateCheckInterval
+            )
             controller.updater.automaticallyDownloadsUpdates = true
+            controller.updater.updateCheckInterval = resolvedFrequency.rawValue
             self.sparkleController = controller
             self.isUpdaterStarted = true
             self.canCheckForUpdates = controller.updater.canCheckForUpdates
             self.automaticallyChecksForUpdates = controller.updater.automaticallyChecksForUpdates
             self.automaticallyDownloadsUpdates = controller.updater.automaticallyDownloadsUpdates
+            self.updateCheckFrequency = resolvedFrequency
 
             self.canCheckObservation = controller.updater.observe(
                 \.canCheckForUpdates,
@@ -113,6 +170,8 @@ final class UpdaterController {
             self.canCheckForUpdates = true
             self.automaticallyChecksForUpdates = true
             self.automaticallyDownloadsUpdates = true
+            self.updateCheckFrequency = storedInterval.map(UpdateCheckFrequency.matching(interval:))
+                ?? .defaultFrequency
         }
     }
 

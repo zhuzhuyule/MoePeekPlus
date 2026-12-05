@@ -89,19 +89,85 @@ struct P0IsolationAndLightThemeTests {
     }
 
     @Test func aboutSettingsViewInPlaceUpdateUIAndOffscreenRender() {
-        let updater = UpdaterController(startUpdater: false)
+        let suiteName = "com.zac.MoePeekPlus.tests.about-updfreq.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let updater = UpdaterController(startUpdater: false, userDefaults: defaults)
         #expect(updater.automaticallyChecksForUpdates == true)
+        #expect(updater.updateCheckFrequency == .weekly)
         #expect(AboutSettingsView.checkForUpdatesButtonTitle == "检查更新")
         #expect(AboutSettingsView.automaticChecksToggleTitle == "自动检查更新")
+        #expect(AboutSettingsView.updateFrequencyLabelTitle == "检查频率")
         #expect(AboutSettingsView.secondaryReleaseNotesTitle.contains("Releases"))
         #expect(AboutSettingsView.releasesPageURL == GitHubReleaseUpdateChecker.releasesURL)
 
-        let hosting = NSHostingView(rootView: AboutSettingsView(updaterController: updater, registry: nil))
-        hosting.appearance = NSAppearance(named: .aqua)
-        hosting.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
-        hosting.layoutSubtreeIfNeeded()
-        #expect(hosting.fittingSize.width > 0)
-        #expect(hosting.fittingSize.height > 0)
+        // Frequency picker disabled state tracks nil controller & automatic checks toggle
+        #expect(AboutSettingsView.isFrequencyPickerDisabled(updaterController: nil) == true)
+        #expect(AboutSettingsView.isFrequencyPickerDisabled(updaterController: updater) == false)
+        updater.automaticallyChecksForUpdates = false
+        #expect(AboutSettingsView.isFrequencyPickerDisabled(updaterController: updater) == true)
+        updater.automaticallyChecksForUpdates = true
+        #expect(AboutSettingsView.isFrequencyPickerDisabled(updaterController: updater) == false)
+
+        // Dynamic description reflects selected cadence
+        #expect(AboutSettingsView.automaticUpdateDescription(for: .hourly).contains("每小时"))
+        #expect(AboutSettingsView.automaticUpdateDescription(for: .daily).contains("每天"))
+        #expect(AboutSettingsView.automaticUpdateDescription(for: .weekly).contains("每周"))
+
+        for state in [true, false] {
+            updater.automaticallyChecksForUpdates = state
+            let hosting = NSHostingView(rootView: AboutSettingsView(updaterController: updater, registry: nil))
+            hosting.appearance = NSAppearance(named: .aqua)
+            hosting.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.fittingSize.width > 0)
+            #expect(hosting.fittingSize.height > 0)
+        }
+    }
+
+    @Test func updateCheckFrequencyMappingAndUserDefaultsPersistenceAcrossRestarts() throws {
+        // 1. Enum raw intervals match Sparkle 2 seconds contract
+        #expect(UpdateCheckFrequency.hourly.rawValue == 3_600)
+        #expect(UpdateCheckFrequency.daily.rawValue == 86_400)
+        #expect(UpdateCheckFrequency.weekly.rawValue == 604_800)
+        #expect(UpdateCheckFrequency.defaultFrequency == .weekly)
+        #expect(UpdateCheckFrequency.allCases == [.hourly, .daily, .weekly])
+
+        // Boundary & fallback matching
+        #expect(UpdateCheckFrequency.matching(interval: 3_600) == .hourly)
+        #expect(UpdateCheckFrequency.matching(interval: 1_800) == .hourly)
+        #expect(UpdateCheckFrequency.matching(interval: 86_400) == .daily)
+        #expect(UpdateCheckFrequency.matching(interval: 43_200) == .daily)
+        #expect(UpdateCheckFrequency.matching(interval: 604_800) == .weekly)
+        #expect(UpdateCheckFrequency.matching(interval: 999_999) == .weekly)
+        #expect(UpdateCheckFrequency.matching(interval: 0) == .weekly)
+
+        // 2. Isolated UserDefaults persistence under SUScheduledCheckInterval & simulated relaunch restore
+        let suiteName = "com.zac.MoePeekPlus.tests.updfreq.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let firstSession = UpdaterController(startUpdater: false, userDefaults: defaults)
+        #expect(firstSession.updateCheckFrequency == .weekly)
+
+        firstSession.updateCheckFrequency = .hourly
+        #expect(defaults.double(forKey: UpdaterController.scheduledCheckIntervalDefaultsKey) == 3_600)
+
+        let relaunchedHourly = UpdaterController(startUpdater: false, userDefaults: defaults)
+        #expect(relaunchedHourly.updateCheckFrequency == .hourly)
+
+        relaunchedHourly.updateCheckFrequency = .daily
+        #expect(defaults.double(forKey: UpdaterController.scheduledCheckIntervalDefaultsKey) == 86_400)
+
+        let relaunchedDaily = UpdaterController(startUpdater: false, userDefaults: defaults)
+        #expect(relaunchedDaily.updateCheckFrequency == .daily)
+
+        relaunchedDaily.updateCheckFrequency = .weekly
+        #expect(defaults.double(forKey: UpdaterController.scheduledCheckIntervalDefaultsKey) == 604_800)
+
+        let relaunchedWeekly = UpdaterController(startUpdater: false, userDefaults: defaults)
+        #expect(relaunchedWeekly.updateCheckFrequency == .weekly)
     }
 
     @Test func appcastXMLStructureAndVersionComparisonContract() throws {

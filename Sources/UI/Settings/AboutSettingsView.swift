@@ -23,8 +23,26 @@ struct AboutSettingsView: View {
     static let releasesPageURL: URL = GitHubReleaseUpdateChecker.releasesURL
     static let checkForUpdatesButtonTitle = String(localized: "检查更新")
     static let automaticChecksToggleTitle = String(localized: "自动检查更新")
+    static let updateFrequencyLabelTitle = String(localized: "检查频率")
     static let secondaryReleaseNotesTitle = String(localized: "查看发布记录 / Releases")
     static let agplSummaryText = String(localized: "基于 cosZone/MoePeek（AGPL-3.0）演进，本客户端源码依 AGPL-3.0 继续开放。")
+
+    @MainActor
+    static func isFrequencyPickerDisabled(updaterController: UpdaterController?) -> Bool {
+        guard let updaterController else { return true }
+        return !updaterController.automaticallyChecksForUpdates
+    }
+
+    static func automaticUpdateDescription(for frequency: UpdateCheckFrequency) -> String {
+        switch frequency {
+        case .hourly:
+            return String(localized: "每小时自动检查并后台下载经 EdDSA 与代码签名校验的新版，确认后应用内就地安装。")
+        case .daily:
+            return String(localized: "每天自动检查并后台下载经 EdDSA 与代码签名校验的新版，确认后应用内就地安装。")
+        case .weekly:
+            return String(localized: "每周自动检查并后台下载经 EdDSA 与代码签名校验的新版，确认后应用内就地安装。")
+        }
+    }
 
     static var visibleSectionOrder: [SectionID] {
         var order: [SectionID] = [.brandAndUpdate]
@@ -101,6 +119,19 @@ struct AboutSettingsView: View {
         )
     }
 
+    private var updateFrequencyBinding: Binding<UpdateCheckFrequency> {
+        Binding(
+            get: { updaterController?.updateCheckFrequency ?? .defaultFrequency },
+            set: { newValue in
+                updaterController?.updateCheckFrequency = newValue
+            }
+        )
+    }
+
+    private var isFrequencyDisabled: Bool {
+        Self.isFrequencyPickerDisabled(updaterController: updaterController)
+    }
+
     private var brandAndUpdateCard: some View {
         SettingsLightCard(spacing: 12, padding: 18, cornerRadius: 10) {
             HStack(alignment: .center, spacing: 14) {
@@ -147,8 +178,8 @@ struct AboutSettingsView: View {
 
             SettingsLightDivider()
 
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 12) {
                     Toggle(isOn: automaticChecksBinding) {
                         Text(Self.automaticChecksToggleTitle)
                             .font(.system(size: 12.5, weight: .medium))
@@ -158,20 +189,42 @@ struct AboutSettingsView: View {
                     .controlSize(.small)
                     .disabled(updaterController == nil)
 
-                    Text(String(localized: "每周自动检查并后台下载经 EdDSA 与代码签名校验的新版，确认后应用内就地安装。"))
-                        .font(.system(size: 11))
-                        .foregroundStyle(LightThemeTokens.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+
+                    Button(Self.secondaryReleaseNotesTitle) {
+                        NSWorkspace.shared.open(Self.releasesPageURL)
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
                 }
 
-                Spacer(minLength: 8)
+                HStack(alignment: .center, spacing: 10) {
+                    Text(Self.updateFrequencyLabelTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(
+                            isFrequencyDisabled ? LightThemeTokens.textTertiary : LightThemeTokens.textSecondary
+                        )
 
-                Button(Self.secondaryReleaseNotesTitle) {
-                    NSWorkspace.shared.open(Self.releasesPageURL)
+                    Picker(Self.updateFrequencyLabelTitle, selection: updateFrequencyBinding) {
+                        ForEach(UpdateCheckFrequency.allCases) { frequency in
+                            Text(frequency.localizedTitle).tag(frequency)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(maxWidth: 210)
+                    .disabled(isFrequencyDisabled)
+                    .opacity(isFrequencyDisabled ? 0.55 : 1.0)
+
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.link)
-                .font(.system(size: 11.5))
-                .foregroundStyle(LightThemeTokens.textSecondary)
+
+                Text(Self.automaticUpdateDescription(for: updaterController?.updateCheckFrequency ?? .defaultFrequency))
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightThemeTokens.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
