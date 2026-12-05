@@ -18,6 +18,8 @@ struct AboutSettingsView: View {
     static let sponsorSymbolName = "cup.and.saucer.fill"
     static let wechatSponsorQRAssetName = "SponsorQRWeChat"
     static let alipaySponsorQRAssetName = "SponsorQRAlipay"
+    static let wechatSponsorIconAssetName = "SponsorIconWeChat"
+    static let alipaySponsorIconAssetName = "SponsorIconAlipay"
     static let kofiSponsorBadgeAssetName = "SponsorKofiBadge"
     static let sponsorURL: URL = GitHubReleaseUpdateChecker.sponsorURL
     static let releasesPageURL: URL = GitHubReleaseUpdateChecker.releasesURL
@@ -450,12 +452,12 @@ struct AboutSettingsView: View {
                 sponsorQRCodeTile(
                     title: String(localized: "微信赞赏"),
                     assetName: Self.wechatSponsorQRAssetName,
-                    accentColor: Color(red: 0x07 / 255.0, green: 0xC1 / 255.0, blue: 0x60 / 255.0)
+                    iconAssetName: Self.wechatSponsorIconAssetName
                 )
                 sponsorQRCodeTile(
                     title: String(localized: "支付宝赞赏"),
                     assetName: Self.alipaySponsorQRAssetName,
-                    accentColor: Color(red: 0x16 / 255.0, green: 0x77 / 255.0, blue: 0xFF / 255.0)
+                    iconAssetName: Self.alipaySponsorIconAssetName
                 )
             }
 
@@ -492,13 +494,15 @@ struct AboutSettingsView: View {
     private func sponsorQRCodeTile(
         title: String,
         assetName: String,
-        accentColor: Color
+        iconAssetName: String
     ) -> some View {
         VStack(spacing: 8) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(accentColor)
-                    .frame(width: 6, height: 6)
+            HStack(spacing: 6) {
+                Image(iconAssetName)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 13, height: 13)
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LightThemeTokens.textPrimary)
