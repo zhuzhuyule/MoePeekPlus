@@ -38,6 +38,10 @@ let project = Project(
                     "NSAllowsArbitraryLoads": true,
                     "NSAllowsLocalNetworking": true,
                 ],
+                "SUFeedURL": "https://github.com/zhuzhuyule/MoePeekPlus/releases/latest/download/appcast.xml",
+                "SUPublicEDKey": "veOOaGblu31UNpP3+fr+Zd6IXElJQTzunkpbatDTWbM=",
+                "SUEnableAutomaticChecks": true,
+                "SUScheduledCheckInterval": 604800,
             ]),
             sources: ["Sources/**"],
             resources: ["Resources/**"],
@@ -46,6 +50,7 @@ let project = Project(
                 .external(name: "KeyboardShortcuts"),
                 .external(name: "Defaults"),
                 .external(name: "Textual"),
+                .external(name: "Sparkle"),
                 .sdk(name: "z", type: .library),
             ],
             settings: .settings(
@@ -53,7 +58,7 @@ let project = Project(
                     "CODE_SIGN_STYLE": "$(MOEPEEKPLUS_CODE_SIGN_STYLE)",
                     "CODE_SIGN_IDENTITY": "$(MOEPEEKPLUS_CODE_SIGN_IDENTITY)",
                     "DEVELOPMENT_TEAM": "$(MOEPEEKPLUS_DEVELOPMENT_TEAM)",
-                    "MARKETING_VERSION": "0.21.1",
+                    "MARKETING_VERSION": "0.22.0",
                     "CURRENT_PROJECT_VERSION": "1",
                 ],
                 configurations: [

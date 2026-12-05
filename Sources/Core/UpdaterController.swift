@@ -1,27 +1,136 @@
 import Defaults
 import Foundation
+import Sparkle
 
-/// Auto-update controller intentionally disabled for MoePeekPlus so it never
-/// connects to upstream Appcast feeds or presents Sparkle update dialogs.
-@Observable
-@MainActor
-final class UpdaterController {
-    let isUpdatesEnabled: Bool = false
-    let canCheckForUpdates: Bool = false
-
-    var automaticallyChecksForUpdates: Bool {
-        get { false }
-        set { /* Intentionally disabled */ }
-    }
-
-    init() {}
-
-    func checkForUpdates() {
-        // Upstream Sparkle auto-update is permanently disabled in MoePeekPlus.
+/// Sparkle 2 delegate proxy enforcing MoePeekPlus's strict feed allowlist so the app
+/// can never contact upstream `cosZone/MoePeek` or non-HTTPS appcast endpoints.
+private final class SparkleUpdaterDelegateProxy: NSObject, SPUUpdaterDelegate, @unchecked Sendable {
+    nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
+        UpdaterController.allowedFeedURLString
     }
 }
 
-// MARK: - Lightweight Manual GitHub Release Update Checker (Zero Sparkle)
+/// In-place macOS auto-update controller backed by Sparkle 2 (`SPUStandardUpdaterController`).
+///
+/// Defaults:
+/// - Automatic weekly background checks (`SUScheduledCheckInterval = 604800`)
+/// - Automatic download of verified updates (`automaticallyDownloadsUpdates = true`)
+/// - Standard Sparkle confirmation before replacing the app bundle and relaunching
+/// - Automatically disabled during unit test runs (`XCTestConfigurationFilePath`) or when `startUpdater == false`
+@Observable
+@MainActor
+final class UpdaterController {
+    static let allowedFeedURLString = "https://github.com/zhuzhuyule/MoePeekPlus/releases/latest/download/appcast.xml"
+    static let allowedFeedURL = URL(string: allowedFeedURLString)!
+    static let defaultScheduledCheckInterval: TimeInterval = 604_800
+
+    static var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    /// Strict feed URL allowlist: requires HTTPS, forbids upstream `cosZone/MoePeek`,
+    /// and only permits MoePeekPlus's official GitHub Releases appcast URL.
+    static func isAllowedFeedURL(_ rawURL: String) -> Bool {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.localizedCaseInsensitiveContains("coszone"),
+              !trimmed.localizedCaseInsensitiveContains("/moepeek/"),
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https"
+        else {
+            return false
+        }
+        return trimmed == allowedFeedURLString
+    }
+
+    /// Returns the candidate URL only if it passes `isAllowedFeedURL(_:)`, otherwise falls back to `allowedFeedURLString`.
+    static func sanitizedFeedURLString(from candidate: String?) -> String {
+        guard let candidate, isAllowedFeedURL(candidate) else {
+            return allowedFeedURLString
+        }
+        return candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    let isUpdatesEnabled: Bool
+    private(set) var canCheckForUpdates: Bool
+    private(set) var isUpdaterStarted: Bool
+    private(set) var checkForUpdatesCount: Int = 0
+
+    var automaticallyChecksForUpdates: Bool {
+        didSet {
+            sparkleController?.updater.automaticallyChecksForUpdates = automaticallyChecksForUpdates
+        }
+    }
+
+    var automaticallyDownloadsUpdates: Bool {
+        didSet {
+            sparkleController?.updater.automaticallyDownloadsUpdates = automaticallyDownloadsUpdates
+        }
+    }
+
+    var feedURLString: String {
+        Self.sanitizedFeedURLString(from: sparkleController?.updater.feedURL?.absoluteString)
+    }
+
+    @ObservationIgnored private let delegateProxy = SparkleUpdaterDelegateProxy()
+    @ObservationIgnored private let sparkleController: SPUStandardUpdaterController?
+    @ObservationIgnored private var canCheckObservation: NSKeyValueObservation?
+    @ObservationIgnored private let onCheckForUpdatesForTesting: (@MainActor () -> Void)?
+
+    init(
+        startUpdater: Bool? = nil,
+        onCheckForUpdatesForTesting: (@MainActor () -> Void)? = nil
+    ) {
+        let shouldStart = startUpdater ?? !Self.isRunningUnitTests
+        self.onCheckForUpdatesForTesting = onCheckForUpdatesForTesting
+        self.isUpdatesEnabled = true
+
+        if shouldStart {
+            let controller = SPUStandardUpdaterController(
+                startingUpdater: true,
+                updaterDelegate: delegateProxy,
+                userDriverDelegate: nil
+            )
+            controller.updater.automaticallyDownloadsUpdates = true
+            self.sparkleController = controller
+            self.isUpdaterStarted = true
+            self.canCheckForUpdates = controller.updater.canCheckForUpdates
+            self.automaticallyChecksForUpdates = controller.updater.automaticallyChecksForUpdates
+            self.automaticallyDownloadsUpdates = controller.updater.automaticallyDownloadsUpdates
+
+            self.canCheckObservation = controller.updater.observe(
+                \.canCheckForUpdates,
+                options: [.initial, .new]
+            ) { [weak self] updater, _ in
+                let canCheck = updater.canCheckForUpdates
+                Task { @MainActor [weak self] in
+                    self?.canCheckForUpdates = canCheck
+                }
+            }
+        } else {
+            self.sparkleController = nil
+            self.isUpdaterStarted = false
+            self.canCheckForUpdates = true
+            self.automaticallyChecksForUpdates = true
+            self.automaticallyDownloadsUpdates = true
+        }
+    }
+
+    deinit {
+        canCheckObservation?.invalidate()
+    }
+
+    func checkForUpdates() {
+        checkForUpdatesCount += 1
+        if let sparkleController {
+            sparkleController.checkForUpdates(nil)
+        } else {
+            onCheckForUpdatesForTesting?()
+        }
+    }
+}
+
+// MARK: - GitHub Repository Constants & SemVer Comparison Utility
 
 enum GitHubReleaseUpdateChecker {
     static let repoSlug = "zhuzhuyule/MoePeekPlus"

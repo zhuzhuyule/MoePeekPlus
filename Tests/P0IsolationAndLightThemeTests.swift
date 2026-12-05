@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import MoePeekPlus
 
@@ -21,12 +22,23 @@ struct P0IsolationAndLightThemeTests {
         #expect(SwapLanguagesShortcut.didChangeNotification.rawValue == "com.zac.MoePeekPlus.SwapLanguagesShortcutDidChange")
     }
 
-    @Test func hostBundleInfoPlistIsIsolatedAndHasNoSparkleKeys() throws {
+    @Test func hostBundleInfoPlistIsIsolatedAndConfiguredForSparkle2() throws {
         let info = try #require(Bundle.main.infoDictionary)
         #expect(Bundle.main.bundleIdentifier == "com.zac.MoePeekPlus")
         #expect(info["CFBundleDisplayName"] as? String == "MoePeekPlus")
-        #expect(info["SUFeedURL"] == nil)
-        #expect(info["SUPublicEDKey"] == nil)
+        #expect(info["CFBundleShortVersionString"] as? String == "0.22.0")
+
+        let feedURL = try #require(info["SUFeedURL"] as? String)
+        #expect(feedURL == UpdaterController.allowedFeedURLString)
+        #expect(UpdaterController.isAllowedFeedURL(feedURL))
+        #expect(!feedURL.localizedCaseInsensitiveContains("coszone"))
+
+        let publicEDKey = try #require(info["SUPublicEDKey"] as? String)
+        let decodedKey = try #require(Data(base64Encoded: publicEDKey))
+        #expect(decodedKey.count == 32)
+
+        #expect(info["SUEnableAutomaticChecks"] as? Bool == true)
+        #expect(info["SUScheduledCheckInterval"] as? Int == 604_800)
 
         let urlTypes = try #require(info["CFBundleURLTypes"] as? [[String: Any]])
         let schemes = urlTypes.flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }
@@ -39,16 +51,98 @@ struct P0IsolationAndLightThemeTests {
         #expect(ats["NSAllowsLocalNetworking"] as? Bool == true)
     }
 
-    @Test func updaterControllerIsPermanentlyDisabled() {
-        let updater = UpdaterController()
-        #expect(!updater.isUpdatesEnabled)
-        #expect(!updater.canCheckForUpdates)
-        #expect(!updater.automaticallyChecksForUpdates)
+    @Test func updaterControllerEnforcesFeedAllowlistAndSafeTestDefaults() {
+        #expect(UpdaterController.isAllowedFeedURL("https://github.com/zhuzhuyule/MoePeekPlus/releases/latest/download/appcast.xml"))
+        #expect(!UpdaterController.isAllowedFeedURL("https://github.com/cosZone/MoePeek/releases/latest/download/appcast.xml"))
+        #expect(!UpdaterController.isAllowedFeedURL("http://github.com/zhuzhuyule/MoePeekPlus/releases/latest/download/appcast.xml"))
+        #expect(!UpdaterController.isAllowedFeedURL("https://evil.example.com/appcast.xml"))
+        #expect(!UpdaterController.isAllowedFeedURL(""))
 
-        updater.automaticallyChecksForUpdates = true
+        #expect(
+            UpdaterController.sanitizedFeedURLString(from: "https://github.com/cosZone/MoePeek/releases/latest/download/appcast.xml")
+                == UpdaterController.allowedFeedURLString
+        )
+
+        var checkTriggered = 0
+        let updater = UpdaterController(startUpdater: false) {
+            checkTriggered += 1
+        }
+        #expect(updater.isUpdatesEnabled)
+        #expect(!updater.isUpdaterStarted)
+        #expect(updater.canCheckForUpdates)
+        #expect(updater.automaticallyChecksForUpdates)
+        #expect(updater.automaticallyDownloadsUpdates)
+        #expect(updater.feedURLString == UpdaterController.allowedFeedURLString)
+
+        updater.automaticallyChecksForUpdates = false
         #expect(!updater.automaticallyChecksForUpdates)
+        updater.automaticallyChecksForUpdates = true
+        #expect(updater.automaticallyChecksForUpdates)
+
         updater.checkForUpdates()
-        #expect(!updater.canCheckForUpdates)
+        #expect(updater.checkForUpdatesCount == 1)
+        #expect(checkTriggered == 1)
+
+        // Default init under XCTest must also stay non-network / non-modal
+        let defaultUpdater = UpdaterController()
+        #expect(!defaultUpdater.isUpdaterStarted)
+    }
+
+    @Test func aboutSettingsViewInPlaceUpdateUIAndOffscreenRender() {
+        let updater = UpdaterController(startUpdater: false)
+        #expect(updater.automaticallyChecksForUpdates == true)
+        #expect(AboutSettingsView.checkForUpdatesButtonTitle == "检查更新")
+        #expect(AboutSettingsView.automaticChecksToggleTitle == "自动检查更新")
+        #expect(AboutSettingsView.secondaryReleaseNotesTitle.contains("Releases"))
+        #expect(AboutSettingsView.releasesPageURL == GitHubReleaseUpdateChecker.releasesURL)
+
+        let hosting = NSHostingView(rootView: AboutSettingsView(updaterController: updater, registry: nil))
+        hosting.appearance = NSAppearance(named: .aqua)
+        hosting.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
+        hosting.layoutSubtreeIfNeeded()
+        #expect(hosting.fittingSize.width > 0)
+        #expect(hosting.fittingSize.height > 0)
+    }
+
+    @Test func appcastXMLStructureAndVersionComparisonContract() throws {
+        // SemVer comparison covering 0.21.1 -> 0.22.0 upgrade path
+        #expect(GitHubReleaseUpdateChecker.isVersion("v0.22.0", newerThan: "0.21.1") == true)
+        #expect(GitHubReleaseUpdateChecker.isVersion("0.22.0", newerThan: "0.21.1") == true)
+        #expect(GitHubReleaseUpdateChecker.isVersion("0.22.0", newerThan: "0.22.0") == false)
+        #expect(GitHubReleaseUpdateChecker.isVersion("0.21.1", newerThan: "0.22.0") == false)
+        #expect(GitHubReleaseUpdateChecker.isVersion("v0.22.1-beta.1", newerThan: "0.22.0") == true)
+
+        let sampleAppcast = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+          <channel>
+            <title>MoePeekPlus</title>
+            <link>https://github.com/zhuzhuyule/MoePeekPlus/releases</link>
+            <item>
+              <title>MoePeekPlus v0.22.0</title>
+              <pubDate>Sat, 05 Dec 2026 04:00:00 +0000</pubDate>
+              <sparkle:version>42</sparkle:version>
+              <sparkle:shortVersionString>0.22.0</sparkle:shortVersionString>
+              <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+              <sparkle:releaseNotesLink>https://github.com/zhuzhuyule/MoePeekPlus/releases/tag/v0.22.0</sparkle:releaseNotesLink>
+              <enclosure url="https://github.com/zhuzhuyule/MoePeekPlus/releases/download/v0.22.0/MoePeekPlus-v0.22.0-macOS.zip" sparkle:edSignature="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==" length="12345678" type="application/octet-stream" />
+            </item>
+          </channel>
+        </rss>
+        """
+
+        let doc = try XMLDocument(xmlString: sampleAppcast, options: [])
+        let enclosure = try #require(try doc.nodes(forXPath: "//channel/item/enclosure").first as? XMLElement)
+        let url = try #require(enclosure.attribute(forName: "url")?.stringValue)
+        let signature = try #require(enclosure.attribute(forName: "sparkle:edSignature")?.stringValue)
+        let length = try #require(enclosure.attribute(forName: "length")?.stringValue)
+        let mimeType = try #require(enclosure.attribute(forName: "type")?.stringValue)
+
+        #expect(url == "https://github.com/zhuzhuyule/MoePeekPlus/releases/download/v0.22.0/MoePeekPlus-v0.22.0-macOS.zip")
+        #expect(!url.localizedCaseInsensitiveContains("coszone"))
+        #expect(!signature.isEmpty)
+        #expect(Int(length) == 12_345_678)
+        #expect(mimeType == "application/octet-stream")
     }
 
     @Test func lightThemeTokensMeetSpecValuesAndWCAGAA() {

@@ -247,6 +247,17 @@ jobs:
 
           bash Scripts/release-sign.sh "${ARGS[@]}"
 
+      - name: Generate signed Sparkle appcast.xml
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          set -euo pipefail
+          bash Scripts/generate-appcast.sh \
+            --zip "dist/MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.zip" \
+            --version "${{ steps.version.outputs.version }}" \
+            --build-number "${{ github.run_number }}" \
+            --output "dist/appcast.xml"
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -255,6 +266,7 @@ jobs:
             dist/MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.dmg
             dist/MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.zip
             dist/MoePeekPlus-v${{ steps.version.outputs.version }}-SHA256SUMS.txt
+            dist/appcast.xml
           retention-days: 30
 
       - name: Create GitHub Release draft
@@ -268,6 +280,7 @@ jobs:
             dist/MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.dmg
             dist/MoePeekPlus-v${{ steps.version.outputs.version }}-macOS.zip
             dist/MoePeekPlus-v${{ steps.version.outputs.version }}-SHA256SUMS.txt
+            dist/appcast.xml
 
       - name: Clean up temporary CI keychain and secret files
         if: always()

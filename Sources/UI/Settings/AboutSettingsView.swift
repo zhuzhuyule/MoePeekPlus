@@ -17,6 +17,10 @@ struct AboutSettingsView: View {
     static let githubIconAssetName = "GitHub"
     static let sponsorSymbolName = "cup.and.saucer.fill"
     static let sponsorURL: URL = GitHubReleaseUpdateChecker.sponsorURL
+    static let releasesPageURL: URL = GitHubReleaseUpdateChecker.releasesURL
+    static let checkForUpdatesButtonTitle = String(localized: "检查更新")
+    static let automaticChecksToggleTitle = String(localized: "自动检查更新")
+    static let secondaryReleaseNotesTitle = String(localized: "查看发布记录 / Releases")
     static let agplSummaryText = String(localized: "基于 cosZone/MoePeek（AGPL-3.0）演进，本客户端源码依 AGPL-3.0 继续开放。")
 
     static var visibleSectionOrder: [SectionID] {
@@ -33,10 +37,6 @@ struct AboutSettingsView: View {
 
     @Default(.officialConfigStatus) private var officialStatus
     @State private var provisioner = OfficialConfigProvisioner.shared
-
-    // Manual GitHub update check state
-    @State private var isCheckingUpdate = false
-    @State private var updateResult: GitHubReleaseUpdateChecker.CheckResult?
 
     // One-click official config state
     @State private var configInput = ""
@@ -87,7 +87,16 @@ struct AboutSettingsView: View {
         }
     }
 
-    // MARK: - 1. Brand, Version & Manual GitHub Update Check
+    // MARK: - 1. Brand, Version & In-Place Sparkle 2 Auto-Update
+
+    private var automaticChecksBinding: Binding<Bool> {
+        Binding(
+            get: { updaterController?.automaticallyChecksForUpdates ?? true },
+            set: { newValue in
+                updaterController?.automaticallyChecksForUpdates = newValue
+            }
+        )
+    }
 
     private var brandAndUpdateCard: some View {
         SettingsLightCard(spacing: 12, padding: 18, cornerRadius: 10) {
@@ -119,72 +128,47 @@ struct AboutSettingsView: View {
                 Spacer(minLength: 8)
 
                 Button {
-                    checkForGitHubUpdates()
+                    updaterController?.checkForUpdates()
                 } label: {
                     HStack(spacing: 5) {
-                        if isCheckingUpdate {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        Text(isCheckingUpdate ? String(localized: "检查中…") : String(localized: "检查更新"))
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text(Self.checkForUpdatesButtonTitle)
                             .font(.system(size: 12, weight: .medium))
                     }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isCheckingUpdate)
-            }
-
-            if let updateResult {
-                SettingsLightDivider()
-                updateResultBanner(updateResult)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func updateResultBanner(_ result: GitHubReleaseUpdateChecker.CheckResult) -> some View {
-        switch result {
-        case let .upToDate(current):
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(LightThemeTokens.localBadgeText)
-                Text(String(localized: "当前已是最新版本（v\(current)）。"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(LightThemeTokens.textPrimary)
-            }
-        case let .noPublicReleaseYet(current):
-            HStack(spacing: 6) {
-                Image(systemName: "info.circle")
-                    .foregroundStyle(LightThemeTokens.activePillText)
-                Text(String(localized: "GitHub 暂未发布公开 Release，当前运行本地版本 v\(current)。"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(LightThemeTokens.textSecondary)
-            }
-        case let .updateAvailable(latest, releaseURL, _):
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(LightThemeTokens.activePillText)
-                Text(String(localized: "发现新版本 \(latest)"))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(LightThemeTokens.textPrimary)
-                Spacer()
-                Button(String(localized: "前往 GitHub 下载")) {
-                    NSWorkspace.shared.open(releaseURL)
-                }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .disabled(!(updaterController?.canCheckForUpdates ?? false))
             }
-        case let .failed(message):
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(LightThemeTokens.errorText)
-                Text(message)
-                    .font(.system(size: 12))
-                    .foregroundStyle(LightThemeTokens.errorText)
+
+            SettingsLightDivider()
+
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(isOn: automaticChecksBinding) {
+                        Text(Self.automaticChecksToggleTitle)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(LightThemeTokens.textPrimary)
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(updaterController == nil)
+
+                    Text(String(localized: "每周自动检查并后台下载经 EdDSA 与代码签名校验的新版，确认后应用内就地安装。"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Button(Self.secondaryReleaseNotesTitle) {
+                    NSWorkspace.shared.open(Self.releasesPageURL)
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11.5))
+                .foregroundStyle(LightThemeTokens.textSecondary)
             }
         }
     }
@@ -450,17 +434,6 @@ struct AboutSettingsView: View {
             configInput = staged
             provisioner.stagedInput = nil
             resolvePendingConfig()
-        }
-    }
-
-    private func checkForGitHubUpdates() {
-        isCheckingUpdate = true
-        updateResult = nil
-        let current = appVersion
-        Task { @MainActor in
-            let res = await GitHubReleaseUpdateChecker.checkLatestRelease(currentVersion: current)
-            updateResult = res
-            isCheckingUpdate = false
         }
     }
 

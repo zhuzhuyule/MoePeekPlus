@@ -221,7 +221,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
     log "[DRY-RUN] Would skip unit tests (--skip-tests)"
   fi
   log "[DRY-RUN] Would archive Release with ARCHS=\"$XCODE_ARCHS\" ONLY_ACTIVE_ARCH=NO"
-  log "[DRY-RUN] Would assert zero Sparkle artifacts inside MoePeekPlus.app"
+  log "[DRY-RUN] Would assert Sparkle 2 framework presence, SUFeedURL allowlist, and SUPublicEDKey"
   log "[DRY-RUN] Would prune unused fonts from mathFonts.bundle (keeping latinmodern-math only)"
   log "[DRY-RUN] Would verify lipo architectures for $ARCH"
   if [[ "$SIGN_MODE" == "developer-id" ]]; then
@@ -317,14 +317,31 @@ TEMP_STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mpp-release-stage.XXXXXX")"
 APP_PATH="$TEMP_STAGING_DIR/MoePeekPlus.app"
 ditto "$ARCHIVE_APP" "$APP_PATH"
 
-# 5. Assert zero Sparkle artifacts
-SPARKLE_COUNT="$(find "$APP_PATH" -iname "*sparkle*" | wc -l | tr -d ' ')"
-log "Zero Sparkle check: found $SPARKLE_COUNT Sparkle-matching items"
-if [[ "$SPARKLE_COUNT" -ne 0 ]]; then
-  err "Unexpected Sparkle artifacts found in $APP_PATH:"
-  find "$APP_PATH" -iname "*sparkle*" >&2
+# 5. Assert Sparkle 2 framework presence & upstream isolation
+EXPECTED_FEED_URL="https://github.com/zhuzhuyule/MoePeekPlus/releases/latest/download/appcast.xml"
+SPARKLE_FRAMEWORK="$APP_PATH/Contents/Frameworks/Sparkle.framework"
+if [[ ! -d "$SPARKLE_FRAMEWORK" ]]; then
+  err "Sparkle.framework not found at $SPARKLE_FRAMEWORK"
   exit 1
 fi
+
+APP_INFO_PLIST="$APP_PATH/Contents/Info.plist"
+ACTUAL_FEED_URL="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP_INFO_PLIST" 2>/dev/null || true)"
+ACTUAL_ED_KEY="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP_INFO_PLIST" 2>/dev/null || true)"
+
+if [[ "$ACTUAL_FEED_URL" != "$EXPECTED_FEED_URL" ]]; then
+  err "SUFeedURL mismatch: expected '$EXPECTED_FEED_URL', got '${ACTUAL_FEED_URL:-<empty>}'"
+  exit 1
+fi
+if printf '%s' "$ACTUAL_FEED_URL" | grep -qi "coszone"; then
+  err "SUFeedURL must never reference upstream cosZone: $ACTUAL_FEED_URL"
+  exit 1
+fi
+if [[ -z "$ACTUAL_ED_KEY" ]]; then
+  err "SUPublicEDKey is missing or empty in $APP_INFO_PLIST"
+  exit 1
+fi
+log "Sparkle 2 compliance & upstream isolation verified (SUFeedURL=$ACTUAL_FEED_URL, SUPublicEDKey=${ACTUAL_ED_KEY:0:8}...)"
 
 # 5b. Prune unused math fonts from SwiftUIMath's mathFonts.bundle (before codesign)
 # Textual/SwiftUIMath defaults to latinmodern-math and MoePeekPlus never switches math fonts.
@@ -414,6 +431,11 @@ while IFS= read -r nested_bundle; do
 done < <(
   find "$APP_PATH/Contents" -depth -type d \( -name "*.xpc" -o -name "*.appex" -o -name "*.app" \) 2>/dev/null || true
 )
+
+# 7b2. Sign Sparkle 2 standalone helper executable(s) (e.g. Versions/B/Autoupdate) before signing Sparkle.framework
+while IFS= read -r -d '' autoupdate_bin; do
+  sign_item "$autoupdate_bin"
+done < <(find "$APP_PATH/Contents/Frameworks/Sparkle.framework" -type f -name "Autoupdate" -print0 2>/dev/null || true)
 
 # 7c. Sign nested frameworks (deepest first)
 while IFS= read -r framework; do
