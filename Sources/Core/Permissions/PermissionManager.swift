@@ -8,22 +8,47 @@ nonisolated(unsafe) private let axTrustedPromptKey = "AXTrustedCheckOptionPrompt
 @MainActor
 @Observable
 final class PermissionManager: PermissionChecking {
+    static let accessibilitySettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    )!
+    static let screenRecordingSettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    )!
+
     private(set) var isAccessibilityGranted = false
     private(set) var isScreenRecordingGranted = false
     private var pollTimer: Timer?
+
+    private let accessibilityChecker: () -> Bool
+    private let screenRecordingChecker: () -> Bool
+    private let urlOpener: (URL) -> Void
+    private let pollInterval: TimeInterval
+
+    var isPolling: Bool {
+        pollTimer != nil
+    }
 
     var allPermissionsGranted: Bool {
         isAccessibilityGranted && isScreenRecordingGranted
     }
 
-    init() {
+    init(
+        accessibilityChecker: @escaping () -> Bool = { AXIsProcessTrusted() },
+        screenRecordingChecker: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
+        urlOpener: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
+        pollInterval: TimeInterval = 1.5
+    ) {
+        self.accessibilityChecker = accessibilityChecker
+        self.screenRecordingChecker = screenRecordingChecker
+        self.urlOpener = urlOpener
+        self.pollInterval = pollInterval
         refresh()
     }
 
     /// Synchronously query current macOS TCC trust status so callers never rely on stale cached state.
     func refresh() {
-        let accessibility = AXIsProcessTrusted()
-        let screenRecording = CGPreflightScreenCaptureAccess()
+        let accessibility = accessibilityChecker()
+        let screenRecording = screenRecordingChecker()
         if accessibility != isAccessibilityGranted {
             isAccessibilityGranted = accessibility
         }
@@ -52,25 +77,21 @@ final class PermissionManager: PermissionChecking {
 
     /// Open System Settings > Accessibility.
     func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+        urlOpener(Self.accessibilitySettingsURL)
         startPolling()
     }
 
     /// Open System Settings > Screen Recording.
     func openScreenRecordingSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
+        urlOpener(Self.screenRecordingSettingsURL)
         startPolling()
     }
 
-    /// Start polling permissions every 1.5 seconds until both are granted.
+    /// Start polling permissions every `pollInterval` seconds (default 1.5s) until both are granted.
     func startPolling() {
         refresh()
         guard !allPermissionsGranted, pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refresh()
             }

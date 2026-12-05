@@ -753,9 +753,26 @@ struct PopupView: View {
             }
 
             if let message = coordinator.globalError {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     Label(message, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(LightThemeTokens.errorText)
+
+                    if let settingsURL = permissionSettingsURL(forGlobalError: message) {
+                        HStack(spacing: 8) {
+                            Button("Open System Settings") {
+                                NSWorkspace.shared.open(settingsURL)
+                            }
+                            .controlSize(.small)
+
+                            DraggableAppTokenView(compact: true, showHint: false)
+                        }
+                        .background { InteractiveMarker() }
+
+                        Text("Drag the app icon into the opened System Settings list (or click + to select manually)")
+                            .font(.caption2)
+                            .foregroundStyle(LightThemeTokens.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.horizontal, contentHorizontalPadding)
                 .padding(.vertical, contentHorizontalPadding)
@@ -798,6 +815,16 @@ struct PopupView: View {
             }
         }
         .padding(.bottom, (coordinator.activeAction == .ask || coordinator.activeAction == .pureOCR) ? 0 : 8)
+    }
+
+    private func permissionSettingsURL(forGlobalError message: String) -> URL? {
+        if message == String(localized: "Accessibility permission not granted. Open Settings to enable it.") {
+            return PermissionManager.accessibilitySettingsURL
+        }
+        if message == String(localized: "Screen recording permission not granted. Open Settings to enable it.") {
+            return PermissionManager.screenRecordingSettingsURL
+        }
+        return nil
     }
 
     private struct SlotMeasuredLayout: Equatable {

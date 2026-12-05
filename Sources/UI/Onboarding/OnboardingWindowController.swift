@@ -37,7 +37,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
                 self?.closeWindow()
             }
         )
-        presentWindow(contentView: recoveryView, size: NSSize(width: 380, height: 320))
+        presentWindow(contentView: recoveryView, size: NSSize(width: 380, height: 420))
     }
 
     func closeWindow() {

@@ -234,23 +234,30 @@ struct OnboardingView: View {
                     .font(.headline)
                     .foregroundStyle(.green)
                     .transition(.scale.combined(with: .opacity))
-            } else if !hasRequestedScreenRecording {
-                Button("Request Permission") {
-                    hasRequestedScreenRecording = true
-                    permissionManager.requestScreenRecording()
-                }
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
             } else {
-                VStack(spacing: 8) {
-                    Button("Open System Settings") {
-                        permissionManager.openScreenRecordingSettings()
-                    }
-                    .controlSize(.large)
+                VStack(spacing: 12) {
+                    if !hasRequestedScreenRecording {
+                        Button("Request Permission") {
+                            hasRequestedScreenRecording = true
+                            permissionManager.requestScreenRecording()
+                        }
+                        .controlSize(.large)
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        VStack(spacing: 8) {
+                            Button("Open System Settings") {
+                                permissionManager.openScreenRecordingSettings()
+                            }
+                            .controlSize(.large)
 
-                    Text("MoePeekPlus is now listed in Screen Recording settings")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                            Text("MoePeekPlus is now listed in Screen Recording settings")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    DraggableAppTokenView()
+                        .padding(.horizontal, 24)
                 }
             }
 
@@ -511,10 +518,15 @@ struct OnboardingView: View {
                     .foregroundStyle(.green)
                     .transition(.scale.combined(with: .opacity))
             } else {
-                Button("Open System Settings") {
-                    onOpenSettings()
+                VStack(spacing: 12) {
+                    Button("Open System Settings") {
+                        onOpenSettings()
+                    }
+                    .controlSize(.large)
+
+                    DraggableAppTokenView()
+                        .padding(.horizontal, 24)
                 }
-                .controlSize(.large)
             }
 
             Text("Status updates automatically after granting")

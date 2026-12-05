@@ -42,6 +42,11 @@ struct PermissionRecoveryView: View {
             }
             .padding(.horizontal, 24)
 
+            if !permissionManager.allPermissionsGranted {
+                DraggableAppTokenView(compact: true)
+                    .padding(.horizontal, 24)
+            }
+
             Spacer()
         }
         .onChange(of: permissionManager.allPermissionsGranted) {

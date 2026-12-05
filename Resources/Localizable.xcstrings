@@ -1053,6 +1053,16 @@
         }
       }
     },
+    "Drag the app icon into the opened System Settings list (or click + to select manually)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将应用图标拖入已打开的系统设置列表（或点 + 手动选择）"
+          }
+        }
+      }
+    },
     "Drag to reorder. This controls the display order of translation results." : {
       "localizations" : {
         "zh-Hans" : {
