@@ -415,16 +415,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // Divider 2
         menu.addItem(.separator())
 
-        // Group 3: 系统区 (3 items)
-        let aboutItem = NSMenuItem(
-            title: String(localized: "关于 MoePeekPlus"),
-            action: #selector(triggerOpenAbout),
-            keyEquivalent: ""
-        )
-        aboutItem.target = self
-        aboutItem.isEnabled = true
-        menu.addItem(aboutItem)
-
+        // Group 3: 系统区 (3 items: 偏好设置… → 关于 → 退出 MoePeekPlus)
         let settingsItem = NSMenuItem(
             title: String(localized: "偏好设置…"),
             action: #selector(triggerOpenSettings),
@@ -434,6 +425,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         settingsItem.target = self
         settingsItem.isEnabled = true
         menu.addItem(settingsItem)
+
+        let aboutItem = NSMenuItem(
+            title: String(localized: "关于"),
+            action: #selector(triggerOpenAbout),
+            keyEquivalent: ""
+        )
+        aboutItem.target = self
+        aboutItem.isEnabled = true
+        menu.addItem(aboutItem)
 
         let quitItem = NSMenuItem(
             title: String(localized: "退出 MoePeekPlus"),

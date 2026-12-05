@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "sponsor_qr_alipay.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

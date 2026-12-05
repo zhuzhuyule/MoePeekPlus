@@ -233,18 +233,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 
-        // App menu (About, ⌘, Settings, ⌘Q Quit)
+        // App menu (⌘, Settings → About → ⌘Q Quit)
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: AppIdentity.displayName)
-        let aboutItem = NSMenuItem(
-            title: String(localized: "关于 MoePeekPlus"),
-            action: #selector(openAboutFromMainMenu),
-            keyEquivalent: ""
-        )
-        aboutItem.target = self
-        appMenu.addItem(aboutItem)
-        appMenu.addItem(.separator())
-
         let settingsItem = NSMenuItem(
             title: String(localized: "偏好设置…"),
             action: #selector(openSettingsFromMainMenu),
@@ -252,6 +243,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         settingsItem.target = self
         appMenu.addItem(settingsItem)
+
+        let aboutItem = NSMenuItem(
+            title: String(localized: "关于"),
+            action: #selector(openAboutFromMainMenu),
+            keyEquivalent: ""
+        )
+        aboutItem.target = self
+        appMenu.addItem(aboutItem)
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: String(localized: "退出 MoePeekPlus"),

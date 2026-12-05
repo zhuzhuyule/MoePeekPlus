@@ -1187,7 +1187,7 @@ struct Phase25StatusBarAndURLRoutingTests {
 
         let separators = offMenu.items.filter(\.isSeparatorItem)
         let clickable = offMenu.items.filter { !$0.isSeparatorItem }
-        // 2 separators => strictly 3 groups; 9 top-level items (including "关于 MoePeekPlus")
+        // 2 separators => strictly 3 groups; 9 top-level items (including "关于")
         #expect(separators.count == 2)
         #expect(clickable.count == 9)
 
@@ -1210,19 +1210,25 @@ struct Phase25StatusBarAndURLRoutingTests {
         #expect(monitorItemOff.state == .off)
         #expect(monitorItemOff.image != nil)
 
-        // Group 3: "关于 MoePeekPlus", "偏好设置…" (⌘,), "退出 MoePeekPlus" (⌘Q)
-        let aboutItem = clickable[6]
-        #expect(aboutItem.title == String(localized: "关于 MoePeekPlus"))
+        // Group 3: "偏好设置…" (⌘,) → "关于" → "退出 MoePeekPlus" (⌘Q)
+        let settingsItem = clickable[6]
+        #expect(settingsItem.title == String(localized: "偏好设置…"))
+        #expect(settingsItem.keyEquivalent == ",")
+        #expect(settingsItem.keyEquivalentModifierMask.contains(.command))
+
+        let aboutItem = clickable[7]
+        #expect(aboutItem.title == String(localized: "关于"))
+        #expect(!aboutItem.title.contains("MoePeekPlus"))
         #expect(aboutItem.action != nil)
         if let action = aboutItem.action, let target = aboutItem.target as? NSObject {
             target.perform(action)
         }
         #expect(aboutTriggered == 1)
 
-        #expect(clickable[7].keyEquivalent == ",")
-        #expect(clickable[7].keyEquivalentModifierMask.contains(.command))
-        #expect(clickable[8].keyEquivalent == "q")
-        #expect(clickable[8].keyEquivalentModifierMask.contains(.command))
+        let quitItem = clickable[8]
+        #expect(quitItem.title == String(localized: "退出 MoePeekPlus"))
+        #expect(quitItem.keyEquivalent == "q")
+        #expect(quitItem.keyEquivalentModifierMask.contains(.command))
 
         // Toggle ON -> dot switches to #059669
         monitorEnabled = true
@@ -1265,10 +1271,14 @@ struct Phase25StatusBarAndURLRoutingTests {
         #expect(githubImage != nil)
         #expect(githubImage?.isTemplate == true)
 
-        // 3. Standalone voluntary sponsor section uses coffee cup symbol & sponsorURL
+        // 3. Standalone voluntary sponsor section uses offline QR codes, Ko-fi badge & sponsorURL
         #expect(AboutSettingsView.sponsorSymbolName == "cup.and.saucer.fill")
         #expect(AboutSettingsView.sponsorURL == GitHubReleaseUpdateChecker.sponsorURL)
         #expect(AboutSettingsView.sponsorURL.absoluteString == "https://support.ause.cc/?product=moepeekplus")
+        #expect(!AboutSettingsView.sponsorURL.absoluteString.localizedCaseInsensitiveContains("ko-fi.com"))
+        #expect(NSImage(named: AboutSettingsView.wechatSponsorQRAssetName) != nil)
+        #expect(NSImage(named: AboutSettingsView.alipaySponsorQRAssetName) != nil)
+        #expect(NSImage(named: AboutSettingsView.kofiSponsorBadgeAssetName) != nil)
 
         // 4. Concise AGPL-3.0 summary (within 2 lines)
         #expect(AboutSettingsView.agplSummaryText.contains("cosZone/MoePeek"))

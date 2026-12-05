@@ -16,6 +16,9 @@ struct AboutSettingsView: View {
     static let isOfficialConfigEnabled = false
     static let githubIconAssetName = "GitHub"
     static let sponsorSymbolName = "cup.and.saucer.fill"
+    static let wechatSponsorQRAssetName = "SponsorQRWeChat"
+    static let alipaySponsorQRAssetName = "SponsorQRAlipay"
+    static let kofiSponsorBadgeAssetName = "SponsorKofiBadge"
     static let sponsorURL: URL = GitHubReleaseUpdateChecker.sponsorURL
     static let releasesPageURL: URL = GitHubReleaseUpdateChecker.releasesURL
     static let checkForUpdatesButtonTitle = String(localized: "检查更新")
@@ -365,7 +368,7 @@ struct AboutSettingsView: View {
     // MARK: - 4. Voluntary Sponsorship (Standalone Section)
 
     private var voluntarySponsorCard: some View {
-        SettingsLightCard(spacing: 10, padding: 16, cornerRadius: 10) {
+        SettingsLightCard(spacing: 12, padding: 16, cornerRadius: 10) {
             HStack(spacing: 6) {
                 Image(systemName: Self.sponsorSymbolName)
                     .font(.system(size: 12.5, weight: .medium))
@@ -384,17 +387,79 @@ struct AboutSettingsView: View {
                 .foregroundStyle(LightThemeTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 12) {
+                sponsorQRCodeTile(
+                    title: String(localized: "微信赞赏"),
+                    assetName: Self.wechatSponsorQRAssetName,
+                    accentColor: Color(red: 0x07 / 255.0, green: 0xC1 / 255.0, blue: 0x60 / 255.0)
+                )
+                sponsorQRCodeTile(
+                    title: String(localized: "支付宝赞赏"),
+                    assetName: Self.alipaySponsorQRAssetName,
+                    accentColor: Color(red: 0x16 / 255.0, green: 0x77 / 255.0, blue: 0xFF / 255.0)
+                )
+            }
+
+            SettingsLightDivider()
+
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "海外 / 国际赞助"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(LightThemeTokens.textPrimary)
+                    Text(String(localized: "通过支持页使用 Ko-fi（PayPal / 信用卡）赞助"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightThemeTokens.textTertiary)
+                }
+
+                Spacer(minLength: 8)
+
                 Button {
                     NSWorkspace.shared.open(Self.sponsorURL)
                 } label: {
-                    Label(String(localized: "自愿打赏 / 赞助"), systemImage: Self.sponsorSymbolName)
-                        .font(.system(size: 12, weight: .medium))
+                    Image(Self.kofiSponsorBadgeAssetName)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(height: 34)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(String(localized: "通过 Ko-fi 赞助")))
+                .help(Self.sponsorURL.absoluteString)
             }
         }
+    }
+
+    private func sponsorQRCodeTile(
+        title: String,
+        assetName: String,
+        accentColor: Color
+    ) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(accentColor)
+                    .frame(width: 6, height: 6)
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.textPrimary)
+            }
+
+            Image(assetName)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(maxWidth: 148, maxHeight: 166)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
+        )
     }
 
     // MARK: - 5. Origin & AGPL-3.0 Compliance
