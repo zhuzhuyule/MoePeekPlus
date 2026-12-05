@@ -130,8 +130,13 @@ final class TranslationCoordinator {
     private(set) var ocrResult: OCRResult?
     /// Complete OCR text preserved across partial selection handoffs in the same screenshot session.
     private(set) var fullOCRText: String = ""
-    /// Current selection inside the Pure OCR editable text view (used for `⌘C` and handoff).
-    var pureOCRSelectedText: String = ""
+    /// Current selection inside the Pure OCR editable text view (used for `⌘C`, live micro-data refresh, and handoff).
+    var pureOCRSelectedText: String = "" {
+        didSet {
+            guard pureOCRSelectedText != oldValue else { return }
+            refreshPureOCRMicroData()
+        }
+    }
 
     /// Text displayed and edited inside `PureOCRView` (keeps complete OCR text even after partial handoff).
     var pureOCRDisplayText: String {
@@ -1443,6 +1448,18 @@ final class TranslationCoordinator {
         }
     }
 
+    /// Recomputes `microDataItems` for Pure OCR prioritizing non-empty `pureOCRSelectedText`
+    /// and falling back to `pureOCRDisplayText` (`fullOCRText` / `sourceText`) when cleared.
+    private func refreshPureOCRMicroData() {
+        let selectedTrimmed = pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !selectedTrimmed.isEmpty {
+            microDataItems = LocalMicroDataDetector.detect(in: selectedTrimmed)
+        } else {
+            let baseText = pureOCRDisplayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            microDataItems = baseText.isEmpty ? [] : LocalMicroDataDetector.detect(in: baseText)
+        }
+    }
+
     /// Updates editable OCR text when the user edits inside `PureOCRView`.
     func updatePureOCRText(_ newText: String) {
         guard newText != pureOCRDisplayText || newText != sourceText else { return }
@@ -1456,6 +1473,7 @@ final class TranslationCoordinator {
         sessionCache.removeAll()
         providerStates = [:]
         resetActionSlotStates()
+        refreshPureOCRMicroData()
     }
 
     /// Applies selection-prioritized Pure OCR text handoff (if `pureOCRSelectedText` is non-empty)
@@ -1478,6 +1496,7 @@ final class TranslationCoordinator {
                 resetActionSlotStates()
             }
             pureOCRSelectedText = ""
+            microDataItems = LocalMicroDataDetector.detect(in: selectedTrimmed)
             return
         }
 
@@ -1490,6 +1509,7 @@ final class TranslationCoordinator {
             sessionCache.removeAll()
             providerStates = [:]
             resetActionSlotStates()
+            microDataItems = LocalMicroDataDetector.detect(in: fullOCRText)
         }
     }
 
@@ -1581,7 +1601,7 @@ final class TranslationCoordinator {
             }
 
         case .pureOCR:
-            break
+            refreshPureOCRMicroData()
         }
     }
 

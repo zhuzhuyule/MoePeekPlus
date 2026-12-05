@@ -1068,4 +1068,174 @@ struct FxPeekAndTempEditorTests {
             Issue.record("Expected failure when both providers return oversized payloads, got \(failed)")
         }
     }
+
+    // MARK: - 11. OCR Currency Misread (`も` → `TRY`), `TL`, Addresses, 5-Category Coexistence & PureOCR Live Refresh
+
+    @Test func ocrMisreadLiraMoAndTLDetectionWithJapaneseGuards() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ExchangeRateStore(userDefaults: defaults)
+
+        // OCR misread `₺` as `も` with European number format
+        let tryEuro = try #require(
+            LocalMicroDataDetector.detectCurrencyConversion(in: "も7.499,99", rateStore: store)
+        )
+        #expect(tryEuro.sourceCurrency == "TRY")
+        #expect(tryEuro.sourceAmount == 7499.99)
+        #expect(tryEuro.targetCurrency == "CNY")
+        #expect(tryEuro.convertedDisplay.hasPrefix("¥"))
+        #expect(tryEuro.references.map(\.currencyCode) == ["USD", "EUR"])
+
+        let tryWithZh = try #require(
+            LocalMicroDataDetector.detectCurrencyConversion(in: "も7.499,99 土耳其货币", rateStore: store)
+        )
+        #expect(tryWithZh.sourceCurrency == "TRY")
+        #expect(tryWithZh.sourceAmount == 7499.99)
+
+        let trySpaced = try #require(
+            LocalMicroDataDetector.detectCurrencyConversion(in: "も 120", rateStore: store)
+        )
+        #expect(trySpaced.sourceCurrency == "TRY")
+        #expect(trySpaced.sourceAmount == 120)
+
+        // Strict Japanese anti-false-positive guards
+        let jpSentence = LocalMicroDataDetector.detectCurrencyConversions(in: "私も100円", rateStore: store)
+        #expect(jpSentence.count == 1)
+        #expect(jpSentence.first?.sourceCurrency == "JPY")
+        #expect(jpSentence.first?.sourceAmount == 100)
+
+        #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "これも500", rateStore: store) == nil)
+        #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "私も500", rateStore: store) == nil)
+        #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "今日も1000", rateStore: store) == nil)
+
+        // Turkish Lira `TL` prefix & postfix coverage (case-sensitive)
+        let tlAfter = try #require(
+            LocalMicroDataDetector.detectCurrencyConversion(in: "7.499,99 TL", rateStore: store)
+        )
+        #expect(tlAfter.sourceCurrency == "TRY")
+        #expect(tlAfter.sourceAmount == 7499.99)
+
+        let tlBefore = try #require(
+            LocalMicroDataDetector.detectCurrencyConversion(in: "TL 500", rateStore: store)
+        )
+        #expect(tlBefore.sourceCurrency == "TRY")
+        #expect(tlBefore.sourceAmount == 500)
+
+        #expect(LocalMicroDataDetector.detectCurrencyConversion(in: "tl 500", rateStore: store) == nil)
+    }
+
+    @Test func localAddressDetectionAndAppleMapsURL() throws {
+        let enText = "Office: 1 Apple Park Way, Cupertino, CA 95014"
+        let enItems = LocalMicroDataDetector.detect(in: enText)
+        let enAddr = enItems.first {
+            if case .address = $0 { return true }
+            return false
+        }
+        try #require(enAddr != nil, "Expected English address to be detected")
+        #expect(enAddr?.badgeLabel == "地址")
+        #expect(enAddr?.iconSystemName == "mappin.and.ellipse")
+        if case let .address(_, normalized) = enAddr {
+            #expect(normalized.contains("Apple Park"))
+            let mapsURL = LocalMicroDataDetector.appleMapsURL(for: normalized)
+            #expect(mapsURL?.scheme == "http")
+            #expect(mapsURL?.host == "maps.apple.com")
+            #expect(mapsURL?.absoluteString.contains("q=") == true)
+        }
+
+        // Chinese address detection & safe URL encoding
+        let zhText = "收货地址：北京市朝阳区建国门外大街1号"
+        let zhItems = LocalMicroDataDetector.detect(in: zhText)
+        let zhAddr = zhItems.first {
+            if case .address = $0 { return true }
+            return false
+        }
+        try #require(zhAddr != nil, "Expected Chinese address to be detected")
+        if case let .address(_, normalized) = zhAddr {
+            let mapsURL = LocalMicroDataDetector.appleMapsURL(for: normalized)
+            #expect(mapsURL != nil)
+        }
+
+        // Short noise must not produce false-positive addresses
+        let noiseItems = LocalMicroDataDetector.detect(in: "hello world 123")
+        #expect(!noiseItems.contains(where: { if case .address = $0 { return true }; return false }))
+    }
+
+    @Test func fiveCoreMicroDataCategoriesCoexistWithoutTruncation() {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ExchangeRateStore(userDefaults: defaults)
+
+        let mixedOCRText = """
+        价格：も7.499,99 和 $19.99
+        官网：https://example.com/item?utm_source=ocr&id=42
+        文档：https://docs.apple.com/swift
+        目录：/Users/zac/Documents/invoices/receipt.pdf
+        计算：128 + 345 * 2
+        地址：1 Apple Park Way, Cupertino, CA 95014
+        """
+
+        let items = LocalMicroDataDetector.detect(in: mixedOCRText, rateStore: store)
+        #expect(items.count > 4)
+        #expect(items.count <= 8)
+
+        let hasURL = items.contains { if case .url = $0 { return true }; return false }
+        let hasFilePath = items.contains { if case .filePath = $0 { return true }; return false }
+        let hasMath = items.contains { if case .mathResult = $0 { return true }; return false }
+        let hasCurrency = items.contains {
+            if case let .currency(_, src, _, _, refs) = $0 {
+                return src == "TRY" && !refs.isEmpty
+            }
+            return false
+        }
+        let hasAddress = items.contains { if case .address = $0 { return true }; return false }
+
+        #expect(hasURL, "Expected .url in mixed micro-data output")
+        #expect(hasFilePath, "Expected .filePath in mixed micro-data output")
+        #expect(hasMath, "Expected .mathResult in mixed micro-data output")
+        #expect(hasCurrency, "Expected .currency (TRY with references) in mixed micro-data output")
+        #expect(hasAddress, "Expected .address in mixed micro-data output")
+    }
+
+    @Test @MainActor func pureOCRLiveMicroDataRefreshOnEditAndSelection() {
+        let registry = TranslationProviderRegistry(
+            providers: [StubProvider()],
+            enabledProviderIDs: { ["fx-test-stub"] },
+            providerOrder: { ["fx-test-stub"] },
+            onDemandProviderIDs: { [] }
+        )
+        let coordinator = TranslationCoordinator(
+            permissionManager: StubPermissions(),
+            registry: registry
+        )
+
+        // 1. Editing PureOCR text immediately updates microDataItems
+        coordinator.updatePureOCRText("价格：も7.499,99\n官网：https://example.com/order")
+        #expect(coordinator.microDataItems.contains {
+            if case let .currency(_, src, _, _, _) = $0 { return src == "TRY" }
+            return false
+        })
+        #expect(coordinator.microDataItems.contains {
+            if case .url = $0 { return true }
+            return false
+        })
+
+        // 2. Selecting a subset prioritizes microDataItems from the selection
+        coordinator.pureOCRSelectedText = "128 + 345 * 2"
+        #expect(coordinator.microDataItems == [.mathResult(expression: "128 + 345 * 2", formattedResult: "818")])
+
+        // 3. Clearing selection restores full PureOCR text microDataItems
+        coordinator.pureOCRSelectedText = ""
+        #expect(coordinator.microDataItems.contains {
+            if case let .currency(_, src, _, _, _) = $0 { return src == "TRY" }
+            return false
+        })
+        #expect(coordinator.microDataItems.contains {
+            if case .url = $0 { return true }
+            return false
+        })
+
+        // 4. Clearing OCR text clears microDataItems
+        coordinator.updatePureOCRText("   ")
+        #expect(coordinator.microDataItems.isEmpty)
+    }
 }

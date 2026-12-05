@@ -268,8 +268,8 @@ struct PopupView: View {
             Divider()
 
             if !isLookupEmpty && !visibleMicroDataItems.isEmpty {
-                MicroDataCardView(items: visibleMicroDataItems) { _ in
-                    onShowCopyToast?(String(localized: "已复制"))
+                MicroDataCardView(items: visibleMicroDataItems) { toastMsg in
+                    onShowCopyToast?(toastMsg)
                 }
                 Divider()
             }
@@ -746,8 +746,13 @@ struct PopupView: View {
             }
 
             if !visibleMicroDataItems.isEmpty {
-                MicroDataCardView(items: visibleMicroDataItems) { _ in
-                    onShowCopyToast?(String(localized: "已复制"))
+                let isPureOCRSelectionScoped = coordinator.activeAction == .pureOCR
+                    && !coordinator.pureOCRSelectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                MicroDataCardView(
+                    items: visibleMicroDataItems,
+                    isSelectionScoped: isPureOCRSelectionScoped
+                ) { toastMsg in
+                    onShowCopyToast?(toastMsg)
                 }
                 Divider()
             }

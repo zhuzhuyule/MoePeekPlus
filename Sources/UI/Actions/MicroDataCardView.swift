@@ -2,14 +2,29 @@ import AppKit
 import SwiftUI
 
 /// Compact zero-latency light strip at the top of the popup displaying detected local micro-data
-/// (Unix timestamps in CST, HEX colors with swatch + RGB, URLs, local file paths) with 1-click copy.
+/// (currency with multi-currency references, physical addresses, inline math, URLs, local file paths,
+/// timestamps, colors, JWT, Cron, units) with rich 1-click actions.
 struct MicroDataCardView: View {
     let items: [LocalMicroDataItem]
+    let isSelectionScoped: Bool
     let onCopy: (String) -> Void
+
+    init(
+        items: [LocalMicroDataItem],
+        isSelectionScoped: Bool = false,
+        onCopy: @escaping (String) -> Void
+    ) {
+        self.items = items
+        self.isSelectionScoped = isSelectionScoped
+        self.onCopy = onCopy
+    }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                if isSelectionScoped {
+                    selectionScopeTag
+                }
                 ForEach(items) { item in
                     itemChip(item)
                 }
@@ -18,6 +33,24 @@ struct MicroDataCardView: View {
             .padding(.vertical, 5)
         }
         .background(LightThemeTokens.subtleSurface)
+    }
+
+    private var selectionScopeTag: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "selection.pin.in.out")
+                .font(.system(size: 9.5, weight: .semibold))
+            Text(String(localized: "选区"))
+                .font(.system(size: 10.5, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(LightThemeTokens.activePillText)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(LightThemeTokens.activePillBackground, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(LightThemeTokens.activePillBorder, lineWidth: 1)
+        )
     }
 
     private func itemChip(_ item: LocalMicroDataItem) -> some View {
@@ -47,65 +80,7 @@ struct MicroDataCardView: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: 230, alignment: .leading)
 
-            if case let .url(_, normalized) = item,
-               let url = URL(string: normalized),
-               LocalMicroDataDetector.isSafeWebURL(url)
-            {
-                Button {
-                    NSWorkspace.shared.open(url)
-                } label: {
-                    Image(systemName: "safari")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(LightThemeTokens.activePillText)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(String(localized: "在浏览器打开链接"))
-                .background { InteractiveMarker() }
-            }
-
-            if case let .filePath(_, expanded) = item {
-                Button {
-                    if let target = LocalMicroDataDetector.safeFinderRevealURL(for: expanded) {
-                        LocalMicroDataDetector.revealInFinderAndActivate(target)
-                    }
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(LightThemeTokens.activePillText)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(String(localized: "在访达中显示"))
-                .background { InteractiveMarker() }
-            }
-
-            Button {
-                ClipboardWriteCoordinator.suppressNextChange(matching: item.copyValue)
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                if item.isSensitiveCopy {
-                    let pbItem = NSPasteboardItem()
-                    pbItem.setString(item.copyValue, forType: .string)
-                    pbItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-                    pbItem.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-                    pb.writeObjects([pbItem])
-                } else {
-                    pb.setString(item.copyValue, forType: .string)
-                }
-                onCopy(item.copyValue)
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(LightThemeTokens.textSecondary)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(String(localized: "复制解析结果"))
-            .background { InteractiveMarker() }
+            actionControls(for: item)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
@@ -114,6 +89,207 @@ struct MicroDataCardView: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 1)
         )
+    }
+
+    @ViewBuilder
+    private func actionControls(for item: LocalMicroDataItem) -> some View {
+        switch item {
+        case let .url(_, normalized):
+            if let url = URL(string: normalized), LocalMicroDataDetector.isSafeWebURL(url) {
+                compactIconButton(
+                    systemName: "safari",
+                    tint: LightThemeTokens.activePillText,
+                    help: String(localized: "在浏览器打开链接")
+                ) {
+                    NSWorkspace.shared.open(url)
+                }
+
+                if let cleaned = LocalMicroDataDetector.cleanTrackingURL(url) {
+                    compactIconButton(
+                        systemName: "sparkles",
+                        tint: LightThemeTokens.activePillText,
+                        help: String(localized: "去除 \(cleaned.removedCount) 项追踪参数并复制")
+                    ) {
+                        copyToPasteboard(cleaned.cleaned, toast: String(localized: "已净链复制"))
+                    }
+                }
+
+                compactIconButton(
+                    systemName: "link.badge.plus",
+                    tint: LightThemeTokens.textSecondary,
+                    help: String(localized: "复制为 Markdown 链接")
+                ) {
+                    let host = url.host ?? normalized
+                    let mdTitle = LocalMicroDataDetector.decodeChineseURL(host) ?? host
+                    let mdLink = "[\(mdTitle)](\(url.absoluteString))"
+                    copyToPasteboard(mdLink, toast: String(localized: "已复制 Markdown 链接"))
+                }
+            }
+
+            compactIconButton(
+                systemName: "doc.on.doc",
+                tint: LightThemeTokens.textSecondary,
+                help: String(localized: "复制链接")
+            ) {
+                copyToPasteboard(normalized, toast: String(localized: "已复制链接"))
+            }
+
+        case let .filePath(_, expanded):
+            compactIconButton(
+                systemName: "folder",
+                tint: LightThemeTokens.activePillText,
+                help: String(localized: "在访达中显示")
+            ) {
+                if let target = LocalMicroDataDetector.safeFinderRevealURL(for: expanded) {
+                    LocalMicroDataDetector.revealInFinderAndActivate(target)
+                } else {
+                    copyToPasteboard(expanded, toast: String(localized: "路径不存在，已复制路径"))
+                }
+            }
+
+            compactIconButton(
+                systemName: "terminal",
+                tint: LightThemeTokens.activePillText,
+                help: String(localized: "在终端打开目录")
+            ) {
+                if let dirURL = LocalMicroDataDetector.safeTerminalDirectoryURL(
+                    for: expanded,
+                    isPackageCheck: { NSWorkspace.shared.isFilePackage(atPath: $0) }
+                ),
+                   let terminalURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+                {
+                    let cfg = NSWorkspace.OpenConfiguration()
+                    cfg.activates = true
+                    NSWorkspace.shared.open([dirURL], withApplicationAt: terminalURL, configuration: cfg)
+                } else {
+                    copyToPasteboard(expanded, toast: String(localized: "目录不存在，已复制路径"))
+                }
+            }
+
+            compactIconButton(
+                systemName: "doc.on.doc",
+                tint: LightThemeTokens.textSecondary,
+                help: String(localized: "复制完整路径")
+            ) {
+                copyToPasteboard(expanded, toast: String(localized: "已复制路径"))
+            }
+
+        case let .mathResult(expression, formatted):
+            compactIconButton(
+                systemName: "doc.on.doc",
+                tint: LightThemeTokens.textSecondary,
+                help: String(localized: "复制计算结果")
+            ) {
+                copyToPasteboard(formatted, toast: String(localized: "已复制结果 \(formatted)"))
+            }
+
+            compactIconButton(
+                systemName: "function",
+                tint: LightThemeTokens.activePillText,
+                help: String(localized: "复制完整等式")
+            ) {
+                copyToPasteboard("\(expression) = \(formatted)", toast: String(localized: "已复制完整等式"))
+            }
+
+        case let .address(_, normalizedAddress):
+            if let mapsURL = LocalMicroDataDetector.appleMapsURL(for: normalizedAddress) {
+                compactIconButton(
+                    systemName: "map",
+                    tint: LightThemeTokens.activePillText,
+                    help: String(localized: "在 Apple 地图中打开")
+                ) {
+                    NSWorkspace.shared.open(mapsURL)
+                }
+            }
+
+            compactIconButton(
+                systemName: "doc.on.doc",
+                tint: LightThemeTokens.textSecondary,
+                help: String(localized: "复制地址")
+            ) {
+                copyToPasteboard(normalizedAddress, toast: String(localized: "已复制地址"))
+            }
+
+        case let .currency(_, _, _, convertedDisplay, references):
+            compactIconButton(
+                systemName: "doc.on.doc",
+                tint: LightThemeTokens.textSecondary,
+                help: String(localized: "复制换算结果 \(convertedDisplay)")
+            ) {
+                copyToPasteboard(convertedDisplay, toast: String(localized: "已复制 \(convertedDisplay)"))
+            }
+
+            ForEach(references) { ref in
+                Button {
+                    copyToPasteboard(ref.formattedDisplay, toast: String(localized: "已复制 \(ref.formattedDisplay)"))
+                } label: {
+                    Text(ref.formattedDisplay)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(LightThemeTokens.textSecondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(LightThemeTokens.subtleSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(LightThemeTokens.cardBorder, lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "点击复制 \(ref.currencyCode) 参考换算"))
+                .background { InteractiveMarker() }
+            }
+
+        case .unixTimestamp, .hexColor, .unitConversion, .jwtToken, .cronExpression:
+            compactIconButton(
+                systemName: "doc.on.doc",
+                tint: LightThemeTokens.textSecondary,
+                help: String(localized: "复制解析结果")
+            ) {
+                copyToPasteboard(
+                    item.copyValue,
+                    toast: String(localized: "已复制"),
+                    isSensitive: item.isSensitiveCopy
+                )
+            }
+        }
+    }
+
+    private func compactIconButton(
+        systemName: String,
+        tint: Color,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .background { InteractiveMarker() }
+    }
+
+    private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+
+    private func copyToPasteboard(_ value: String, toast: String, isSensitive: Bool = false) {
+        ClipboardWriteCoordinator.suppressNextChange(matching: value)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        if isSensitive {
+            let pbItem = NSPasteboardItem()
+            pbItem.setString(value, forType: .string)
+            pbItem.setData(Data(), forType: Self.concealedType)
+            pbItem.setData(Data(), forType: Self.transientType)
+            pb.writeObjects([pbItem])
+        } else {
+            pb.setString(value, forType: .string)
+        }
+        onCopy(toast)
     }
 }
 

@@ -2,15 +2,30 @@ import AppKit
 import Defaults
 import Foundation
 
+/// Reference conversion for a secondary commonly-used currency (e.g. USD / EUR / CNY).
+struct CurrencyReferenceConversion: Identifiable, Equatable, Hashable, Sendable {
+    let currencyCode: String
+    let formattedDisplay: String
+
+    var id: String { currencyCode }
+}
+
 /// Compact zero-latency local micro-data items detected directly from source text without LLM calls.
 enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
     case unixTimestamp(raw: String, formattedBeijingTime: String, isMilliseconds: Bool)
     case hexColor(raw: String, normalizedHex: String, red: Int, green: Int, blue: Int)
     case url(raw: String, normalizedURL: String)
     case filePath(raw: String, expandedPath: String)
-    case currency(raw: String, sourceCurrency: String, targetCurrency: String, convertedDisplay: String)
+    case currency(
+        raw: String,
+        sourceCurrency: String,
+        targetCurrency: String,
+        convertedDisplay: String,
+        references: [CurrencyReferenceConversion] = []
+    )
     case unitConversion(raw: String, convertedDisplay: String)
     case mathResult(expression: String, formattedResult: String)
+    case address(raw: String, normalizedAddress: String)
     case jwtToken(summary: String, formattedJSON: String)
     case cronExpression(raw: String, humanReadable: String)
 
@@ -20,9 +35,10 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case let .hexColor(_, hex, _, _, _): "hex:\(hex)"
         case let .url(_, normalized): "url:\(normalized)"
         case let .filePath(raw, _): "path:\(raw)"
-        case let .currency(raw, _, _, _): "fx:\(raw)"
+        case let .currency(raw, _, _, _, _): "fx:\(raw)"
         case let .unitConversion(raw, _): "unit:\(raw)"
         case let .mathResult(expression, _): "math:\(expression)"
+        case let .address(_, normalized): "addr:\(normalized.lowercased())"
         case let .jwtToken(summary, _): "jwt:\(summary)"
         case let .cronExpression(raw, _): "cron:\(raw)"
         }
@@ -37,6 +53,7 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case .currency: "汇率"
         case .unitConversion: "换算"
         case .mathResult: "算式"
+        case .address: "地址"
         case .jwtToken: "JWT"
         case .cronExpression: "Cron"
         }
@@ -48,9 +65,10 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case let .hexColor(_, hex, r, g, b): "\(hex) · rgb(\(r), \(g), \(b))"
         case let .url(_, normalized): normalized
         case let .filePath(raw, _): raw
-        case let .currency(raw, _, _, converted): "\(raw) ≈ \(converted)"
+        case let .currency(raw, _, _, converted, _): "\(raw) ≈ \(converted)"
         case let .unitConversion(raw, converted): "\(raw) ≈ \(converted)"
         case let .mathResult(expression, formatted): "\(expression) = \(formatted)"
+        case let .address(_, normalized): normalized
         case let .jwtToken(summary, _): summary
         case let .cronExpression(_, readable): readable
         }
@@ -62,9 +80,10 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case let .hexColor(_, hex, r, g, b): "\(hex) rgb(\(r), \(g), \(b))"
         case let .url(_, normalized): normalized
         case let .filePath(_, expanded): expanded
-        case let .currency(_, _, _, converted): converted
+        case let .currency(_, _, _, converted, _): converted
         case let .unitConversion(_, converted): converted
         case let .mathResult(_, formatted): formatted
+        case let .address(_, normalized): normalized
         case let .jwtToken(_, formattedJSON): formattedJSON
         case let .cronExpression(_, readable): readable
         }
@@ -79,6 +98,7 @@ enum LocalMicroDataItem: Identifiable, Equatable, Sendable {
         case .currency: "yensign.circle"
         case .unitConversion: "ruler"
         case .mathResult: "equal.circle"
+        case .address: "mappin.and.ellipse"
         case .jwtToken: "key.viewfinder"
         case .cronExpression: "calendar.badge.clock"
         }
@@ -188,49 +208,53 @@ enum LocalMicroDataDetector {
 
     static func detect(
         in text: String,
-        maxItems: Int = 4,
+        maxItems: Int = 8,
         rateStore: ExchangeRateStore = .shared
     ) -> [LocalMicroDataItem] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, maxItems > 0 else { return [] }
 
-        var results: [LocalMicroDataItem] = []
-        var seen = Set<String>()
         let fullRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
 
-        func appendUnique(_ item: LocalMicroDataItem) {
-            guard results.count < maxItems, !seen.contains(item.id) else { return }
-            seen.insert(item.id)
-            results.append(item)
+        func dedup(_ items: [LocalMicroDataItem]) -> [LocalMicroDataItem] {
+            var seen = Set<String>()
+            return items.filter { seen.insert($0.id).inserted }
         }
 
         // 1. Unix Timestamps (10-digit seconds or 13-digit milliseconds, 2001..2049)
-        for match in timestampRegex.matches(in: trimmed, range: fullRange) {
-            guard results.count < maxItems,
+        var timestampBucket: [LocalMicroDataItem] = []
+        let timestampMatches = timestampRegex.matches(in: trimmed, range: fullRange)
+        for match in timestampMatches {
+            guard timestampBucket.count < maxItems,
                   let range = Range(match.range(at: 1), in: trimmed)
             else { continue }
             let raw = String(trimmed[range])
             if let item = parseUnixTimestamp(raw) {
-                appendUnique(item)
+                timestampBucket.append(item)
             }
         }
+        timestampBucket = dedup(timestampBucket)
 
         // 2. HEX Colors (#RRGGBB or #RGB)
+        var hexBucket: [LocalMicroDataItem] = []
         for match in hexColorRegex.matches(in: trimmed, range: fullRange) {
-            guard results.count < maxItems,
+            guard hexBucket.count < maxItems,
                   let wholeRange = Range(match.range(at: 0), in: trimmed),
                   let digitsRange = Range(match.range(at: 1), in: trimmed)
             else { continue }
             let raw = String(trimmed[wholeRange])
             let digits = String(trimmed[digitsRange])
             if let item = parseHexColor(raw: raw, digits: digits) {
-                appendUnique(item)
+                hexBucket.append(item)
             }
         }
+        hexBucket = dedup(hexBucket)
 
         // 3. URLs (http:// or https://)
-        for match in urlRegex.matches(in: trimmed, range: fullRange) {
-            guard results.count < maxItems,
+        var urlBucket: [LocalMicroDataItem] = []
+        let urlMatches = urlRegex.matches(in: trimmed, range: fullRange)
+        for match in urlMatches {
+            guard urlBucket.count < maxItems,
                   let range = Range(match.range(at: 0), in: trimmed)
             else { continue }
             var candidate = String(trimmed[range])
@@ -238,14 +262,18 @@ enum LocalMicroDataDetector {
                 candidate.removeLast()
             }
             if let url = URL(string: candidate), url.host != nil {
-                appendUnique(.url(raw: candidate, normalizedURL: url.absoluteString))
+                urlBucket.append(.url(raw: candidate, normalizedURL: url.absoluteString))
             }
         }
+        urlBucket = dedup(urlBucket)
 
         // 4. Local File Paths (/... or ~/...)
-        let matchedURLRanges = urlRegex.matches(in: trimmed, range: fullRange).map(\.range)
-        for match in filePathRegex.matches(in: trimmed, range: fullRange) {
-            guard results.count < maxItems else { break }
+        var filePathBucket: [LocalMicroDataItem] = []
+        let matchedURLRanges = urlMatches.map(\.range)
+        let filePathMatches = filePathRegex.matches(in: trimmed, range: fullRange)
+        var matchedFilePathRanges: [NSRange] = []
+        for match in filePathMatches {
+            guard filePathBucket.count < maxItems else { break }
             let matchRange = match.range(at: 1)
             // Skip paths that are actually part of an already-matched URL
             if matchedURLRanges.contains(where: { NSIntersectionRange($0, matchRange).length > 0 }) {
@@ -258,11 +286,12 @@ enum LocalMicroDataDetector {
             }
             guard rawPath.count >= 3 else { continue }
             let expanded = (rawPath as NSString).expandingTildeInPath
-            appendUnique(.filePath(raw: rawPath, expandedPath: expanded))
+            matchedFilePathRanges.append(matchRange)
+            filePathBucket.append(.filePath(raw: rawPath, expandedPath: expanded))
         }
 
         // Also support standalone generic absolute POSIX paths like `/data/logs/app.log`
-        if results.count < maxItems,
+        if filePathBucket.count < maxItems,
            !trimmed.contains("\n"),
            !trimmed.contains(" "),
            trimmed.hasPrefix("/"),
@@ -270,46 +299,90 @@ enum LocalMicroDataDetector {
            trimmed.filter({ $0 == "/" }).count >= 2,
            !trimmed.hasPrefix("//")
         {
-            appendUnique(.filePath(raw: trimmed, expandedPath: trimmed))
+            filePathBucket.append(.filePath(raw: trimmed, expandedPath: trimmed))
         }
+        filePathBucket = dedup(filePathBucket)
 
         // 5. JWT Token (standalone base64url header.payload.signature)
-        if results.count < maxItems, let jwt = decodeJWT(trimmed) {
-            appendUnique(.jwtToken(summary: jwt.summary, formattedJSON: jwt.formattedJSON))
+        var jwtBucket: [LocalMicroDataItem] = []
+        if let jwt = decodeJWT(trimmed) {
+            jwtBucket.append(.jwtToken(summary: jwt.summary, formattedJSON: jwt.formattedJSON))
         }
 
         // 6. Cron Expression (standalone 5-field cron)
-        if results.count < maxItems, let readableCron = explainCron(trimmed) {
-            appendUnique(.cronExpression(raw: trimmed, humanReadable: readableCron))
+        var cronBucket: [LocalMicroDataItem] = []
+        if let readableCron = explainCron(trimmed) {
+            cronBucket.append(.cronExpression(raw: trimmed, humanReadable: readableCron))
         }
 
-        // 7. Inline arithmetic expression (zero-latency pure Swift evaluator)
-        if results.count < maxItems, let math = evaluateSimpleMath(trimmed) {
-            appendUnique(.mathResult(expression: math.expression, formattedResult: math.formattedResult))
-        }
+        // 7. Inline arithmetic expression (standalone or embedded in multi-line OCR text)
+        let excludedMathRanges = matchedURLRanges + matchedFilePathRanges + timestampMatches.map(\.range)
+        let mathBucket = dedup(
+            detectMathResults(in: trimmed, excludingRanges: excludedMathRanges, maxCount: min(maxItems, 3))
+                .map { .mathResult(expression: $0.expression, formattedResult: $0.formattedResult) }
+        )
 
-        // 8. Currency / FX conversion (all non-overlapping prices, up to remaining slots, <1ms snapshot read)
-        if results.count < maxItems {
-            let fxList = detectCurrencyConversions(
-                in: trimmed,
-                maxCount: maxItems - results.count,
-                rateStore: rateStore
-            )
-            for fx in fxList {
-                appendUnique(
-                    .currency(
-                        raw: fx.raw,
-                        sourceCurrency: fx.sourceCurrency,
-                        targetCurrency: fx.targetCurrency,
-                        convertedDisplay: fx.convertedDisplay
-                    )
+        // 8. Currency / FX conversion (all non-overlapping prices, <1ms snapshot read)
+        let fxList = detectCurrencyConversions(
+            in: trimmed,
+            maxCount: maxItems,
+            rateStore: rateStore
+        )
+        let currencyBucket = dedup(
+            fxList.map { fx in
+                .currency(
+                    raw: fx.raw,
+                    sourceCurrency: fx.sourceCurrency,
+                    targetCurrency: fx.targetCurrency,
+                    convertedDisplay: fx.convertedDisplay,
+                    references: fx.references
                 )
             }
+        )
+
+        // 9. Physical Addresses (zero-latency native NSDataDetector)
+        let addressBucket = dedup(
+            detectAddresses(in: trimmed, maxCount: min(maxItems, 3))
+                .map { .address(raw: $0.raw, normalizedAddress: $0.normalizedAddress) }
+        )
+
+        // 10. Common Unit conversion (°F↔°C, in/ft/mi/lb/oz/gal)
+        var unitBucket: [LocalMicroDataItem] = []
+        if let unit = detectUnitConversion(in: trimmed) {
+            unitBucket.append(.unitConversion(raw: unit.raw, convertedDisplay: unit.convertedDisplay))
         }
 
-        // 9. Common Unit conversion (°F↔°C, in/ft/mi/lb/oz/gal)
-        if results.count < maxItems, let unit = detectUnitConversion(in: trimmed) {
-            appendUnique(.unitConversion(raw: unit.raw, convertedDisplay: unit.convertedDisplay))
+        // Round-robin merge across non-empty category buckets so coexisting categories
+        // (currency, address, math, URL, filePath, etc.) are never starved by a single noisy category.
+        let orderedBuckets: [[LocalMicroDataItem]] = [
+            timestampBucket,
+            hexBucket,
+            urlBucket,
+            filePathBucket,
+            jwtBucket,
+            cronBucket,
+            mathBucket,
+            currencyBucket,
+            addressBucket,
+            unitBucket,
+        ].filter { !$0.isEmpty }
+
+        var results: [LocalMicroDataItem] = []
+        var seen = Set<String>()
+        var round = 0
+        while results.count < maxItems {
+            var addedInRound = false
+            for bucket in orderedBuckets {
+                guard results.count < maxItems else { break }
+                guard round < bucket.count else { continue }
+                let item = bucket[round]
+                if seen.insert(item.id).inserted {
+                    results.append(item)
+                    addedInRound = true
+                }
+            }
+            if !addedInRound { break }
+            round += 1
         }
 
         return results
@@ -616,6 +689,127 @@ enum LocalMicroDataDetector {
         return encoded
     }
 
+    /// Builds a properly percent-encoded Apple Maps search URL for a physical address.
+    static func appleMapsURL(for address: String) -> URL? {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var components = URLComponents(string: "http://maps.apple.com/")
+        components?.queryItems = [URLQueryItem(name: "q", value: trimmed)]
+        return components?.url
+    }
+
+    private static let addressStreetCueRegex = try! NSRegularExpression(
+        pattern: #"(?:\b(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Way|Dr|Drive|Ln|Lane|Ct|Court|Pl|Place|Pkwy|Parkway|Hwy|Highway|Suite|Ste|Apt|Floor)\b|[省市区县镇乡村路街道巷弄号栋座楼层大厦广场中心园])"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Zero-latency local physical address detector backed by Apple's native `NSDataDetector`.
+    /// Filters out short false positives and non-address fragments while preserving common EN/CN addresses.
+    static func detectAddresses(in text: String, maxCount: Int = 3) -> [(raw: String, normalizedAddress: String)] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 6, trimmed.count <= 4_000, maxCount > 0 else { return [] }
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.address.rawValue) else {
+            return []
+        }
+
+        let nsTrimmed = trimmed as NSString
+        let fullRange = NSRange(location: 0, length: nsTrimmed.length)
+        var results: [(raw: String, normalizedAddress: String)] = []
+        var seen = Set<String>()
+
+        for match in detector.matches(in: trimmed, options: [], range: fullRange) {
+            guard results.count < maxCount,
+                  match.resultType == .address,
+                  match.range.location != NSNotFound,
+                  match.range.location + match.range.length <= nsTrimmed.length
+            else { continue }
+
+            let rawSlice = nsTrimmed.substring(with: match.range)
+            let normalized = rawSlice
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: ", ")
+                .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;:!?。，；：！？")))
+
+            guard normalized.count >= 6 else { continue }
+            let lower = normalized.lowercased()
+            if lower.contains("http://") || lower.contains("https://") || normalized.hasPrefix("/") || normalized.hasPrefix("~/") {
+                continue
+            }
+
+            let components = (match.addressComponents ?? [:]).filter {
+                !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            let normalizedRange = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
+            let hasStreetCue = addressStreetCueRegex.firstMatch(in: normalized, range: normalizedRange) != nil
+            let hasDigits = normalized.contains(where: \.isNumber)
+
+            // Accept when NSDataDetector found >= 2 structured components (e.g. Street + City / City + State / City + ZIP),
+            // OR a single high-signal street component with length >= 8 and street/digit cues.
+            let isConfident: Bool
+            if components.count >= 2 {
+                isConfident = true
+            } else if components[.street] != nil && normalized.count >= 8 && (hasStreetCue || hasDigits) {
+                isConfident = true
+            } else if normalized.count >= 10 && hasStreetCue && hasDigits {
+                isConfident = true
+            } else {
+                isConfident = false
+            }
+
+            guard isConfident else { continue }
+            if seen.insert(lower).inserted {
+                results.append((raw: rawSlice.trimmingCharacters(in: .whitespacesAndNewlines), normalizedAddress: normalized))
+            }
+        }
+        return results
+    }
+
+    private static let embeddedMathRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_./:@$€£¥₺₩₱฿₽₹₫₪-])(\(?\s*\d+(?:\.\d+)?\s*\)?(?:\s*(?:[+*\/×÷]|\s-\s)\s*\(?\s*\d+(?:\.\d+)?\s*\)?)+)(?![A-Za-z0-9_./:-])"#
+    )
+
+    /// Detects standalone or embedded arithmetic expressions in single- or multi-line text while avoiding
+    /// dates, phone numbers, URLs, file paths, and timestamps.
+    static func detectMathResults(
+        in text: String,
+        excludingRanges: [NSRange] = [],
+        maxCount: Int = 3
+    ) -> [(expression: String, formattedResult: String)] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxCount > 0 else { return [] }
+
+        if let standalone = evaluateSimpleMath(trimmed) {
+            return [standalone]
+        }
+
+        let nsTrimmed = trimmed as NSString
+        let fullRange = NSRange(location: 0, length: nsTrimmed.length)
+        var results: [(expression: String, formattedResult: String)] = []
+        var seen = Set<String>()
+
+        for match in embeddedMathRegex.matches(in: trimmed, range: fullRange) {
+            guard results.count < maxCount else { break }
+            let exprRange = match.range(at: 1)
+            if excludingRanges.contains(where: { NSIntersectionRange($0, exprRange).length > 0 }) {
+                continue
+            }
+            guard exprRange.location != NSNotFound,
+                  exprRange.location + exprRange.length <= nsTrimmed.length
+            else { continue }
+            let candidate = nsTrimmed.substring(with: exprRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let evaluated = evaluateSimpleMath(candidate),
+               seen.insert(evaluated.expression).inserted
+            {
+                results.append(evaluated)
+            }
+        }
+
+        return results
+    }
+
     /// Safe pure-Swift arithmetic evaluator for concise inline calculations (`+ - * / × ÷ ( ) %`).
     /// Requires at least one arithmetic operator so plain numbers / years / IDs are never matched.
     static func evaluateSimpleMath(_ raw: String) -> (expression: String, formattedResult: String)? {
@@ -809,6 +1003,25 @@ enum LocalMicroDataDetector {
         let targetCurrency: String
         let convertedAmount: Double
         let convertedDisplay: String
+        let references: [CurrencyReferenceConversion]
+
+        init(
+            raw: String,
+            sourceCurrency: String,
+            sourceAmount: Double,
+            targetCurrency: String,
+            convertedAmount: Double,
+            convertedDisplay: String,
+            references: [CurrencyReferenceConversion] = []
+        ) {
+            self.raw = raw
+            self.sourceCurrency = sourceCurrency
+            self.sourceAmount = sourceAmount
+            self.targetCurrency = targetCurrency
+            self.convertedAmount = convertedAmount
+            self.convertedDisplay = convertedDisplay
+            self.references = references
+        }
     }
 
     struct UnitConversionResult: Equatable, Sendable {
@@ -884,10 +1097,18 @@ enum LocalMicroDataDetector {
     )
 
     private static let fxLetterSymBeforeRegex = try! NSRegularExpression(
-        pattern: #"(?<![A-Za-z])(RM|Rp\.?|zł|Kč|Ft|kr\.?|R)(?![A-Za-z])\s*"# + fxNumPrefixBounded
+        pattern: #"(?<![A-Za-z])(RM|Rp\.?|zł|Kč|Ft|kr\.?|TL|R)(?![A-Za-z])\s*"# + fxNumPrefixBounded
     )
     private static let fxLetterSymAfterRegex = try! NSRegularExpression(
-        pattern: fxNumSuffixBounded + #"\s*(?<![A-Za-z])(RM|zł|Kč|Ft|kr\.?)(?![A-Za-z])"#
+        pattern: fxNumSuffixBounded + #"\s*(?<![A-Za-z])(RM|zł|Kč|Ft|kr\.?|TL)(?![A-Za-z])"#
+    )
+    /// OCR misrecognition of Turkish Lira sign `₺` (U+20BA) as Japanese hiragana `も` (U+3082),
+    /// e.g. `も7.499,99` or `も 120`. Strictly guarded against genuine Japanese sentences.
+    private static let fxOCRMisreadTryBeforeRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z])(も)\s*"# + fxNumPrefixBounded
+    )
+    private static let jpCounterAfterMoRegex = try! NSRegularExpression(
+        pattern: #"^\s*(?:円|個|人|回|日|月|年|つ|本|枚|件|歳|才|時|分|秒|倍|割|%|％|[\u3040-\u30FF])"#
     )
 
     /// Strict uppercase 3-letter ISO codes (all 35 FxPeek currencies + RMB alias). Case-sensitive to prevent
@@ -1209,6 +1430,7 @@ enum LocalMicroDataDetector {
             case "Kč": code = "CZK"
             case "Ft": code = "HUF"
             case "kr", "kr.": code = "SEK"
+            case "TL": code = "TRY"
             case "R":
                 let numRange = NSRange(numStr.startIndex..<numStr.endIndex, in: numStr)
                 code = (twoDecimalTailRegex.firstMatch(in: numStr, range: numRange) != nil) ? "ZAR" : nil
@@ -1229,10 +1451,27 @@ enum LocalMicroDataDetector {
             case "Kč": code = "CZK"
             case "Ft": code = "HUF"
             case "kr", "kr.": code = "SEK"
+            case "TL": code = "TRY"
             default: code = nil
             }
             if let code {
                 pushCandidate(range: match.range(at: 0), code: code, numStr: numStr, hasK: hasK, priority: 4)
+            }
+        }
+
+        // 3b. OCR misread `も` → `TRY` (₺) with strict Japanese-sentence anti-false-positive guard (priority 3)
+        for match in fxOCRMisreadTryBeforeRegex.matches(in: norm, range: fullRange) {
+            let wholeRange = match.range(at: 0)
+            let moRange = match.range(at: 1)
+            let numStr = nsNorm.substring(with: match.range(at: 2))
+            let hasK = match.range(at: 3).location != NSNotFound
+            if isLikelyOCRMisreadLiraMo(
+                in: nsNorm,
+                wholeRange: wholeRange,
+                moRange: moRange,
+                numStr: numStr
+            ) {
+                pushCandidate(range: wholeRange, code: "TRY", numStr: numStr, hasK: hasK, priority: 3)
             }
         }
 
@@ -1360,9 +1599,13 @@ enum LocalMicroDataDetector {
 
             let targetCode = item.code == "CNY" ? "USD" : "CNY"
             guard let converted = rateStore.convert(item.amount, from: item.code, to: targetCode) else { continue }
-            let formatted = targetCode == "USD"
-                ? "$\(formatCurrencyAmount(converted))"
-                : "¥\(formatCurrencyAmount(converted))"
+            let formatted = formatCurrencyWithSymbol(converted, code: targetCode)
+            let references = buildReferenceConversions(
+                amount: item.amount,
+                sourceCurrency: item.code,
+                targetCurrency: targetCode,
+                rateStore: rateStore
+            )
 
             results.append(
                 CurrencyConversionResult(
@@ -1371,11 +1614,122 @@ enum LocalMicroDataDetector {
                     sourceAmount: item.amount,
                     targetCurrency: targetCode,
                     convertedAmount: converted,
-                    convertedDisplay: formatted
+                    convertedDisplay: formatted,
+                    references: references
                 )
             )
         }
         return results
+    }
+
+    /// Guards OCR `も` → `TRY` (`₺`) correction against genuine Japanese sentences like `私も100円` or `これも500`.
+    private static func isLikelyOCRMisreadLiraMo(
+        in nsText: NSString,
+        wholeRange: NSRange,
+        moRange: NSRange,
+        numStr: String
+    ) -> Bool {
+        let matchEnd = wholeRange.location + wholeRange.length
+        let afterLen = min(8, nsText.length - matchEnd)
+        let afterSlice = afterLen > 0 ? nsText.substring(with: NSRange(location: matchEnd, length: afterLen)) : ""
+        let afterRange = NSRange(afterSlice.startIndex..<afterSlice.endIndex, in: afterSlice)
+
+        // Never treat `も<num>円` or `も<num><Japanese counter/kana>` as Turkish Lira
+        if jpCounterAfterMoRegex.firstMatch(in: afterSlice, range: afterRange) != nil {
+            return false
+        }
+
+        // Inspect the containing line excluding the matched `も` character itself
+        let lineRange = nsText.lineRange(for: wholeRange)
+        let beforeLineLen = max(0, moRange.location - lineRange.location)
+        let beforeInLine = beforeLineLen > 0
+            ? nsText.substring(with: NSRange(location: lineRange.location, length: beforeLineLen))
+            : ""
+        let afterMoLoc = moRange.location + moRange.length
+        let afterLineLen = max(0, (lineRange.location + lineRange.length) - afterMoLoc)
+        let afterInLine = afterLineLen > 0
+            ? nsText.substring(with: NSRange(location: afterMoLoc, length: afterLineLen))
+            : ""
+        let lineWithoutMo = beforeInLine + afterInLine
+
+        // Any other Hiragana/Katakana or Japanese shopping/pricing words on the same line -> genuine Japanese context
+        let hasOtherKana = lineWithoutMo.unicodeScalars.contains { scalar in
+            (0x3040...0x309F).contains(scalar.value) || (0x30A0...0x30FF).contains(scalar.value)
+        }
+        if hasOtherKana {
+            return false
+        }
+        let lineRangeNS = NSRange(lineWithoutMo.startIndex..<lineWithoutMo.endIndex, in: lineWithoutMo)
+        if jpContextWordsRegex.firstMatch(in: lineWithoutMo, range: lineRangeNS) != nil {
+            return false
+        }
+
+        // Check if number uses European decimal/thousands formatting (e.g. `7.499,99` or `19,99` or `7.499`)
+        let numRange = NSRange(numStr.startIndex..<numStr.endIndex, in: numStr)
+        let hasEuroFormat: Bool = {
+            if numStr.contains("."), numStr.contains(","),
+               let lastDot = numStr.lastIndex(of: "."),
+               let lastComma = numStr.lastIndex(of: ","),
+               lastComma > lastDot
+            {
+                return true
+            }
+            if euroCommaDecimalRegex.firstMatch(in: numStr, range: numRange) != nil {
+                return true
+            }
+            if euroSingleDotThousandsRegex.firstMatch(in: numStr, range: numRange) != nil
+                || euroMultiDotThousandsRegex.firstMatch(in: numStr, range: numRange) != nil
+            {
+                return true
+            }
+            return false
+        }()
+
+        // If `も` is immediately attached to a preceding Han/CJK character without whitespace or punctuation
+        // (e.g. `私も500`, `今日も1000`), reject unless the amount has an unmistakable European price format (`7.499,99`).
+        if let prevScalar = beforeInLine.unicodeScalars.last {
+            let isAttachedCJK = (0x4E00...0x9FFF).contains(prevScalar.value)
+                || (0x3400...0x4DBF).contains(prevScalar.value)
+                || (0x3040...0x30FF).contains(prevScalar.value)
+            if isAttachedCJK && !hasEuroFormat {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    private static let defaultReferenceCurrencies = ["CNY", "USD", "EUR"]
+
+    private static func buildReferenceConversions(
+        amount: Double,
+        sourceCurrency: String,
+        targetCurrency: String,
+        rateStore: ExchangeRateStore
+    ) -> [CurrencyReferenceConversion] {
+        var refs: [CurrencyReferenceConversion] = []
+        for code in defaultReferenceCurrencies where code != sourceCurrency && code != targetCurrency {
+            guard let val = rateStore.convert(amount, from: sourceCurrency, to: code) else { continue }
+            refs.append(
+                CurrencyReferenceConversion(
+                    currencyCode: code,
+                    formattedDisplay: formatCurrencyWithSymbol(val, code: code)
+                )
+            )
+        }
+        return refs
+    }
+
+    private static func formatCurrencyWithSymbol(_ value: Double, code: String) -> String {
+        let formattedAmount = formatCurrencyAmount(value)
+        switch code {
+        case "USD": return "$\(formattedAmount)"
+        case "CNY", "RMB": return "¥\(formattedAmount)"
+        case "EUR": return "€\(formattedAmount)"
+        case "GBP": return "£\(formattedAmount)"
+        case "TRY": return "₺\(formattedAmount)"
+        default: return "\(formattedAmount) \(code)"
+        }
     }
 
     static func detectCurrencyConversion(
