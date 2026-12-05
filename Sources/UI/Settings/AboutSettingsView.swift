@@ -11,8 +11,22 @@ struct AboutSettingsView: View {
         case originAndLicense
     }
 
-    static let sectionOrder: [SectionID] = SectionID.allCases
+    /// Feature flag for the one-click official cloud configuration card.
+    /// Paused (`false`) until official channel provisioning is ready; re-enabling requires only flipping this flag.
+    static let isOfficialConfigEnabled = false
+    static let githubIconAssetName = "GitHub"
+    static let sponsorSymbolName = "cup.and.saucer.fill"
     static let sponsorURL: URL = GitHubReleaseUpdateChecker.sponsorURL
+    static let agplSummaryText = String(localized: "基于 cosZone/MoePeek（AGPL-3.0）演进，本客户端源码依 AGPL-3.0 继续开放。")
+
+    static var visibleSectionOrder: [SectionID] {
+        var order: [SectionID] = [.brandAndUpdate]
+        if isOfficialConfigEnabled {
+            order.append(.officialConfig)
+        }
+        order.append(contentsOf: [.openSourceCommunity, .voluntarySponsor, .originAndLicense])
+        return order
+    }
 
     let updaterController: UpdaterController?
     let registry: TranslationProviderRegistry?
@@ -51,7 +65,9 @@ struct AboutSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 brandAndUpdateCard
-                officialConfigCard
+                if Self.isOfficialConfigEnabled {
+                    officialConfigCard
+                }
                 openSourceCommunityCard
                 voluntarySponsorCard
                 originAndLicenseCard
@@ -62,9 +78,11 @@ struct AboutSettingsView: View {
         }
         .background(LightThemeTokens.subtleSurface)
         .onAppear {
+            guard Self.isOfficialConfigEnabled else { return }
             consumeStagedDeepLinkIfPresent()
         }
         .onChange(of: provisioner.stagedInput) { _, _ in
+            guard Self.isOfficialConfigEnabled else { return }
             consumeStagedDeepLinkIfPresent()
         }
     }
@@ -335,8 +353,15 @@ struct AboutSettingsView: View {
                 Button {
                     NSWorkspace.shared.open(GitHubReleaseUpdateChecker.repositoryURL)
                 } label: {
-                    Label(String(localized: "GitHub 仓库"), systemImage: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 12, weight: .medium))
+                    HStack(spacing: 5) {
+                        Image(Self.githubIconAssetName)
+                            .renderingMode(.template)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 13, height: 13)
+                        Text(String(localized: "GitHub 仓库"))
+                            .font(.system(size: 12, weight: .medium))
+                    }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -357,7 +382,10 @@ struct AboutSettingsView: View {
 
     private var voluntarySponsorCard: some View {
         SettingsLightCard(spacing: 10, padding: 16, cornerRadius: 10) {
-            HStack {
+            HStack(spacing: 6) {
+                Image(systemName: Self.sponsorSymbolName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(LightThemeTokens.textSecondary)
                 Text(String(localized: "支持开发 / 自愿打赏"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(LightThemeTokens.textPrimary)
@@ -367,7 +395,7 @@ struct AboutSettingsView: View {
                     .foregroundStyle(LightThemeTokens.textTertiary)
             }
 
-            Text(String(localized: "如果 MoePeekPlus 提升了你的日常效率，欢迎自愿请作者喝杯咖啡支持持续维护；不打赏也可完整使用全部功能。"))
+            Text(String(localized: "如果 MoePeekPlus 帮到了你，欢迎请作者喝杯咖啡支持持续维护；不打赏也可完整使用全部功能。"))
                 .font(.system(size: 12))
                 .foregroundStyle(LightThemeTokens.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -376,7 +404,7 @@ struct AboutSettingsView: View {
                 Button {
                     NSWorkspace.shared.open(Self.sponsorURL)
                 } label: {
-                    Label(String(localized: "自愿打赏 / 赞助"), systemImage: "heart")
+                    Label(String(localized: "自愿打赏 / 赞助"), systemImage: Self.sponsorSymbolName)
                         .font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.bordered)
@@ -393,9 +421,10 @@ struct AboutSettingsView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(LightThemeTokens.textPrimary)
 
-            Text(String(localized: "MoePeekPlus 基于开源项目 cosZone/MoePeek（AGPL-3.0）深度重构与演进，完整新增四槽位并发工作台、智能悬浮胶囊与多视角解释、离线二维码、本地 ACP CLI 及自有 OCR/VLM/TTS 网关等能力。客户端源码继续遵循 GNU AGPL-3.0 协议开放。"))
+            Text(Self.agplSummaryText)
                 .font(.system(size: 11.5))
                 .foregroundStyle(LightThemeTokens.textSecondary)
+                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {

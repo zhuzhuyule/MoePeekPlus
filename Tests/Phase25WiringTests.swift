@@ -1250,15 +1250,30 @@ struct Phase25StatusBarAndURLRoutingTests {
     }
 
     @Test func aboutSettingsViewSeparatesOpenSourceAndSponsorSectionsAndRendersOffscreen() {
-        #expect(AboutSettingsView.sectionOrder == [
+        // 1. Official one-click config is hidden by default via feature flag (no blank placeholder)
+        #expect(AboutSettingsView.isOfficialConfigEnabled == false)
+        #expect(AboutSettingsView.visibleSectionOrder == [
             .brandAndUpdate,
-            .officialConfig,
             .openSourceCommunity,
             .voluntarySponsor,
             .originAndLicense,
         ])
+        #expect(!AboutSettingsView.visibleSectionOrder.contains(.officialConfig))
+
+        // 2. Monochrome template GitHub vector asset loads cleanly from the app asset catalog
+        let githubImage = NSImage(named: AboutSettingsView.githubIconAssetName)
+        #expect(githubImage != nil)
+        #expect(githubImage?.isTemplate == true)
+
+        // 3. Standalone voluntary sponsor section uses coffee cup symbol & sponsorURL
+        #expect(AboutSettingsView.sponsorSymbolName == "cup.and.saucer.fill")
         #expect(AboutSettingsView.sponsorURL == GitHubReleaseUpdateChecker.sponsorURL)
         #expect(AboutSettingsView.sponsorURL.absoluteString == "https://support.ause.cc/?product=moepeekplus")
+
+        // 4. Concise AGPL-3.0 summary (within 2 lines)
+        #expect(AboutSettingsView.agplSummaryText.contains("cosZone/MoePeek"))
+        #expect(AboutSettingsView.agplSummaryText.contains("AGPL-3.0"))
+        #expect(AboutSettingsView.agplSummaryText.count <= 60)
 
         let hosting = NSHostingView(rootView: AboutSettingsView(updaterController: nil, registry: nil))
         hosting.frame = NSRect(x: 0, y: 0, width: 720, height: 640)
