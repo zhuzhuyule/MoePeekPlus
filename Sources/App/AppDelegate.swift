@@ -289,6 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         migrateV3RemovedProviders()
         migrateV4PopupPositionKeys()
         migrateV5DefaultsSecretsToKeychain()
+        TranslationProviderRegistry.migrateBilibiliDefaultVisionIfNeeded()
     }
 
     /// V4: Earlier builds of the remember-position feature stored the panel's bottom-left

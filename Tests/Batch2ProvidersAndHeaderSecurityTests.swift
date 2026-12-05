@@ -21,6 +21,8 @@ struct Batch2ProvidersAndHeaderSecurityTests {
         let savedCleared = Defaults[provider.userClearedAPIKeyKey]
         let savedBaseURL = Defaults[provider.baseURLKey]
         let savedModel = Defaults[provider.modelKey]
+        let savedVisionObject = UserDefaults.standard.object(forKey: provider.supportsVisionKey.name)
+        let savedMigratedObject = UserDefaults.standard.object(forKey: Defaults.Keys.hasMigratedBilibiliDefaultVision.name)
         defer {
             if savedKey.isEmpty {
                 KeychainSecretStore.shared.deleteSecret(forKey: provider.apiKeyKey.name, legacyDefaultsKey: provider.apiKeyKey.name)
@@ -30,8 +32,20 @@ struct Batch2ProvidersAndHeaderSecurityTests {
             Defaults[provider.userClearedAPIKeyKey] = savedCleared
             Defaults[provider.baseURLKey] = savedBaseURL
             Defaults[provider.modelKey] = savedModel
+            if let savedVisionObject {
+                UserDefaults.standard.set(savedVisionObject, forKey: provider.supportsVisionKey.name)
+            } else {
+                UserDefaults.standard.removeObject(forKey: provider.supportsVisionKey.name)
+            }
+            if let savedMigratedObject {
+                UserDefaults.standard.set(savedMigratedObject, forKey: Defaults.Keys.hasMigratedBilibiliDefaultVision.name)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Defaults.Keys.hasMigratedBilibiliDefaultVision.name)
+            }
         }
 
+        // Simulate fresh-install (no persisted supportsVision value)
+        UserDefaults.standard.removeObject(forKey: provider.supportsVisionKey.name)
         provider.restoreDefaultAPIKey()
         Defaults[provider.baseURLKey] = provider.baseURLKey.defaultValue
         Defaults[provider.modelKey] = provider.modelKey.defaultValue
@@ -42,13 +56,121 @@ struct Batch2ProvidersAndHeaderSecurityTests {
         #expect(provider.modelKey.defaultValue == "Index-Translate-35B-A3B")
         #expect(provider.defaultAPIKey == "abc")
         #expect(provider.isPublicFreeEndpoint == true)
-        #expect(provider.supportsVisionKey.defaultValue == false)
+        #expect(provider.acceptsMarkdownInput == true)
+        #expect(provider.supportsVisionImageInput == true)
+        #expect(provider.supportsVisionKey.defaultValue == true)
+        #expect(Defaults[provider.supportsVisionKey] == true)
         #expect(provider.rawAPIKey == "abc")
         #expect(provider.isConfigured == true)
 
         let request = try provider.buildRequest(text: "Hello", sourceLang: "en", targetLang: "zh-Hans", model: "Index-Translate-35B-A3B")
         #expect(request.url?.absoluteString == "https://index-translate.bilibili.com/v1/chat/completions")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer abc")
+    }
+
+    // MARK: - AC-1.1b: One-Time Idempotent Upgrade Migration & Vision Routing for Bilibili VLM
+
+    @Test func bilibiliDefaultVisionOneTimeMigrationUpgradesLegacyFalseAndRespectsManualDisable() throws {
+        let visionKeyName = VisionCapabilityChecker.supportsVisionKey(for: "bilibili-index-translate").name
+        let migratedKeyName = Defaults.Keys.hasMigratedBilibiliDefaultVision.name
+        let savedVisionObject = UserDefaults.standard.object(forKey: visionKeyName)
+        let savedMigratedObject = UserDefaults.standard.object(forKey: migratedKeyName)
+        defer {
+            if let savedVisionObject {
+                UserDefaults.standard.set(savedVisionObject, forKey: visionKeyName)
+            } else {
+                UserDefaults.standard.removeObject(forKey: visionKeyName)
+            }
+            if let savedMigratedObject {
+                UserDefaults.standard.set(savedMigratedObject, forKey: migratedKeyName)
+            } else {
+                UserDefaults.standard.removeObject(forKey: migratedKeyName)
+            }
+        }
+
+        // 1. Simulate legacy installation where migration flag is unset and supportsVision was explicitly false
+        UserDefaults.standard.removeObject(forKey: migratedKeyName)
+        UserDefaults.standard.set(false, forKey: visionKeyName)
+
+        let upgradedRegistry = TranslationProviderRegistry.builtIn()
+        let provider = try #require(upgradedRegistry.provider(withID: "bilibili-index-translate") as? OpenAICompatibleProvider)
+        #expect(Defaults[.hasMigratedBilibiliDefaultVision] == true)
+        #expect(Defaults[provider.supportsVisionKey] == true)
+
+        // 2. User manually disables VLM after upgrade -> subsequent initializations must NOT overwrite back to true
+        Defaults[provider.supportsVisionKey] = false
+        #expect(Defaults[provider.supportsVisionKey] == false)
+
+        let relaunchedRegistry = TranslationProviderRegistry.builtIn()
+        let relaunchedProvider = try #require(relaunchedRegistry.provider(withID: "bilibili-index-translate") as? OpenAICompatibleProvider)
+        TranslationProviderRegistry.migrateBilibiliDefaultVisionIfNeeded()
+        #expect(Defaults[.hasMigratedBilibiliDefaultVision] == true)
+        #expect(Defaults[relaunchedProvider.supportsVisionKey] == false)
+    }
+
+    @Test func bilibiliFreeTranslationRoutesThroughVisionCapabilityCheckerAndModelTierRouter() throws {
+        let builtIn = TranslationProviderRegistry.builtIn()
+        let bilibili = try #require(builtIn.provider(withID: "bilibili-index-translate") as? OpenAICompatibleProvider)
+
+        let savedKey = KeychainSecretStore.shared.secret(forKey: bilibili.apiKeyKey.name, legacyDefaultsKey: bilibili.apiKeyKey.name)
+        let savedCleared = Defaults[bilibili.userClearedAPIKeyKey]
+        let savedBaseURL = Defaults[bilibili.baseURLKey]
+        let savedModel = Defaults[bilibili.modelKey]
+        let savedVisionObject = UserDefaults.standard.object(forKey: bilibili.supportsVisionKey.name)
+        defer {
+            if savedKey.isEmpty {
+                KeychainSecretStore.shared.deleteSecret(forKey: bilibili.apiKeyKey.name, legacyDefaultsKey: bilibili.apiKeyKey.name)
+            } else {
+                KeychainSecretStore.shared.setSecret(savedKey, forKey: bilibili.apiKeyKey.name, legacyDefaultsKey: bilibili.apiKeyKey.name)
+            }
+            Defaults[bilibili.userClearedAPIKeyKey] = savedCleared
+            Defaults[bilibili.baseURLKey] = savedBaseURL
+            Defaults[bilibili.modelKey] = savedModel
+            if let savedVisionObject {
+                UserDefaults.standard.set(savedVisionObject, forKey: bilibili.supportsVisionKey.name)
+            } else {
+                UserDefaults.standard.removeObject(forKey: bilibili.supportsVisionKey.name)
+            }
+        }
+
+        bilibili.restoreDefaultAPIKey()
+        Defaults[bilibili.baseURLKey] = bilibili.baseURLKey.defaultValue
+        Defaults[bilibili.modelKey] = bilibili.modelKey.defaultValue
+        Defaults[bilibili.supportsVisionKey] = true
+
+        let isolatedRegistry = TranslationProviderRegistry(
+            providers: [bilibili, GoogleTranslateProvider()],
+            enabledProviderIDs: { ["bilibili-index-translate"] },
+            providerOrder: { ["bilibili-index-translate"] },
+            onDemandProviderIDs: { [] }
+        )
+
+        // 1. VisionCapabilityChecker recognizes bilibili-index-translate (.freeTranslation) as vision-capable
+        #expect(VisionCapabilityChecker.supportsVision(provider: bilibili, modelID: "Index-Translate-35B-A3B") == true)
+        let configuredVision = VisionCapabilityChecker.configuredVisionProviders(in: isolatedRegistry)
+        #expect(configuredVision.map(\.id).contains("bilibili-index-translate"))
+
+        // 2. ModelTierRouter.resolveVision auto-matches bilibili-index-translate when no explicit vision target is set
+        let autoResolution = ModelTierRouter.resolveVision(
+            config: ModelTierConfig(),
+            in: isolatedRegistry
+        )
+        #expect(autoResolution.didFallback == false)
+        #expect(autoResolution.provider?.id == "bilibili-index-translate")
+
+        // 3. ModelTierRouter.resolveVision honors explicit vision target pointing at bilibili-index-translate
+        let explicitResolution = ModelTierRouter.resolveVision(
+            config: ModelTierConfig(vision: ModelRouteTarget(providerID: "bilibili-index-translate")),
+            in: isolatedRegistry
+        )
+        #expect(explicitResolution.didFallback == false)
+        #expect(explicitResolution.provider?.id == "bilibili-index-translate")
+
+        // 4. When user manually disables supportsVision, auto-discovery excludes bilibili-index-translate
+        Defaults[bilibili.supportsVisionKey] = false
+        #expect(VisionCapabilityChecker.supportsVision(provider: bilibili, modelID: "Index-Translate-35B-A3B") == false)
+        let afterDisable = VisionCapabilityChecker.configuredVisionProviders(in: isolatedRegistry)
+        #expect(!afterDisable.map(\.id).contains("bilibili-index-translate"))
     }
 
     // MARK: - AC-1.2: Public Endpoint Security Redline, User Key Override & One-Click Disable

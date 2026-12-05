@@ -13,6 +13,8 @@ struct OpenAICompatibleProvider: ParallelModelProvider {
     let defaultAPIKey: String?
     let isPublicFreeEndpoint: Bool
     let supportsStreaming = true
+    let acceptsMarkdownInput = true
+    let supportsVisionImageInput = true
     let isAvailable = true
 
     /// Extra HTTP headers to add to all requests (e.g. OpenRouter's X-Title for app attribution

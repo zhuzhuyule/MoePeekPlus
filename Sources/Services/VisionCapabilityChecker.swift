@@ -25,7 +25,10 @@ enum VisionCapabilityChecker {
 
     /// Unified Defaults key for a provider's explicit VLM (vision) capability override.
     static func supportsVisionKey(for providerID: String) -> Defaults.Key<Bool> {
-        Defaults.Key<Bool>("provider_\(providerID)_supportsVision", default: false)
+        Defaults.Key<Bool>(
+            "provider_\(providerID)_supportsVision",
+            default: providerID == TranslationProviderRegistry.bilibiliIndexTranslateID
+        )
     }
 
     /// Returns whether `provider` has an explicit user-confirmed vision/VLM override enabled.

@@ -173,12 +173,31 @@ final class TranslationProviderRegistry {
         providers.removeAll { $0.id == id }
     }
 
+    /// Built-in provider ID for Bilibili Index Translate (`Index-Translate-35B-A3B`).
+    static let bilibiliIndexTranslateID = "bilibili-index-translate"
+
+    /// One-time idempotent upgrade migration enabling VLM (vision) support by default
+    /// for the built-in `bilibili-index-translate` provider.
+    /// - When the migration flag is `false`, flips any legacy explicit `false` to `true`
+    ///   and records `hasMigratedBilibiliDefaultVision = true`.
+    /// - Subsequent launches / registry initializations preserve any manual user opt-out.
+    static func migrateBilibiliDefaultVisionIfNeeded() {
+        guard !Defaults[.hasMigratedBilibiliDefaultVision] else { return }
+        let visionKey = VisionCapabilityChecker.supportsVisionKey(for: bilibiliIndexTranslateID)
+        if !Defaults[visionKey] {
+            Defaults[visionKey] = true
+        }
+        Defaults[.hasMigratedBilibiliDefaultVision] = true
+    }
+
     /// Factory method returning the built-in provider set.
     static func builtIn() -> TranslationProviderRegistry {
+        migrateBilibiliDefaultVisionIfNeeded()
+
         var allProviders: [any TranslationProvider] = [
             // Free Translation
             OpenAICompatibleProvider(
-                id: "bilibili-index-translate",
+                id: bilibiliIndexTranslateID,
                 displayName: "B站翻译",
                 iconSystemName: "character.book.closed",
                 iconAssetName: nil,
@@ -186,7 +205,7 @@ final class TranslationProviderRegistry {
                 defaultBaseURL: "https://index-translate.bilibili.com/v1",
                 defaultModel: "Index-Translate-35B-A3B",
                 defaultAPIKey: "abc",
-                defaultSupportsVision: false,
+                defaultSupportsVision: true,
                 isPublicFreeEndpoint: true
             ),
             GoogleTranslateProvider(),

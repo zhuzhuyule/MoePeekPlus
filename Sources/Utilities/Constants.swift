@@ -495,4 +495,7 @@ extension Defaults.Keys {
     // Official one-click channel configuration state & lossless BYOK rollback snapshot (no secrets stored here)
     static let officialConfigStatus = Key<OfficialConfigStatus?>("officialConfigStatus", default: nil)
     static let officialConfigBYOKBackup = Key<OfficialConfigBYOKBackup?>("officialConfigBYOKBackup", default: nil)
+
+    // One-time upgrade migration: enable VLM vision support by default for built-in Bilibili Index Translate
+    static let hasMigratedBilibiliDefaultVision = Key<Bool>("hasMigratedBilibiliDefaultVision", default: false)
 }

@@ -37,6 +37,8 @@ protocol TranslationProvider: Sendable {
     var category: ProviderCategory { get }
     /// Whether this provider supports streaming output.
     var supportsStreaming: Bool { get }
+    /// Whether this provider accepts Markdown-formatted LLM instructions (LLM-style chat endpoints).
+    var acceptsMarkdownInput: Bool { get }
     /// Whether this provider accepts binary screenshot image inputs in VLM Direct mode.
     var supportsVisionImageInput: Bool { get }
     /// Whether this provider is available on the current system.
@@ -223,6 +225,9 @@ struct ModelSlotProvider: TranslationProvider {
     var iconAssetName: String? { inner.iconAssetName }
     var category: ProviderCategory { inner.category }
     var supportsStreaming: Bool { inner.supportsStreaming }
+    var acceptsMarkdownInput: Bool {
+        endpointOverride != nil || inner.acceptsMarkdownInput
+    }
     var supportsVisionImageInput: Bool {
         guard inner.category != .localCLI else { return false }
         return endpointOverride != nil || inner.supportsVisionImageInput
