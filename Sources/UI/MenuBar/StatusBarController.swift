@@ -415,7 +415,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // Divider 2
         menu.addItem(.separator())
 
-        // Group 3: 系统区 (3 items: 偏好设置… → 关于 → 退出 MoePeekPlus)
+        // Group 3: 系统区 (3 items: 偏好设置… → 关于 → 退出)
         let settingsItem = NSMenuItem(
             title: String(localized: "偏好设置…"),
             action: #selector(triggerOpenSettings),
@@ -436,7 +436,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(aboutItem)
 
         let quitItem = NSMenuItem(
-            title: String(localized: "退出 MoePeekPlus"),
+            title: String(localized: "退出"),
             action: #selector(triggerQuit),
             keyEquivalent: "q"
         )

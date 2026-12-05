@@ -257,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(aboutItem)
         appMenu.addItem(.separator())
         appMenu.addItem(
-            withTitle: String(localized: "退出 MoePeekPlus"),
+            withTitle: String(localized: "退出"),
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )

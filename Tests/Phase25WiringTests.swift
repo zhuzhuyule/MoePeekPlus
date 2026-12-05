@@ -1210,7 +1210,7 @@ struct Phase25StatusBarAndURLRoutingTests {
         #expect(monitorItemOff.state == .off)
         #expect(monitorItemOff.image != nil)
 
-        // Group 3: "偏好设置…" (⌘,) → "关于" → "退出 MoePeekPlus" (⌘Q)
+        // Group 3: "偏好设置…" (⌘,) → "关于" → "退出" (⌘Q)
         let settingsItem = clickable[6]
         #expect(settingsItem.title == String(localized: "偏好设置…"))
         #expect(settingsItem.keyEquivalent == ",")
@@ -1226,7 +1226,7 @@ struct Phase25StatusBarAndURLRoutingTests {
         #expect(aboutTriggered == 1)
 
         let quitItem = clickable[8]
-        #expect(quitItem.title == String(localized: "退出 MoePeekPlus"))
+        #expect(quitItem.title == String(localized: "退出"))
         #expect(quitItem.keyEquivalent == "q")
         #expect(quitItem.keyEquivalentModifierMask.contains(.command))
 
