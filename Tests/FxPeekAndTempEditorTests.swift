@@ -1151,13 +1151,37 @@ struct FxPeekAndTempEditorTests {
         }
         try #require(zhAddr != nil, "Expected Chinese address to be detected")
         if case let .address(_, normalized) = zhAddr {
+            #expect(normalized.contains("北京市朝阳区建国门外大街1号"))
             let mapsURL = LocalMicroDataDetector.appleMapsURL(for: normalized)
             #expect(mapsURL != nil)
         }
 
-        // Short noise must not produce false-positive addresses
-        let noiseItems = LocalMicroDataDetector.detect(in: "hello world 123")
-        #expect(!noiseItems.contains(where: { if case .address = $0 { return true }; return false }))
+        // Additional structured Chinese address variants (locale-independent fallback)
+        let zhVariants = [
+            "请寄到广东省深圳市南山区科技园南区高新南一道9号A座502室",
+            "上海市浦东新区世纪大道100号环球金融中心",
+            "海淀区中关村大街15号"
+        ]
+        for sample in zhVariants {
+            let detected = LocalMicroDataDetector.detectAddresses(in: sample)
+            #expect(!detected.isEmpty, "Expected Chinese address to be detected in: \(sample)")
+            #expect(detected.count == 1, "Expected deduplicated single address in: \(sample)")
+        }
+
+        // Short noise & ordinary Chinese sentences must not produce false-positive addresses
+        let noiseSamples = [
+            "hello world 123",
+            "今天去市区买菜，顺便买3斤苹果",
+            "上海市中心很好玩",
+            "我在朝阳区工作3年了"
+        ]
+        for noise in noiseSamples {
+            let noiseItems = LocalMicroDataDetector.detect(in: noise)
+            #expect(
+                !noiseItems.contains(where: { if case .address = $0 { return true }; return false }),
+                "Unexpected address false positive for: \(noise)"
+            )
+        }
     }
 
     @Test func fiveCoreMicroDataCategoriesCoexistWithoutTruncation() {

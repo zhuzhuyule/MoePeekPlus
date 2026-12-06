@@ -703,67 +703,160 @@ enum LocalMicroDataDetector {
         options: [.caseInsensitive]
     )
 
-    /// Zero-latency local physical address detector backed by Apple's native `NSDataDetector`.
-    /// Filters out short false positives and non-address fragments while preserving common EN/CN addresses.
+    private static let chineseAddressCandidateRegex = try! NSRegularExpression(
+        pattern: #"[\p{Han}]{2,6}(?:省|自治区|特别行政区|市|自治州|区|县|旗)[\p{Han}A-Za-z0-9\-·（）()]{1,48}?(?:号院|号楼|号|栋|幢|座|单元|楼|层|室|大厦|广场|中心|科技园|软件园|产业园|工业园|园区|园|小区|公寓|花园|大街|大道|公路|马路|步行街|环路|路|街|巷|弄|胡同|道|村)(?:[\p{Han}A-Za-z0-9\-]{0,16}(?:号院|号楼|号|栋|幢|座|单元|楼|层|室|大厦|广场|中心|园))*"#
+    )
+
+    private static let chineseAddressAdminLevel1Regex = try! NSRegularExpression(
+        pattern: #"[\p{Han}]{2,5}(?:省|自治区|特别行政区)"#
+    )
+
+    private static let chineseAddressAdminCityRegex = try! NSRegularExpression(
+        pattern: #"[\p{Han}]{2,5}(?:市|自治州|盟)"#
+    )
+
+    private static let chineseAddressAdminDistrictRegex = try! NSRegularExpression(
+        pattern: #"[\p{Han}]{2,6}(?:新区|高新区|开发区|工业园区|区|县|旗|街道|镇|乡)"#
+    )
+
+    private static let chineseAddressRoadRegex = try! NSRegularExpression(
+        pattern: #"[\p{Han}A-Za-z0-9]{1,12}(?:大街|大道|公路|马路|步行街|环路|路|街|巷|弄|胡同|道)"#
+    )
+
+    private static let chineseAddressBuildingOrNumberRegex = try! NSRegularExpression(
+        pattern: #"(?:\d+[A-Za-z]?(?:号院|号楼|号|栋|幢|座|单元|楼|层|室)|[\p{Han}A-Za-z0-9]{1,12}(?:号院|号楼|大厦|广场|中心|科技园|软件园|产业园|工业园|园区|小区|公寓|花园))"#
+    )
+
+    private static let chineseAddressLeadingPrefixes: [String] = [
+        "收货地址", "联系地址", "办公地址", "公司地址", "详细地址", "家庭地址",
+        "通讯地址", "邮寄地址", "发货地址", "退货地址", "请寄到", "请发往", "请送到",
+        "地址", "位于", "寄到", "寄往", "发往", "送到", "前往", "住在", "来到", "去往", "我在",
+        "在", "到", "去", "住"
+    ]
+
+    /// Zero-latency local physical address detector backed by Apple's native `NSDataDetector`,
+    /// supplemented by a locale-independent structured Chinese address fallback so Chinese addresses
+    /// are reliably detected even under `en_US` / non-Chinese macOS system locales.
     static func detectAddresses(in text: String, maxCount: Int = 3) -> [(raw: String, normalizedAddress: String)] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 6, trimmed.count <= 4_000, maxCount > 0 else { return [] }
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.address.rawValue) else {
-            return []
-        }
 
         let nsTrimmed = trimmed as NSString
         let fullRange = NSRange(location: 0, length: nsTrimmed.length)
         var results: [(raw: String, normalizedAddress: String)] = []
         var seen = Set<String>()
+        var matchedRanges: [NSRange] = []
 
-        for match in detector.matches(in: trimmed, options: [], range: fullRange) {
-            guard results.count < maxCount,
-                  match.resultType == .address,
-                  match.range.location != NSNotFound,
-                  match.range.location + match.range.length <= nsTrimmed.length
-            else { continue }
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.address.rawValue) {
+            for match in detector.matches(in: trimmed, options: [], range: fullRange) {
+                guard results.count < maxCount,
+                      match.resultType == .address,
+                      match.range.location != NSNotFound,
+                      match.range.location + match.range.length <= nsTrimmed.length
+                else { continue }
 
-            let rawSlice = nsTrimmed.substring(with: match.range)
-            let normalized = rawSlice
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: ", ")
-                .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
-                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;:!?。，；：！？")))
+                let rawSlice = nsTrimmed.substring(with: match.range)
+                let normalized = rawSlice
+                    .components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: ", ")
+                    .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;:!?。，；：！？")))
 
-            guard normalized.count >= 6 else { continue }
-            let lower = normalized.lowercased()
-            if lower.contains("http://") || lower.contains("https://") || normalized.hasPrefix("/") || normalized.hasPrefix("~/") {
-                continue
-            }
+                guard normalized.count >= 6 else { continue }
+                let lower = normalized.lowercased()
+                if lower.contains("http://") || lower.contains("https://") || normalized.hasPrefix("/") || normalized.hasPrefix("~/") {
+                    continue
+                }
 
-            let components = (match.addressComponents ?? [:]).filter {
-                !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-            let normalizedRange = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
-            let hasStreetCue = addressStreetCueRegex.firstMatch(in: normalized, range: normalizedRange) != nil
-            let hasDigits = normalized.contains(where: \.isNumber)
+                let components = (match.addressComponents ?? [:]).filter {
+                    !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                let normalizedRange = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
+                let hasStreetCue = addressStreetCueRegex.firstMatch(in: normalized, range: normalizedRange) != nil
+                let hasDigits = normalized.contains(where: \.isNumber)
 
-            // Accept when NSDataDetector found >= 2 structured components (e.g. Street + City / City + State / City + ZIP),
-            // OR a single high-signal street component with length >= 8 and street/digit cues.
-            let isConfident: Bool
-            if components.count >= 2 {
-                isConfident = true
-            } else if components[.street] != nil && normalized.count >= 8 && (hasStreetCue || hasDigits) {
-                isConfident = true
-            } else if normalized.count >= 10 && hasStreetCue && hasDigits {
-                isConfident = true
-            } else {
-                isConfident = false
-            }
+                // Accept when NSDataDetector found >= 2 structured components (e.g. Street + City / City + State / City + ZIP),
+                // OR a single high-signal street component with length >= 8 and street/digit cues.
+                let isConfident: Bool
+                if components.count >= 2 {
+                    isConfident = true
+                } else if components[.street] != nil && normalized.count >= 8 && (hasStreetCue || hasDigits) {
+                    isConfident = true
+                } else if normalized.count >= 10 && hasStreetCue && hasDigits {
+                    isConfident = true
+                } else {
+                    isConfident = false
+                }
 
-            guard isConfident else { continue }
-            if seen.insert(lower).inserted {
-                results.append((raw: rawSlice.trimmingCharacters(in: .whitespacesAndNewlines), normalizedAddress: normalized))
+                guard isConfident else { continue }
+                if seen.insert(lower).inserted {
+                    results.append((raw: rawSlice.trimmingCharacters(in: .whitespacesAndNewlines), normalizedAddress: normalized))
+                    matchedRanges.append(match.range)
+                }
             }
         }
+
+        if results.count < maxCount {
+            for match in chineseAddressCandidateRegex.matches(in: trimmed, options: [], range: fullRange) {
+                guard results.count < maxCount,
+                      match.range.location != NSNotFound,
+                      match.range.location + match.range.length <= nsTrimmed.length
+                else { continue }
+
+                if matchedRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) {
+                    continue
+                }
+
+                let rawSlice = nsTrimmed.substring(with: match.range)
+                var candidate = rawSlice
+                    .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;:!?。，；：！？")))
+
+                for prefix in chineseAddressLeadingPrefixes {
+                    if candidate.hasPrefix(prefix), candidate.count > prefix.count + 4 {
+                        let stripped = String(candidate.dropFirst(prefix.count))
+                        let strippedRange = NSRange(stripped.startIndex..<stripped.endIndex, in: stripped)
+                        if chineseAddressAdminLevel1Regex.firstMatch(in: stripped, range: strippedRange) != nil
+                            || chineseAddressAdminCityRegex.firstMatch(in: stripped, range: strippedRange) != nil
+                            || chineseAddressAdminDistrictRegex.firstMatch(in: stripped, range: strippedRange) != nil
+                        {
+                            candidate = stripped
+                            break
+                        }
+                    }
+                }
+
+                guard candidate.count >= 6 else { continue }
+                let lower = candidate.lowercased()
+                if lower.contains("http://") || lower.contains("https://") || candidate.hasPrefix("/") || candidate.hasPrefix("~/") {
+                    continue
+                }
+
+                let candidateRange = NSRange(candidate.startIndex..<candidate.endIndex, in: candidate)
+                let hasLevel1 = chineseAddressAdminLevel1Regex.firstMatch(in: candidate, range: candidateRange) != nil
+                let hasCity = chineseAddressAdminCityRegex.firstMatch(in: candidate, range: candidateRange) != nil
+                let hasDistrict = chineseAddressAdminDistrictRegex.firstMatch(in: candidate, range: candidateRange) != nil
+                let adminLevelCount = (hasLevel1 ? 1 : 0) + (hasCity ? 1 : 0) + (hasDistrict ? 1 : 0)
+                guard adminLevelCount >= 1 else { continue }
+
+                let hasRoad = chineseAddressRoadRegex.firstMatch(in: candidate, range: candidateRange) != nil
+                let hasBuildingOrNumber = chineseAddressBuildingOrNumberRegex.firstMatch(in: candidate, range: candidateRange) != nil
+
+                let isConfident = (hasRoad && hasBuildingOrNumber) || (adminLevelCount >= 2 && hasBuildingOrNumber)
+                guard isConfident else { continue }
+
+                let overlapsExistingText = seen.contains(where: { $0.contains(lower) || lower.contains($0) })
+                guard !overlapsExistingText else { continue }
+
+                if seen.insert(lower).inserted {
+                    results.append((raw: candidate, normalizedAddress: candidate))
+                    matchedRanges.append(match.range)
+                }
+            }
+        }
+
         return results
     }
 
